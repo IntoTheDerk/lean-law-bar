@@ -722,6 +722,16 @@ private struct OverviewTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 AutoDragAndActivityCard(controller: controller, onOpenActivity: onOpenActivity)
 
+                if !controller.activeRuns.isEmpty {
+                    BrandCard("Active Workers (\(controller.activeRuns.count))", padding: 10) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach(controller.activeRunsList) { run in
+                                ActiveWorkerRowView(controller: controller, run: run)
+                            }
+                        }
+                    }
+                }
+
                 ForEach(ProviderID.allCases) { provider in
                     ProviderCardView(
                         controller: controller,
@@ -1205,6 +1215,15 @@ private struct ProviderCardView: View {
             // Row 1: Identity + model badge (+ source/5h when width allows without truncation) + override + toggle + disclosure
             HStack(spacing: 5) {
                 providerIdentityCluster(pcfg: pcfg, modelBadge: modelBadge)
+                if !providerRuns.isEmpty {
+                    BrandPill(
+                        text: "\(providerRuns.count) active",
+                        foreground: BrandTheme.emeraldText,
+                        background: BrandTheme.emeraldFill.opacity(0.14),
+                        border: BrandTheme.emeraldFill.opacity(0.28)
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                }
                 if snap.isFreePlan && !pcfg.allowFreePlan {
                     freePlanPill()
                         .fixedSize(horizontal: true, vertical: false)
@@ -1268,76 +1287,6 @@ private struct ProviderCardView: View {
                         }
                     }
                 }
-            }
-
-            // Active Run Bars (shown whenever one or more workers are executing on this provider)
-            ForEach(providerRuns) { activeRun in
-                let isDraining = controller.isRunDraining(activeRun.id)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("\(activeRun.assignment.kind.label): \(activeRun.assignment.blockID)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(BrandTheme.ink)
-                            .lineLimit(1)
-                        BrandPill(
-                            text: activeRun.waitingOnLakeLock ? "Lake Wait" : activeRun.currentPhase,
-                            foreground: activeRun.waitingOnLakeLock ? BrandTheme.amberText : BrandTheme.overrideBlue,
-                            background: activeRun.waitingOnLakeLock ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.12),
-                            border: (activeRun.waitingOnLakeLock ? BrandTheme.amberFill : BrandTheme.overrideBlue).opacity(0.28)
-                        )
-                        if isDraining {
-                            BrandPill(
-                                text: "Draining",
-                                foreground: BrandTheme.amberText,
-                                background: BrandTheme.amberBg,
-                                border: BrandTheme.amberFill.opacity(0.32)
-                            )
-                        }
-                        Spacer(minLength: 4)
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                            Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(activeRun.startedAt)))
-                                .font(.system(size: 9.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(BrandTheme.inkSoft)
-                        }
-                        if isDraining {
-                            Button("Save & Stop") {
-                                controller.checkpointAndStopRun(id: activeRun.id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .help("Save .leanlawbar-handoff.md checkpoint & stop this excess worker")
-                        }
-                        Button("Log") {
-                            controller.openLogFile(path: activeRun.logFilePath)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        Button("Stop") {
-                            controller.stopRun(id: activeRun.id)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(BrandTheme.crimsonFill)
-                        .controlSize(.mini)
-                    }
-                    HStack(spacing: 6) {
-                        Text(activeRun.lastOutputLine)
-                            .font(.system(size: 10))
-                            .foregroundStyle(BrandTheme.inkSoft)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if activeRun.changedFilesCount > 0 || activeRun.commitsAhead > 0 {
-                            Text("\(activeRun.changedFilesCount)f · +\(activeRun.commitsAhead)c")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(BrandTheme.emeraldText)
-                        }
-                    }
-                }
-                .padding(8)
-                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
             }
 
             // Expandable Inline Drawer (stays accessible even while a worker is active so you can launch +1 or adjust)
@@ -1672,5 +1621,130 @@ private struct ProviderCardView: View {
         .help(isBlockedByFreePlan
             ? "Skipped automatically: provider is on a free/expired plan"
             : "Run one assignment manually now (up to \(pcfg.maxConcurrentRuns) concurrent workers; enforces reserve cap)")
+    }
+}
+
+struct ActiveWorkerRowView: View {
+    @ObservedObject var controller: AppController
+    let run: ActiveRunState
+    @State private var showFeed = false
+
+    var body: some View {
+        let isDraining = controller.isRunDraining(run.id)
+        VStack(alignment: .leading, spacing: 5) {
+            // Row 1: Identity + elapsed timer + action controls
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("\(run.provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(BrandTheme.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(BrandTheme.inkSoft)
+                }
+                Button(isDraining ? "Save & Stop" : "Save") {
+                    controller.checkpointAndStopRun(id: run.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Write .leanlawbar-handoff.md checkpoint & stop gracefully")
+
+                Button("Log") {
+                    controller.openLogFile(path: run.logFilePath)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button("Stop") {
+                    controller.stopRun(id: run.id)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(BrandTheme.crimsonFill)
+                .controlSize(.mini)
+            }
+
+            // Row 2: Live phase + draining/lock pills + changed files + heartbeat age
+            HStack(spacing: 5) {
+                BrandPill(
+                    text: run.waitingOnLakeLock ? "Lake Wait" : run.currentPhase,
+                    foreground: run.waitingOnLakeLock ? BrandTheme.amberText : BrandTheme.overrideBlue,
+                    background: run.waitingOnLakeLock ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.12),
+                    border: (run.waitingOnLakeLock ? BrandTheme.amberFill : BrandTheme.overrideBlue).opacity(0.28)
+                )
+                if isDraining {
+                    BrandPill(
+                        text: "Draining",
+                        foreground: BrandTheme.amberText,
+                        background: BrandTheme.amberBg,
+                        border: BrandTheme.amberFill.opacity(0.32)
+                    )
+                }
+                Spacer(minLength: 4)
+                if run.changedFilesCount > 0 || run.commitsAhead > 0 {
+                    Text("\(run.changedFilesCount)f · +\(run.commitsAhead)c")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(BrandTheme.emeraldText)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let age = max(0, Int(ctx.date.timeIntervalSince(run.lastActivityAt)))
+                    let label = age < 5 ? "live" : (age < 60 ? "\(age)s ago" : "\(age / 60)m ago")
+                    Text(label)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(age >= 90 ? BrandTheme.amberText : BrandTheme.inkSoft)
+                }
+            }
+
+            // Row 3: Live step output + optional expandable 6-step streaming feed
+            Button {
+                if run.recentLines.count > 1 {
+                    showFeed.toggle()
+                }
+            } label: {
+                HStack(alignment: .top, spacing: 5) {
+                    Text(run.lastOutputLine)
+                        .font(.system(size: 10))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    if run.recentLines.count > 1 {
+                        Image(systemName: showFeed ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .padding(.top, 2)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showFeed && run.recentLines.count > 1 {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(run.recentLines.enumerated()), id: \.offset) { _, line in
+                        Text("› \(line)")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(BrandTheme.line, lineWidth: 1))
+            }
+        }
+        .padding(8)
+        .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                .stroke(isDraining ? BrandTheme.amberFill.opacity(0.35) : BrandTheme.line, lineWidth: 1)
+        )
     }
 }

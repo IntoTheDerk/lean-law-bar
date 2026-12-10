@@ -170,74 +170,7 @@ struct ActivityTabView: View {
 
                 // 1. Live running agent sessions
                 ForEach(controller.activeRunsList) { run in
-                    let isDraining = controller.isRunDraining(run.id)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("\(run.provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(BrandTheme.ink)
-                                .lineLimit(1)
-                            BrandPill(
-                                text: run.waitingOnLakeLock ? "Lake Wait" : run.currentPhase,
-                                foreground: run.waitingOnLakeLock ? BrandTheme.amberText : BrandTheme.overrideBlue,
-                                background: run.waitingOnLakeLock ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.12),
-                                border: (run.waitingOnLakeLock ? BrandTheme.amberFill : BrandTheme.overrideBlue).opacity(0.28)
-                            )
-                            if isDraining {
-                                BrandPill(
-                                    text: "Draining",
-                                    foreground: BrandTheme.amberText,
-                                    background: BrandTheme.amberBg,
-                                    border: BrandTheme.amberFill.opacity(0.32)
-                                )
-                            }
-                            Spacer()
-                            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                                Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
-                                    .font(.system(size: 10, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(BrandTheme.inkSoft)
-                            }
-                            Button("Save") {
-                                controller.checkpointAndStopRun(id: run.id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .help("Write .leanlawbar-handoff.md checkpoint & stop gracefully")
-                            Button("Log") {
-                                controller.openLogFile(path: run.logFilePath)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            Button("Stop") {
-                                controller.stopRun(id: run.id)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(BrandTheme.crimsonFill)
-                            .controlSize(.mini)
-                        }
-                        HStack(spacing: 6) {
-                            Text(run.lastOutputLine)
-                                .font(.system(size: 10))
-                                .foregroundStyle(BrandTheme.inkSoft)
-                                .lineLimit(1)
-                            Spacer()
-                            if run.changedFilesCount > 0 || run.commitsAhead > 0 {
-                                Text("\(run.changedFilesCount) files · +\(run.commitsAhead) commits")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(BrandTheme.emeraldText)
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
-                            .stroke(BrandTheme.line, lineWidth: 1)
-                    )
+                    ActiveWorkerRowView(controller: controller, run: run)
                 }
 
                 // 2. User open PRs

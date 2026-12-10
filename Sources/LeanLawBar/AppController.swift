@@ -662,6 +662,14 @@ final class AppController: ObservableObject {
         }
         if let detail = update.detailLine, !detail.isEmpty {
             activeRuns[runID]?.lastOutputLine = detail
+            var history = activeRuns[runID]?.recentLines ?? []
+            if history.last != detail {
+                history.append(detail)
+                if history.count > 6 {
+                    history.removeFirst(history.count - 6)
+                }
+                activeRuns[runID]?.recentLines = history
+            }
         }
         if let waiting = update.waitingOnLakeLock {
             activeRuns[runID]?.waitingOnLakeLock = waiting

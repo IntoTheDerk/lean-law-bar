@@ -10,6 +10,7 @@ struct ActiveRunState: Identifiable, Sendable {
     let worktreePath: String
     var currentPhase: String
     var lastOutputLine: String
+    var recentLines: [String]
     var lastActivityAt: Date
     var changedFilesCount: Int
     var commitsAhead: Int
@@ -24,6 +25,7 @@ struct ActiveRunState: Identifiable, Sendable {
         worktreePath: String = "",
         currentPhase: String = "Starting",
         lastOutputLine: String,
+        recentLines: [String]? = nil,
         lastActivityAt: Date? = nil,
         changedFilesCount: Int = 0,
         commitsAhead: Int = 0,
@@ -37,6 +39,7 @@ struct ActiveRunState: Identifiable, Sendable {
         self.worktreePath = worktreePath
         self.currentPhase = currentPhase
         self.lastOutputLine = lastOutputLine
+        self.recentLines = recentLines ?? (lastOutputLine.isEmpty ? [] : [lastOutputLine])
         self.lastActivityAt = lastActivityAt ?? startedAt
         self.changedFilesCount = changedFilesCount
         self.commitsAhead = commitsAhead
