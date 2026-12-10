@@ -326,6 +326,7 @@ struct PopoverView: View {
         let conflicts = controller.hubAudit.activeConflicts
         let hasBanners = controller.shouldShowUpdateBanner
             || !conflicts.isEmpty
+            || controller.hubTakeoverNotice != nil
             || controller.lastErrorMessage != nil
             || !controller.myOpenClaims.isEmpty
             || !controller.myOpenPRs.isEmpty
@@ -358,6 +359,27 @@ struct PopoverView: View {
                             .buttonStyle(.borderedProminent)
                             .tint(BrandTheme.amberFill)
                             .controlSize(.mini)
+                        }
+                    }
+                }
+
+                if let notice = controller.hubTakeoverNotice {
+                    AccentBannerCard(accentColor: BrandTheme.emeraldText) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .foregroundStyle(BrandTheme.emeraldText)
+                                .font(.system(size: 12))
+                            Text(notice)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrandTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Dismiss") {
+                                controller.hubTakeoverNotice = nil
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(BrandTheme.inkSoft)
                         }
                     }
                 }

@@ -28,6 +28,7 @@ final class AppController: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var isSettingUpRepo: Bool = false
     @Published var setupProgressMessage: String?
+    @Published var hubTakeoverNotice: String?
     @Published var lastErrorMessage: String?
     @Published var lastRefreshAt: Date?
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
@@ -511,8 +512,10 @@ final class AppController: ObservableObject {
     func toggleMaster() {
         updateConfig { $0.masterEnabled.toggle() }
         if config.masterEnabled {
+            var takeoverRes: HubTakeoverResult?
             if config.enforceSingleHub && !hubAudit.isUnifiedHub {
                 let res = HubControl.takeOverAsHub(bridgeURL: configStore.claudeUsageBridgeURL)
+                takeoverRes = res
                 if !res.warnings.isEmpty {
                     lastErrorMessage = res.warnings.joined(separator: "; ")
                 }
@@ -520,9 +523,22 @@ final class AppController: ObservableObject {
                     setupProgressMessage = res.actionsTaken.joined(separator: " · ")
                 }
             }
-            Task {
-                await refreshAll()
-                await evaluateScheduleIfEnabled()
+            let repoDir = config.repoDirectory
+            let wipDir = configStore.adoptedWIPDirectory
+            Task { [weak self] in
+                guard let self else { return }
+                let imported = await AgentRunner.adoptBurnWork(
+                    intoRepoDirectory: repoDir,
+                    adoptedWIPDirectory: wipDir
+                )
+                let combined = (takeoverRes?.actionsTaken ?? []) + imported
+                if !combined.isEmpty {
+                    let msg = combined.joined(separator: " · ")
+                    self.setupProgressMessage = msg
+                    self.hubTakeoverNotice = msg
+                }
+                await self.refreshAll()
+                await self.evaluateScheduleIfEnabled()
             }
         }
     }
@@ -534,24 +550,43 @@ final class AppController: ObservableObject {
         }
         if !res.actionsTaken.isEmpty {
             setupProgressMessage = res.actionsTaken.joined(separator: " · ")
-        } else {
-            setupProgressMessage = "Verified: LeanLawBar is already the active hub."
         }
-        Task {
-            await refreshTelemetryAndSetup()
+        let repoDir = config.repoDirectory
+        let wipDir = configStore.adoptedWIPDirectory
+        Task { [weak self] in
+            guard let self else { return }
+            let imported = await AgentRunner.adoptBurnWork(
+                intoRepoDirectory: repoDir,
+                adoptedWIPDirectory: wipDir
+            )
+            await self.refreshTelemetryAndSetup()
+            var parts = res.actionsTaken + imported
+            if self.hubAudit.busyNativeSessionCount > 0 {
+                parts.append("Active native turn finishing — work will auto-sync before next worker starts.")
+            }
+            let summary = parts.isEmpty
+                ? "Verified: LeanLawBar is active hub (no new burn work to import)."
+                : parts.joined(separator: " · ")
+            self.setupProgressMessage = summary
+            self.hubTakeoverNotice = summary
         }
     }
 
     func adoptClaudeBurnWork() {
         let repoDir = config.repoDirectory
-        Task {
-            let imported = await AgentRunner.adoptBurnWork(intoRepoDirectory: repoDir)
-            if imported.isEmpty {
-                setupProgressMessage = "No new drafts or branches found in ~/.claude/burn/work/."
-            } else {
-                setupProgressMessage = imported.joined(separator: " · ")
-            }
-            await refreshTelemetryAndSetup()
+        let wipDir = configStore.adoptedWIPDirectory
+        Task { [weak self] in
+            guard let self else { return }
+            let imported = await AgentRunner.adoptBurnWork(
+                intoRepoDirectory: repoDir,
+                adoptedWIPDirectory: wipDir
+            )
+            let summary = imported.isEmpty
+                ? "No new drafts or branches found in ~/.claude/burn/work/."
+                : imported.joined(separator: " · ")
+            self.setupProgressMessage = summary
+            self.hubTakeoverNotice = summary
+            await self.refreshTelemetryAndSetup()
         }
     }
 
@@ -1152,7 +1187,8 @@ final class AppController: ObservableObject {
             worktreesDirectory: configStore.worktreesDirectory,
             assignment: assignment,
             provider: provider,
-            occupiedWorktreePaths: occupiedWT
+            occupiedWorktreePaths: occupiedWT,
+            adoptedWIPDirectory: configStore.adoptedWIPDirectory
         )
 
         let worktreePath: String

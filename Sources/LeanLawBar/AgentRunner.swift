@@ -77,7 +77,9 @@ enum AgentRunner {
         worktreesDirectory: URL,
         assignment: WorkAssignment,
         provider: ProviderID,
-        occupiedWorktreePaths: Set<String> = []
+        occupiedWorktreePaths: Set<String> = [],
+        adoptedWIPDirectory: URL? = nil,
+        burnRepoDirectory: URL = UsageTelemetry.defaultClaudeBurnDir().appendingPathComponent("work/lean-canadian-law", isDirectory: true)
     ) async -> Result<String, NSError> {
         let fm = FileManager.default
         if !fm.fileExists(atPath: worktreesDirectory.path) {
@@ -132,6 +134,25 @@ enum AgentRunner {
             )
         }
 
+        let canResumeBurn = (repoSlug == "richardsondx/lean-canadian-law")
+            && BurnAdoption.shouldResumeFromBurnImport(for: assignment.kind)
+        if canResumeBurn && fm.fileExists(atPath: burnRepoDirectory.path) {
+            _ = await adoptBurnWork(
+                intoRepoDirectory: effectiveRepoDir,
+                burnRepoDirectory: burnRepoDirectory,
+                adoptedWIPDirectory: adoptedWIPDirectory
+            )
+        }
+
+        let adoptedCandidate: BurnImportCandidate? = canResumeBurn
+            ? await findMatchingBurnImport(inRepoDirectory: effectiveRepoDir, blockID: assignment.blockID)
+            : nil
+
+        let draftSourceDirs: [URL] = [
+            burnRepoDirectory.appendingPathComponent("docs/drafts", isDirectory: true),
+            URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).appendingPathComponent("docs/drafts", isDirectory: true)
+        ]
+
         let safeBranch = assignment.branchName.replacingOccurrences(of: "/", with: "-")
 
         // If another idle worktree already owns this exact branch (e.g., interrupted run for pickup), reuse it
@@ -148,6 +169,36 @@ enum AgentRunner {
            ),
            !occupiedWorktreePaths.contains(reusablePath),
            fm.fileExists(atPath: reusablePath) {
+            let copiedDrafts = syncMatchingDrafts(
+                forBlockID: assignment.blockID,
+                fromDirectories: draftSourceDirs,
+                toWorktreePath: reusablePath
+            )
+            if let adopted = adoptedCandidate {
+                let cp = await inspectWorktreeCheckpoint(worktreePath: reusablePath)
+                if !cp.hasProgress {
+                    let mergeRes = await ShellHelper.run(
+                        executable: "git",
+                        arguments: ["-C", reusablePath, "merge", "--ff-only", adopted.refName],
+                        timeoutSeconds: 15
+                    )
+                    if mergeRes.succeeded {
+                        let wipNote = await applyAdoptedWIP(
+                            forCandidate: adopted,
+                            inRepoDirectory: effectiveRepoDir,
+                            toWorktreePath: reusablePath,
+                            adoptedWIPDirectory: adoptedWIPDirectory
+                        )
+                        await writeAdoptedHandoff(
+                            assignment: assignment,
+                            candidate: adopted,
+                            worktreePath: reusablePath,
+                            appliedWIPSummary: wipNote,
+                            copiedDrafts: copiedDrafts
+                        )
+                    }
+                }
+            }
             return .success(reusablePath)
         }
 
@@ -171,6 +222,36 @@ enum AgentRunner {
                 timeoutSeconds: 10
             )
             if checkRes.succeeded {
+                let copiedDrafts = syncMatchingDrafts(
+                    forBlockID: assignment.blockID,
+                    fromDirectories: draftSourceDirs,
+                    toWorktreePath: worktreeURL.path
+                )
+                if let adopted = adoptedCandidate {
+                    let cp = await inspectWorktreeCheckpoint(worktreePath: worktreeURL.path)
+                    if !cp.hasProgress {
+                        let mergeRes = await ShellHelper.run(
+                            executable: "git",
+                            arguments: ["-C", worktreeURL.path, "merge", "--ff-only", adopted.refName],
+                            timeoutSeconds: 15
+                        )
+                        if mergeRes.succeeded {
+                            let wipNote = await applyAdoptedWIP(
+                                forCandidate: adopted,
+                                inRepoDirectory: effectiveRepoDir,
+                                toWorktreePath: worktreeURL.path,
+                                adoptedWIPDirectory: adoptedWIPDirectory
+                            )
+                            await writeAdoptedHandoff(
+                                assignment: assignment,
+                                candidate: adopted,
+                                worktreePath: worktreeURL.path,
+                                appliedWIPSummary: wipNote,
+                                copiedDrafts: copiedDrafts
+                            )
+                        }
+                    }
+                }
                 return .success(worktreeURL.path)
             }
             _ = await ShellHelper.run(
@@ -180,6 +261,7 @@ enum AgentRunner {
             )
         }
 
+        let mainAnchor = await resolveMainBaseRef(inRepoDirectory: effectiveRepoDir)
         let baseRef: String
         if assignment.kind == .prFeedback, let headRef = assignment.existingHeadRef, !headRef.isEmpty {
             let originRef = await ShellHelper.run(
@@ -197,13 +279,10 @@ enum AgentRunner {
                 )
                 baseRef = upstreamRef.succeeded ? "upstream/\(headRef)" : "HEAD"
             }
+        } else if let adopted = adoptedCandidate {
+            baseRef = adopted.refName
         } else {
-            let upstreamCheck = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "upstream/main"],
-                timeoutSeconds: 5
-            )
-            baseRef = upstreamCheck.succeeded ? "upstream/main" : "HEAD"
+            baseRef = mainAnchor
         }
 
         let branchExists = await ShellHelper.run(
@@ -212,11 +291,34 @@ enum AgentRunner {
             timeoutSeconds: 5
         )
 
+        var resumedFromAdopted = false
+        if branchExists.succeeded, let adopted = adoptedCandidate {
+            let aheadCheck = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "rev-list", "--count", "\(mainAnchor)..\(effectiveBranchName)"],
+                timeoutSeconds: 5
+            )
+            let localAhead = Int(aheadCheck.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            if localAhead == 0 {
+                let moveRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", effectiveRepoDir, "branch", "-f", effectiveBranchName, adopted.refName],
+                    timeoutSeconds: 10
+                )
+                if moveRes.succeeded {
+                    resumedFromAdopted = true
+                }
+            }
+        }
+
         let wtArgs: [String]
         if branchExists.succeeded {
             wtArgs = ["-C", effectiveRepoDir, "worktree", "add", worktreeURL.path, effectiveBranchName]
         } else {
             wtArgs = ["-C", effectiveRepoDir, "worktree", "add", "-b", effectiveBranchName, worktreeURL.path, baseRef]
+            if adoptedCandidate != nil && baseRef == adoptedCandidate?.refName {
+                resumedFromAdopted = true
+            }
         }
 
         let addRes = await ShellHelper.run(executable: "git", arguments: wtArgs, timeoutSeconds: 30)
@@ -237,21 +339,27 @@ enum AgentRunner {
             }
         }
 
-        // Carry over matching Stage-1/Stage-2 drafts from ~/.claude/burn non-destructively
-        let burnDrafts = UsageTelemetry.defaultClaudeBurnDir()
-            .appendingPathComponent("work/lean-canadian-law/docs/drafts", isDirectory: true)
-        if let files = try? fm.contentsOfDirectory(at: burnDrafts, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-            let matching = files.filter { $0.lastPathComponent.localizedCaseInsensitiveContains(assignment.blockID) }
-            if !matching.isEmpty {
-                let wtDrafts = worktreeURL.appendingPathComponent("docs/drafts", isDirectory: true)
-                try? fm.createDirectory(at: wtDrafts, withIntermediateDirectories: true)
-                for src in matching {
-                    let dst = wtDrafts.appendingPathComponent(src.lastPathComponent, isDirectory: false)
-                    if !fm.fileExists(atPath: dst.path) {
-                        try? fm.copyItem(at: src, to: dst)
-                    }
-                }
-            }
+        // Carry over matching Stage-1/Stage-2 drafts (including filename & header block-ID matches)
+        let copiedDrafts = syncMatchingDrafts(
+            forBlockID: assignment.blockID,
+            fromDirectories: draftSourceDirs,
+            toWorktreePath: worktreeURL.path
+        )
+
+        if resumedFromAdopted, let adopted = adoptedCandidate {
+            let wipNote = await applyAdoptedWIP(
+                forCandidate: adopted,
+                inRepoDirectory: effectiveRepoDir,
+                toWorktreePath: worktreeURL.path,
+                adoptedWIPDirectory: adoptedWIPDirectory
+            )
+            await writeAdoptedHandoff(
+                assignment: assignment,
+                candidate: adopted,
+                worktreePath: worktreeURL.path,
+                appliedWIPSummary: wipNote,
+                copiedDrafts: copiedDrafts
+            )
         }
 
         return .success(worktreeURL.path)
@@ -259,7 +367,8 @@ enum AgentRunner {
 
     static func adoptBurnWork(
         intoRepoDirectory repoDirectory: String,
-        burnRepoDirectory: URL = UsageTelemetry.defaultClaudeBurnDir().appendingPathComponent("work/lean-canadian-law", isDirectory: true)
+        burnRepoDirectory: URL = UsageTelemetry.defaultClaudeBurnDir().appendingPathComponent("work/lean-canadian-law", isDirectory: true),
+        adoptedWIPDirectory: URL? = nil
     ) async -> [String] {
         let fm = FileManager.default
         guard fm.fileExists(atPath: repoDirectory), fm.fileExists(atPath: burnRepoDirectory.path) else {
@@ -267,28 +376,41 @@ enum AgentRunner {
         }
         var imported: [String] = []
 
-        // 1. Non-destructively copy draft markdown/files into <repo>/docs/drafts/
+        // 1. Non-destructively copy or update draft markdown/files into <repo>/docs/drafts/
         let burnDrafts = burnRepoDirectory.appendingPathComponent("docs/drafts", isDirectory: true)
         if let files = try? fm.contentsOfDirectory(
             at: burnDrafts,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) {
             let dstDrafts = URL(fileURLWithPath: repoDirectory, isDirectory: true)
                 .appendingPathComponent("docs/drafts", isDirectory: true)
-            for src in files {
-                guard (try? src.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            for src in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard let srcVals = try? src.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                      srcVals.isRegularFile == true else {
+                    continue
+                }
                 try? fm.createDirectory(at: dstDrafts, withIntermediateDirectories: true)
                 let dst = dstDrafts.appendingPathComponent(src.lastPathComponent, isDirectory: false)
                 if !fm.fileExists(atPath: dst.path) {
                     if (try? fm.copyItem(at: src, to: dst)) != nil {
                         imported.append("Copied draft \(src.lastPathComponent)")
                     }
+                } else if let srcMTime = srcVals.contentModificationDate,
+                          let dstVals = try? dst.resourceValues(forKeys: [.contentModificationDateKey]),
+                          let dstMTime = dstVals.contentModificationDate,
+                          srcMTime > dstMTime,
+                          let srcData = try? Data(contentsOf: src),
+                          let dstData = try? Data(contentsOf: dst),
+                          srcData != dstData {
+                    if (try? srcData.write(to: dst, options: .atomic)) != nil {
+                        imported.append("Updated draft \(src.lastPathComponent)")
+                    }
                 }
             }
         }
 
-        // 2. Fetch non-main burn branches that have commits ahead of main into refs/heads/burn-import/*
+        // 2. Fetch non-main burn branches that have commits ahead of main into refs/heads/burn-import/* (updating if advanced)
         let branchesRes = await ShellHelper.run(
             executable: "git",
             arguments: ["-C", burnRepoDirectory.path, "branch", "--format=%(refname:short)"],
@@ -309,20 +431,377 @@ enum AgentRunner {
                 let ahead = Int(aheadRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                 guard ahead > 0 else { continue }
 
-                let safeBranch = branch.replacingOccurrences(of: " ", with: "-")
+                let safeBranch = BurnAdoption.sanitizedImportBranchName(branch)
+                guard !safeBranch.isEmpty else { continue }
                 let targetRef = "refs/heads/burn-import/\(safeBranch)"
+
+                let oldSHARes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "rev-parse", "--verify", "--quiet", targetRef],
+                    timeoutSeconds: 5
+                )
+                let oldSHA = oldSHARes.succeeded ? oldSHARes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
                 let fetchRes = await ShellHelper.run(
                     executable: "git",
-                    arguments: ["-C", repoDirectory, "fetch", burnRepoDirectory.path, "\(branch):\(targetRef)"],
+                    arguments: ["-C", repoDirectory, "fetch", burnRepoDirectory.path, "+refs/heads/\(branch):\(targetRef)"],
                     timeoutSeconds: 20
                 )
                 if fetchRes.succeeded {
-                    imported.append("Imported branch burn-import/\(safeBranch) (+\(ahead) commit\(ahead == 1 ? "" : "s"))")
+                    let newSHARes = await ShellHelper.run(
+                        executable: "git",
+                        arguments: ["-C", repoDirectory, "rev-parse", "--verify", "--quiet", targetRef],
+                        timeoutSeconds: 5
+                    )
+                    let newSHA = newSHARes.succeeded ? newSHARes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    let shortSHA = String(newSHA.prefix(7))
+                    if !newSHA.isEmpty && newSHA != oldSHA {
+                        let verb = oldSHA.isEmpty ? "Imported" : "Updated"
+                        imported.append("\(verb) branch burn-import/\(safeBranch) (+\(ahead) commit\(ahead == 1 ? "" : "s"), \(shortSHA))")
+                    }
+                }
+            }
+        }
+
+        // 3. Snapshot any uncommitted tracked/untracked WIP read-only from ~/.claude/burn/work/lean-canadian-law
+        if let wipRoot = adoptedWIPDirectory {
+            let headBranchRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", burnRepoDirectory.path, "rev-parse", "--abbrev-ref", "HEAD"],
+                timeoutSeconds: 5
+            )
+            let headSHARes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", burnRepoDirectory.path, "rev-parse", "HEAD"],
+                timeoutSeconds: 5
+            )
+            let currentBranch = headBranchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let headSHA = headSHARes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if headBranchRes.succeeded, headSHARes.succeeded,
+               !currentBranch.isEmpty, currentBranch != "main", currentBranch != "HEAD", !headSHA.isEmpty {
+                let safeBranch = BurnAdoption.sanitizedImportBranchName(currentBranch)
+                if !safeBranch.isEmpty {
+                    let slotDir = wipRoot.appendingPathComponent(safeBranch, isDirectory: true)
+                    let statusRes = await ShellHelper.run(
+                        executable: "git",
+                        arguments: ["-C", burnRepoDirectory.path, "status", "--porcelain", "-z", "-uall"],
+                        timeoutSeconds: 10
+                    )
+                    let parsed = BurnAdoption.parsePorcelainZStatus(statusRes.succeeded ? statusRes.stdout : "")
+                    if !parsed.hasTrackedChanges && parsed.untrackedRelativePaths.isEmpty {
+                        if fm.fileExists(atPath: slotDir.path) {
+                            try? fm.removeItem(at: slotDir)
+                        }
+                    } else {
+                        try? fm.removeItem(at: slotDir)
+                        try? fm.createDirectory(at: slotDir, withIntermediateDirectories: true)
+
+                        var hasTrackedPatch = false
+                        if parsed.hasTrackedChanges {
+                            let diffRes = await ShellHelper.run(
+                                executable: "git",
+                                arguments: [
+                                    "-C", burnRepoDirectory.path,
+                                    "diff", "--binary", "HEAD", "--", ".",
+                                    ":(exclude)docs/drafts",
+                                    ":(exclude).lake",
+                                    ":(exclude)src-data",
+                                    ":(exclude)\(RelayHandoff.handoffFileName)"
+                                ],
+                                timeoutSeconds: 15
+                            )
+                            if diffRes.succeeded && !diffRes.stdout.isEmpty {
+                                let patchURL = slotDir.appendingPathComponent("tracked.patch", isDirectory: false)
+                                if (try? diffRes.stdout.write(to: patchURL, atomically: true, encoding: .utf8)) != nil {
+                                    hasTrackedPatch = true
+                                }
+                            }
+                        }
+
+                        var copiedUntracked: [String] = []
+                        let resolvedRootPath = burnRepoDirectory.resolvingSymlinksInPath().path
+                        let untrackedDstRoot = slotDir.appendingPathComponent("untracked", isDirectory: true)
+                        for rel in parsed.untrackedRelativePaths {
+                            let src = burnRepoDirectory.appendingPathComponent(rel, isDirectory: false)
+                            let resolvedSrcPath = src.resolvingSymlinksInPath().path
+                            guard resolvedSrcPath.hasPrefix(resolvedRootPath + "/"),
+                                  let vals = try? src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                                  vals.isRegularFile == true,
+                                  vals.isSymbolicLink != true,
+                                  (vals.fileSize ?? 0) <= 5_000_000 else {
+                                continue
+                            }
+                            let dst = untrackedDstRoot.appendingPathComponent(rel, isDirectory: false)
+                            try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            if (try? fm.copyItem(at: src, to: dst)) != nil {
+                                copiedUntracked.append(rel)
+                            }
+                        }
+
+                        if hasTrackedPatch || !copiedUntracked.isEmpty {
+                            let meta = AdoptedWIPMetadata(
+                                sourceBranch: currentBranch,
+                                safeBranch: safeBranch,
+                                headSHA: headSHA,
+                                capturedAt: Date(),
+                                hasTrackedPatch: hasTrackedPatch,
+                                untrackedFiles: copiedUntracked
+                            )
+                            let encoder = JSONEncoder()
+                            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                            encoder.dateEncodingStrategy = .iso8601
+                            if let data = try? encoder.encode(meta) {
+                                try? data.write(to: slotDir.appendingPathComponent("meta.json", isDirectory: false), options: .atomic)
+                            }
+                            imported.append("Captured uncommitted WIP from \(currentBranch)")
+                        } else {
+                            try? fm.removeItem(at: slotDir)
+                        }
+                    }
                 }
             }
         }
 
         return imported
+    }
+
+    private static func resolveMainBaseRef(inRepoDirectory repoDirectory: String) async -> String {
+        let upstreamCheck = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "rev-parse", "--verify", "upstream/main"],
+            timeoutSeconds: 5
+        )
+        if upstreamCheck.succeeded {
+            return "upstream/main"
+        }
+        let originCheck = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "rev-parse", "--verify", "origin/main"],
+            timeoutSeconds: 5
+        )
+        if originCheck.succeeded {
+            return "origin/main"
+        }
+        return "HEAD"
+    }
+
+    private static func findMatchingBurnImport(
+        inRepoDirectory repoDirectory: String,
+        blockID: String
+    ) async -> BurnImportCandidate? {
+        let refsRes = await ShellHelper.run(
+            executable: "git",
+            arguments: [
+                "-C", repoDirectory,
+                "for-each-ref",
+                "--format=%(refname:short)%09%(objectname:short)%09%(committerdate:unix)",
+                "refs/heads/burn-import/"
+            ],
+            timeoutSeconds: 10
+        )
+        guard refsRes.succeeded else { return nil }
+
+        let baseMainRef = await resolveMainBaseRef(inRepoDirectory: repoDirectory)
+        var candidates: [BurnImportCandidate] = []
+
+        for line in refsRes.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 3 else { continue }
+            let refName = parts[0]
+            let shortSHA = parts[1]
+            let timestamp = Int(parts[2].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+
+            let aheadRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-list", "--count", "\(baseMainRef)..\(refName)"],
+                timeoutSeconds: 5
+            )
+            let aheadCount = Int(aheadRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            guard aheadCount > 0 else { continue }
+
+            let subjectsRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "log", "--format=%s", "-n", "25", "\(baseMainRef)..\(refName)"],
+                timeoutSeconds: 5
+            )
+            let subjects = subjectsRes.succeeded
+                ? subjectsRes.stdout.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+                : []
+
+            let filesRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "diff", "--name-only", "\(baseMainRef)..\(refName)"],
+                timeoutSeconds: 5
+            )
+            let changedPaths = filesRes.succeeded
+                ? filesRes.stdout.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+                : []
+
+            candidates.append(BurnImportCandidate(
+                refName: refName,
+                shortSHA: shortSHA,
+                committerTimestamp: timestamp,
+                aheadCount: aheadCount,
+                commitSubjects: subjects,
+                changedPaths: changedPaths
+            ))
+        }
+
+        return BurnAdoption.selectMatchingBurnImport(for: blockID, candidates: candidates)
+    }
+
+    private static func syncMatchingDrafts(
+        forBlockID blockID: String,
+        fromDirectories sourceDirs: [URL],
+        toWorktreePath worktreePath: String
+    ) -> [String] {
+        let fm = FileManager.default
+        let wtDrafts = URL(fileURLWithPath: worktreePath, isDirectory: true)
+            .appendingPathComponent("docs/drafts", isDirectory: true)
+        var synced: [String] = []
+        var seenDirs = Set<String>()
+
+        for dir in sourceDirs {
+            let stdPath = dir.standardizedFileURL.path
+            guard seenDirs.insert(stdPath).inserted else { continue }
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+
+            for src in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard let srcVals = try? src.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                      srcVals.isRegularFile == true else {
+                    continue
+                }
+                let headerText = readDraftHeader(url: src)
+                guard BurnAdoption.draftMatchesBlock(fileName: src.lastPathComponent, headerText: headerText, blockID: blockID) else {
+                    continue
+                }
+                try? fm.createDirectory(at: wtDrafts, withIntermediateDirectories: true)
+                let dst = wtDrafts.appendingPathComponent(src.lastPathComponent, isDirectory: false)
+                if !fm.fileExists(atPath: dst.path) {
+                    if (try? fm.copyItem(at: src, to: dst)) != nil {
+                        synced.append(src.lastPathComponent)
+                    }
+                } else if let srcMTime = srcVals.contentModificationDate,
+                          let dstVals = try? dst.resourceValues(forKeys: [.contentModificationDateKey]),
+                          let dstMTime = dstVals.contentModificationDate,
+                          srcMTime > dstMTime,
+                          let srcData = try? Data(contentsOf: src),
+                          let dstData = try? Data(contentsOf: dst),
+                          srcData != dstData {
+                    if (try? srcData.write(to: dst, options: .atomic)) != nil {
+                        synced.append(src.lastPathComponent)
+                    }
+                }
+            }
+        }
+
+        return synced
+    }
+
+    private static func readDraftHeader(url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        let chunk = (try? handle.read(upToCount: 2048)) ?? Data()
+        return String(data: chunk, encoding: .utf8) ?? ""
+    }
+
+    private static func applyAdoptedWIP(
+        forCandidate candidate: BurnImportCandidate,
+        inRepoDirectory repoDirectory: String,
+        toWorktreePath worktreePath: String,
+        adoptedWIPDirectory: URL?
+    ) async -> String? {
+        guard let wipRoot = adoptedWIPDirectory else { return nil }
+        let safeBranch = BurnAdoption.sanitizedImportBranchName(candidate.refName)
+        guard !safeBranch.isEmpty else { return nil }
+        let slotDir = wipRoot.appendingPathComponent(safeBranch, isDirectory: true)
+        let metaURL = slotDir.appendingPathComponent("meta.json", isDirectory: false)
+
+        guard let metaData = try? Data(contentsOf: metaURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let meta = try? decoder.decode(AdoptedWIPMetadata.self, from: metaData) else { return nil }
+
+        let refSHARes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "rev-parse", "--verify", "refs/heads/\(candidate.refName)"],
+            timeoutSeconds: 5
+        )
+        let refSHA = refSHARes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard refSHARes.succeeded, refSHA == meta.headSHA else {
+            return nil
+        }
+
+        var parts: [String] = []
+        let fm = FileManager.default
+        if meta.hasTrackedPatch {
+            let patchURL = slotDir.appendingPathComponent("tracked.patch", isDirectory: false)
+            if fm.fileExists(atPath: patchURL.path) {
+                var applyRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", worktreePath, "apply", "--3way", patchURL.path],
+                    timeoutSeconds: 15
+                )
+                if !applyRes.succeeded {
+                    applyRes = await ShellHelper.run(
+                        executable: "git",
+                        arguments: ["-C", worktreePath, "apply", patchURL.path],
+                        timeoutSeconds: 15
+                    )
+                }
+                if applyRes.succeeded {
+                    parts.append("applied tracked WIP patch")
+                }
+            }
+        }
+
+        let untrackedRoot = slotDir.appendingPathComponent("untracked", isDirectory: true)
+        var restoredCount = 0
+        for rel in meta.untrackedFiles where BurnAdoption.isSafeRelativeWIPPath(rel) {
+            let src = untrackedRoot.appendingPathComponent(rel, isDirectory: false)
+            let dst = URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(rel, isDirectory: false)
+            guard fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) else { continue }
+            try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? fm.copyItem(at: src, to: dst)) != nil {
+                restoredCount += 1
+            }
+        }
+        if restoredCount > 0 {
+            parts.append("restored \(restoredCount) untracked WIP file\(restoredCount == 1 ? "" : "s")")
+        }
+
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    private static func writeAdoptedHandoff(
+        assignment: WorkAssignment,
+        candidate: BurnImportCandidate,
+        worktreePath: String,
+        appliedWIPSummary: String?,
+        copiedDrafts: [String]
+    ) async {
+        let baseMainRef = await resolveMainBaseRef(inRepoDirectory: worktreePath)
+        let logRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "log", "--oneline", "-n", "15", "\(baseMainRef)..HEAD"],
+            timeoutSeconds: 10
+        )
+        let aheadCommitsLog = logRes.succeeded ? logRes.stdout : ""
+        let md = BurnAdoption.renderAdoptedHandoffMarkdown(
+            assignment: assignment,
+            candidate: candidate,
+            aheadCommitsLog: aheadCommitsLog,
+            appliedWIPSummary: appliedWIPSummary,
+            copiedDrafts: copiedDrafts
+        )
+        await writeHandoffFile(markdown: md, inWorktree: worktreePath)
     }
 
     static func commandArguments(

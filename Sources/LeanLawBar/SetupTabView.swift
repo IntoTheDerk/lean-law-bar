@@ -72,7 +72,7 @@ struct SetupTabView: View {
                                 .controlSize(.mini)
                             }
                             if controller.hubAudit.burnHasWorkToAdopt {
-                                Button("Import Burn Work") {
+                                Button("Sync Burn Work") {
                                     controller.adoptClaudeBurnWork()
                                 }
                                 .buttonStyle(.bordered)

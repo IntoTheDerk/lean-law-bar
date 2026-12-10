@@ -52,15 +52,18 @@ public struct HubAuditReport: Equatable, Sendable {
     public var items: [ExternalRunnerItem]
     public var burnHasWorkToAdopt: Bool
     public var claudeBridgeFresh: Bool
+    public var busyNativeSessionCount: Int
 
     public init(
         items: [ExternalRunnerItem],
         burnHasWorkToAdopt: Bool,
-        claudeBridgeFresh: Bool
+        claudeBridgeFresh: Bool,
+        busyNativeSessionCount: Int = 0
     ) {
         self.items = items
         self.burnHasWorkToAdopt = burnHasWorkToAdopt
         self.claudeBridgeFresh = claudeBridgeFresh
+        self.busyNativeSessionCount = busyNativeSessionCount
     }
 
     public var activeConflicts: [ExternalRunnerItem] {
@@ -100,6 +103,84 @@ public enum HubControl {
         pid > 0 && kill(pid, 0) == 0
     }
 
+    public static func isCodexAutomationPaused(_ tomlText: String) -> Bool {
+        let lines = tomlText.components(separatedBy: .newlines)
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            guard let eqIdx = trimmed.firstIndex(of: "=") else { continue }
+            let key = trimmed[..<eqIdx].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var rawVal = trimmed[trimmed.index(after: eqIdx)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if let hashIdx = rawVal.firstIndex(of: "#"), !rawVal.hasPrefix("\"") && !rawVal.hasPrefix("'") {
+                rawVal = rawVal[..<hashIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let unquoted = rawVal.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).lowercased()
+            if key == "status" && unquoted == "paused" {
+                return true
+            }
+            if key == "enabled" && unquoted == "false" {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func pauseCodexAutomationTOML(_ content: String) -> (updated: String, changed: Bool) {
+        if isCodexAutomationPaused(content) {
+            return (content, false)
+        }
+        let eol = content.contains("\r\n") ? "\r\n" : "\n"
+        let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
+        let hadTrailingNewline = normalized.hasSuffix("\n")
+        var lines = normalized.components(separatedBy: "\n")
+        if hadTrailingNewline, lines.last == "" {
+            lines.removeLast()
+        }
+
+        var replaced = false
+        for idx in lines.indices {
+            let line = lines[idx]
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            guard let eqIdx = line.firstIndex(of: "=") else { continue }
+            let leftSide = String(line[..<eqIdx])
+            let key = leftSide.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+            if key == "status" {
+                lines[idx] = "\(indent)status = \"PAUSED\""
+                replaced = true
+                break
+            }
+        }
+
+        if !replaced {
+            for idx in lines.indices {
+                let line = lines[idx]
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                guard let eqIdx = line.firstIndex(of: "=") else { continue }
+                let leftSide = String(line[..<eqIdx])
+                let key = leftSide.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+                if key == "enabled" {
+                    lines[idx] = "\(indent)enabled = false"
+                    replaced = true
+                    break
+                }
+            }
+        }
+
+        if !replaced {
+            lines.append(#"status = "PAUSED""#)
+        }
+
+        var joined = lines.joined(separator: eol)
+        if hadTrailingNewline || normalized.isEmpty {
+            joined += eol
+        }
+        return (joined, true)
+    }
+
     public static func audit(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         bridgeURL: URL = UsageTelemetry.defaultClaudeUsageBridgeURL(),
@@ -108,6 +189,7 @@ public enum HubControl {
     ) -> HubAuditReport {
         let fm = FileManager.default
         var items: [ExternalRunnerItem] = []
+        var busyNativeSessionCount = 0
 
         // 1. Claude /burn state.json
         let burnDir = homeDirectory.appendingPathComponent(".claude/burn", isDirectory: true)
@@ -198,14 +280,20 @@ public enum HubControl {
                     continue
                 }
                 let displayName = name.isEmpty ? "PID \(pid)" : "\(name) (PID \(pid))"
+                let statusStr = (obj["status"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let isBusy = (statusStr == "busy")
+                if isBusy {
+                    busyNativeSessionCount += 1
+                }
                 if burnStateIsActive {
+                    let detailSuffix = isBusy ? " (currently executing a turn)" : ""
                     items.append(ExternalRunnerItem(
                         id: "claude-session-\(pid)",
                         provider: .claude,
                         kind: .claudeDesktopSession,
                         severity: .conflict,
                         title: "Claude session running: \(displayName)",
-                        detail: "Live Claude Desktop/CLI session may execute /burn ticks while state is active.",
+                        detail: "Live Claude Desktop/CLI session may execute /burn ticks while state is active\(detailSuffix).",
                         path: fileURL.path,
                         canAutoPause: false
                     ))
@@ -215,8 +303,12 @@ public enum HubControl {
                         provider: .claude,
                         kind: .claudeDesktopSession,
                         severity: .info,
-                        title: "Claude Desktop bridge/session open: \(displayName)",
-                        detail: "/burn is parked; this session will not execute blocks (you can close or keep it as a usage bridge).",
+                        title: isBusy
+                            ? "Claude session finishing current turn: \(displayName)"
+                            : "Claude Desktop bridge/session open: \(displayName)",
+                        detail: isBusy
+                            ? "/burn is parked; current turn is finishing and will stop afterward (LeanLawBar auto-syncs work before starting its next worker)."
+                            : "/burn is parked; this session will not execute blocks (you can close or keep it as a usage bridge).",
                         path: fileURL.path,
                         canAutoPause: false
                     ))
@@ -325,8 +417,7 @@ public enum HubControl {
                 guard matchesLeanLawKeyword(dir.lastPathComponent) || matchesLeanLawKeyword(tomlText) else {
                     continue
                 }
-                let paused = tomlText.lowercased().contains("status = \"paused\"")
-                    || tomlText.lowercased().contains("enabled = false")
+                let paused = isCodexAutomationPaused(tomlText)
                 items.append(ExternalRunnerItem(
                     id: "codex-auto-\(dir.lastPathComponent)",
                     provider: .codex,
@@ -334,10 +425,10 @@ public enum HubControl {
                     severity: paused ? .hubManaged : .conflict,
                     title: paused ? "Codex automation paused: \(dir.lastPathComponent)" : "Codex automation active: \(dir.lastPathComponent)",
                     detail: paused
-                        ? "Paused in ~/.codex/automations."
+                        ? "Paused in ~/.codex/automations so LeanLawBar manages Codex runs."
                         : "Standalone Codex automation targets lean-canadian-law outside LeanLawBar.",
                     path: tomlURL.path,
-                    canAutoPause: false
+                    canAutoPause: !paused
                 ))
             }
         }
@@ -370,16 +461,50 @@ public enum HubControl {
             }
         }
 
-        // Check draft work in ~/.claude/burn/work/lean-canadian-law/docs/drafts
-        let burnDraftsDir = burnDir.appendingPathComponent("work/lean-canadian-law/docs/drafts", isDirectory: true)
-        var hasDraftWork = false
+        // Check draft work or non-main branches in ~/.claude/burn/work/lean-canadian-law
+        let burnWorkRepo = burnDir.appendingPathComponent("work/lean-canadian-law", isDirectory: true)
+        let burnDraftsDir = burnWorkRepo.appendingPathComponent("docs/drafts", isDirectory: true)
+        var hasBurnWork = false
         if let draftFiles = try? fm.contentsOfDirectory(
             at: burnDraftsDir,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) {
-            hasDraftWork = draftFiles.contains { url in
+            hasBurnWork = draftFiles.contains { url in
                 (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }
+        }
+        if !hasBurnWork {
+            let gitDir = burnWorkRepo.appendingPathComponent(".git", isDirectory: true)
+            let headURL = gitDir.appendingPathComponent("HEAD", isDirectory: false)
+            if let headText = try? String(contentsOf: headURL, encoding: .utf8) {
+                let trimmedHead = headText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedHead.hasPrefix("ref: refs/heads/") && trimmedHead != "ref: refs/heads/main" {
+                    hasBurnWork = true
+                }
+            }
+            if !hasBurnWork {
+                let headsDir = gitDir.appendingPathComponent("refs/heads", isDirectory: true)
+                let basePath = headsDir.standardizedFileURL.path
+                if let enumerator = fm.enumerator(
+                    at: headsDir,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for case let refURL as URL in enumerator {
+                        guard (try? refURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                            continue
+                        }
+                        let fullPath = refURL.standardizedFileURL.path
+                        let rel = fullPath.hasPrefix(basePath + "/")
+                            ? String(fullPath.dropFirst(basePath.count + 1))
+                            : refURL.lastPathComponent
+                        if !rel.isEmpty && rel != "main" {
+                            hasBurnWork = true
+                            break
+                        }
+                    }
+                }
             }
         }
 
@@ -394,8 +519,9 @@ public enum HubControl {
 
         return HubAuditReport(
             items: items,
-            burnHasWorkToAdopt: hasDraftWork,
-            claudeBridgeFresh: bridgeFresh
+            burnHasWorkToAdopt: hasBurnWork,
+            claudeBridgeFresh: bridgeFresh,
+            busyNativeSessionCount: busyNativeSessionCount
         )
     }
 
@@ -498,6 +624,36 @@ public enum HubControl {
                     actions.append("Disabled Gemini sidecar(s): \(updatedNames.joined(separator: ", "))")
                 } catch {
                     warnings.append("Failed to update ~/.gemini/config/config.json: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        // 4. Pause matching lean-canadian-law Codex automations in ~/.codex/automations/*/automation.toml
+        let codexAutoDir = homeDirectory.appendingPathComponent(".codex/automations", isDirectory: true)
+        if let dirs = try? fm.contentsOfDirectory(
+            at: codexAutoDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for dir in dirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let tomlURL = dir.appendingPathComponent("automation.toml", isDirectory: false)
+                guard fm.fileExists(atPath: tomlURL.path),
+                      let tomlText = try? String(contentsOf: tomlURL, encoding: .utf8),
+                      matchesLeanLawKeyword(dir.lastPathComponent) || matchesLeanLawKeyword(tomlText) else {
+                    continue
+                }
+                let paused = pauseCodexAutomationTOML(tomlText)
+                guard paused.changed else { continue }
+                let backupURL = dir.appendingPathComponent("automation.toml.pre-hub.bak", isDirectory: false)
+                do {
+                    if !fm.fileExists(atPath: backupURL.path) {
+                        try fm.copyItem(at: tomlURL, to: backupURL)
+                    }
+                    try paused.updated.write(to: tomlURL, atomically: true, encoding: .utf8)
+                    actions.append("Paused Codex automation: \(dir.lastPathComponent)")
+                } catch {
+                    warnings.append("Failed to pause Codex automation \(dir.lastPathComponent): \(error.localizedDescription)")
                 }
             }
         }
