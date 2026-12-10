@@ -180,6 +180,25 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-SIGN_IDENTITY="${APP_SIGN_IDENTITY:--}"
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
-echo "Built and signed ($APP_VERSION $GIT_SHORT_SHA): $APP_DIR"
+SIGN_IDENTITY="${APP_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  IDENTITIES_OUTPUT="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES_OUTPUT" | awk '/"Developer ID Application:/ { print $2; exit }')"
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES_OUTPUT" | awk '/"Apple Development:/ { print $2; exit }')"
+  fi
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="-"
+  fi
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign - "$APP_DIR"
+  SIGN_LABEL="ad-hoc"
+else
+  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_DIR"
+  SIGN_LABEL="Developer certificate"
+fi
+
+codesign --verify --deep --strict "$APP_DIR"
+echo "Built and signed [$SIGN_LABEL] ($APP_VERSION $GIT_SHORT_SHA): $APP_DIR"

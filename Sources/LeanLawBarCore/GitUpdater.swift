@@ -551,4 +551,26 @@ public enum GitUpdater {
         ]
         return (try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)) ?? Data()
     }
+
+    /// Parses the leaf signing authority from `codesign -dvv` stderr output, returning nil for ad-hoc signatures.
+    public static func parseSigningAuthority(fromCodesignOutput output: String) -> String? {
+        let lines = output.components(separatedBy: .newlines)
+        var firstAuthority: String?
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line == "Signature=adhoc" {
+                return nil
+            }
+            if firstAuthority == nil, line.hasPrefix("Authority=") {
+                let candidate = String(line.dropFirst("Authority=".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\";|&$`'<>\\"))
+                if !candidate.isEmpty, candidate.rangeOfCharacter(from: forbidden) == nil {
+                    firstAuthority = candidate
+                }
+            }
+        }
+        return firstAuthority
+    }
 }

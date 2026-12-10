@@ -274,4 +274,27 @@ final class GitUpdaterTests: XCTestCase {
         XCTAssertTrue(verText2.contains("good111"))
         XCTAssertTrue(fm.fileExists(atPath: case2.appendingPathComponent("LeanLawBar.app.failed").path))
     }
+
+    func testParseSigningAuthorityFromCodesignOutput() {
+        let adhoc = """
+        Executable=/Applications/LeanLawBar.app/Contents/MacOS/LeanLawBar
+        Identifier=com.intothederk.leanlawbar
+        Signature=adhoc
+        TeamIdentifier=not set
+        """
+        XCTAssertNil(GitUpdater.parseSigningAuthority(fromCodesignOutput: adhoc))
+
+        let devSigned = """
+        Executable=/Applications/LeanLawBar.app/Contents/MacOS/LeanLawBar
+        Identifier=com.intothederk.leanlawbar
+        Authority=Apple Development: Example User (TEAM123456)
+        Authority=Apple Worldwide Developer Relations Certification Authority
+        Authority=Apple Root CA
+        TeamIdentifier=TEAM123456
+        """
+        XCTAssertEqual(
+            GitUpdater.parseSigningAuthority(fromCodesignOutput: devSigned),
+            "Apple Development: Example User (TEAM123456)"
+        )
+    }
 }

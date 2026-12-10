@@ -175,11 +175,17 @@ enum AppUpdater {
 
         onStep("Building LeanLawBar.app...")
         appendLog("Running scripts/build-app.sh in \(srcDir.path)", to: logURL)
+        var buildEnv: [String: String] = [:]
+        if let authority = await detectCurrentBundleSigningAuthority() {
+            buildEnv["APP_SIGN_IDENTITY"] = authority
+            appendLog("Preserving signing authority for update build", to: logURL)
+        }
         let buildRes = await ShellHelper.run(
             executable: "/bin/bash",
             arguments: ["scripts/build-app.sh"],
             workingDirectory: srcDir.path,
-            timeoutSeconds: 300
+            timeoutSeconds: 300,
+            extraEnv: buildEnv
         )
         if !buildRes.stdout.isEmpty {
             appendLog(buildRes.stdout, to: logURL)
@@ -295,6 +301,17 @@ enum AppUpdater {
             appendLog("Detached nohup fallback failed: \(error.localizedDescription)", to: logURL)
             return .failure(error)
         }
+    }
+
+    private static func detectCurrentBundleSigningAuthority() async -> String? {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return nil }
+        let res = await ShellHelper.run(
+            executable: "/usr/bin/codesign",
+            arguments: ["-dvv", bundleURL.path],
+            timeoutSeconds: 5
+        )
+        return GitUpdater.parseSigningAuthority(fromCodesignOutput: res.stderr)
     }
 
     private static func appendLog(_ message: String, to logURL: URL) {

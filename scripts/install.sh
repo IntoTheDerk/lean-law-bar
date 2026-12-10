@@ -18,7 +18,7 @@ sleep 0.3
 
 mkdir -p "$INSTALL_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 rm -rf "$TARGET_APP"
-cp -R "$ROOT_DIR/dist/$APP_NAME.app" "$TARGET_APP"
+ditto "$ROOT_DIR/dist/$APP_NAME.app" "$TARGET_APP"
 
 cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
