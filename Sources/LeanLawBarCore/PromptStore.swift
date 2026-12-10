@@ -84,7 +84,7 @@ public final class PromptStore {
             - Work ONLY inside this isolated git worktree on branch `{{branch_name}}`. Never modify `main`, never force-push, and never edit `lean-toolchain` or generated files under `Gen/`, `CaLaw/Index.lean`, or `CaLaw/Acts|Regs/`.
             - Never use `sorry` or `native_decide` anywhere in `CaLaw/` or `Rules/`. Never weaken any check to make it pass.
             - Ensure `$HOME/.elan/bin` is on `PATH` when invoking `lake` or `lean`.
-            - NEVER add AI attribution (`Co-Authored-By:` or `Generated with ...`) to git commits or PR trailers; record model family/version only inside `docs/rules-blocks.json` and `verifications/` as required by the project.
+            - NEVER add AI model/agent attribution (`Co-Authored-By:` or `Generated with ...`) to git commits or PR trailers; record model family/version only inside `docs/rules-blocks.json` and `verifications/` as required by the project.
             - Efficiency rule: run deterministic checks (`check_golden.py`, `check_counts.py`, `accounting.py`, `comparators.py`, `boundary.py`, `lake`) before escalating ambiguity.
             {{steering_notes}}
             """
@@ -185,6 +185,8 @@ public final class PromptStore {
         case .roadmapProposal:
             return """
             Draft a one-page scope proposal under `CONTRIBUTING.md` for `richardsondx/lean-canadian-law` covering corporate/securities priorities ({{jurisdictions}}; {{areas}}) without making speculative code edits.
+
+            {{shared_rules}}
             """
         }
     }

@@ -67,4 +67,40 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertTrue(rendered.contains("gh pr create --draft"))
         XCTAssertFalse(rendered.contains("{{steering_notes}}"))
     }
+
+    func testManagerLinkNoteRenderedByDefaultAndToggleable() {
+        var cfg = AppConfig.default()
+        let kinds: [AssignmentKind] = [.claimAndEncode, .activeClaim, .crossFamilyJudge, .flawFinding, .roadmapProposal]
+
+        for kind in kinds {
+            let assignment = WorkAssignment(
+                kind: kind,
+                blockID: "ita-corp-basics",
+                blockTitle: "Corporate basics",
+                reason: "Test",
+                branchName: "rules/ita-corp-basics",
+                claimIssueNumber: 63,
+                prNumber: 12
+            )
+            let prompt = PromptBuilder.buildPrompt(for: assignment, provider: .claude, config: cfg)
+            XCTAssertTrue(
+                prompt.contains("These agents are managed with [LeanLawBar](https://github.com/IntoTheDerk/lean-law-bar)"),
+                "Expected LeanLawBar manager link note for \(kind)"
+            )
+        }
+
+        cfg.steeringProfile.includeManagerLinkInIssuesAndPRs = false
+        let offPrompt = PromptBuilder.buildPrompt(
+            for: WorkAssignment(
+                kind: .claimAndEncode,
+                blockID: "ita-corp-basics",
+                blockTitle: "Corporate basics",
+                reason: "Test",
+                branchName: "rules/ita-corp-basics"
+            ),
+            provider: .claude,
+            config: cfg
+        )
+        XCTAssertFalse(offPrompt.contains("These agents are managed with"))
+    }
 }

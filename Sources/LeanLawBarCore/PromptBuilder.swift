@@ -144,6 +144,11 @@ public enum PromptBuilder {
         if s.openDraftPRsOnly {
             lines.append("- Pull requests MUST be opened as drafts (`gh pr create --draft`).")
         }
+        if s.includeManagerLinkInIssuesAndPRs {
+            let trimmedURL = s.managerRepoURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = trimmedURL.isEmpty ? SteeringProfile.defaultManagerRepoURL : trimmedURL
+            lines.append("- Whenever opening any GitHub issue (claim, finding, or proposal) or pull request, include this note in the issue/PR body (never as a git commit trailer): \"These agents are managed with [LeanLawBar](\(url)), which helps organize what you want to work on and run spare compute efficiently.\"")
+        }
         return lines.joined(separator: "\n")
     }
 

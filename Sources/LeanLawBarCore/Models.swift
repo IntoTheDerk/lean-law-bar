@@ -913,6 +913,8 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
     public var steeringDirective: String
     public var allowOpeningNewClaims: Bool
     public var openDraftPRsOnly: Bool
+    public var includeManagerLinkInIssuesAndPRs: Bool
+    public var managerRepoURL: String
 
     public static let availableActs: [String] = [
         "Income Tax Act (I-3.3)",
@@ -936,6 +938,7 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
     ]
 
     public static let defaultDirective = "Prioritize corporate tax, business/regulatory compliance, and commercial insolvency blocks. Note any intersections with CBCA or provincial Securities Acts in run summaries."
+    public static let defaultManagerRepoURL = "https://github.com/IntoTheDerk/lean-law-bar"
 
     enum CodingKeys: String, CodingKey {
         case workBias
@@ -945,6 +948,8 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         case steeringDirective
         case allowOpeningNewClaims
         case openDraftPRsOnly
+        case includeManagerLinkInIssuesAndPRs
+        case managerRepoURL
     }
 
     public init(
@@ -954,7 +959,9 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         excludedBlockIDs: [String] = [],
         steeringDirective: String = SteeringProfile.defaultDirective,
         allowOpeningNewClaims: Bool = true,
-        openDraftPRsOnly: Bool = false
+        openDraftPRsOnly: Bool = false,
+        includeManagerLinkInIssuesAndPRs: Bool = true,
+        managerRepoURL: String = SteeringProfile.defaultManagerRepoURL
     ) {
         self.workBias = workBias
         self.focusKeywords = focusKeywords
@@ -963,6 +970,8 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         self.steeringDirective = steeringDirective
         self.allowOpeningNewClaims = allowOpeningNewClaims
         self.openDraftPRsOnly = openDraftPRsOnly
+        self.includeManagerLinkInIssuesAndPRs = includeManagerLinkInIssuesAndPRs
+        self.managerRepoURL = managerRepoURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -974,6 +983,8 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         self.steeringDirective = try c.decodeIfPresent(String.self, forKey: .steeringDirective) ?? SteeringProfile.defaultDirective
         self.allowOpeningNewClaims = try c.decodeIfPresent(Bool.self, forKey: .allowOpeningNewClaims) ?? true
         self.openDraftPRsOnly = try c.decodeIfPresent(Bool.self, forKey: .openDraftPRsOnly) ?? false
+        self.includeManagerLinkInIssuesAndPRs = try c.decodeIfPresent(Bool.self, forKey: .includeManagerLinkInIssuesAndPRs) ?? true
+        self.managerRepoURL = try c.decodeIfPresent(String.self, forKey: .managerRepoURL) ?? SteeringProfile.defaultManagerRepoURL
     }
 }
 

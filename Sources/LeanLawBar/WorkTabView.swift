@@ -73,6 +73,13 @@ struct WorkTabView: View {
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
 
+                        Toggle("Mention LeanLawBar link in opened issues & PRs", isOn: Binding(
+                            get: { controller.config.steeringProfile.includeManagerLinkInIssuesAndPRs },
+                            set: { val in controller.updateConfig { $0.steeringProfile.includeManagerLinkInIssuesAndPRs = val } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Preferred Acts")
                                 .font(.system(size: 10.5))
