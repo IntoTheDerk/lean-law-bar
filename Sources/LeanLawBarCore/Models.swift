@@ -377,6 +377,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
     public var fallbackModel: String
     public var roleOverrides: [TaskRole: RoleModelOverride]
     public var maxConcurrentRuns: Int
+    public var allowFreePlan: Bool
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -398,6 +399,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         case fallbackModel
         case roleOverrides
         case maxConcurrentRuns
+        case allowFreePlan
     }
 
     public init(
@@ -419,7 +421,8 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         advisorEffort: ReasoningEffort = .high,
         fallbackModel: String = "",
         roleOverrides: [TaskRole: RoleModelOverride] = [:],
-        maxConcurrentRuns: Int = 1
+        maxConcurrentRuns: Int = 1,
+        allowFreePlan: Bool = false
     ) {
         self.enabled = enabled
         self.runOnlyWhenUnderPace = runOnlyWhenUnderPace
@@ -440,6 +443,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.fallbackModel = fallbackModel
         self.roleOverrides = roleOverrides
         self.maxConcurrentRuns = min(6, max(1, maxConcurrentRuns))
+        self.allowFreePlan = allowFreePlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -478,6 +482,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         }
         let rawRuns = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentRuns) ?? 1
         self.maxConcurrentRuns = min(6, max(1, rawRuns))
+        self.allowFreePlan = try c.decodeIfPresent(Bool.self, forKey: .allowFreePlan) ?? false
     }
 
     public static func defaultConfig(for provider: ProviderID) -> ProviderConfig {
@@ -1499,6 +1504,8 @@ public struct UsageSnapshot: Equatable, Sendable {
     public var rawUnitsThisWeek: Double
     public var detailLine: String
     public var measuredAt: Date
+    public var planLabel: String?
+    public var isFreePlan: Bool
 
     public init(
         provider: ProviderID,
@@ -1510,7 +1517,9 @@ public struct UsageSnapshot: Equatable, Sendable {
         source: UsageSource,
         rawUnitsThisWeek: Double = 0,
         detailLine: String,
-        measuredAt: Date = Date()
+        measuredAt: Date = Date(),
+        planLabel: String? = nil,
+        isFreePlan: Bool = false
     ) {
         self.provider = provider
         self.burnPct = max(0.0, burnPct)
@@ -1522,12 +1531,15 @@ public struct UsageSnapshot: Equatable, Sendable {
         self.rawUnitsThisWeek = max(0.0, rawUnitsThisWeek)
         self.detailLine = detailLine
         self.measuredAt = measuredAt
+        self.planLabel = planLabel
+        self.isFreePlan = isFreePlan
     }
 }
 
 public enum PaceReason: String, Codable, Sendable {
     case masterPaused
     case providerDisabled
+    case freePlanBlocked
     case failureBackoff
     case overrideActive
     case onBatteryPower
@@ -1543,6 +1555,7 @@ public enum PaceReason: String, Codable, Sendable {
         switch self {
         case .masterPaused: return "Master paused"
         case .providerDisabled: return "Provider off"
+        case .freePlanBlocked: return "Free plan (blocked)"
         case .failureBackoff: return "Cooling down after failures"
         case .overrideActive: return "Override active"
         case .onBatteryPower: return "Paused on battery"

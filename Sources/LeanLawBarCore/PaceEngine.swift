@@ -152,6 +152,18 @@ public enum PaceEngine {
             )
         }
 
+        if usage.isFreePlan && !providerConfig.allowFreePlan {
+            return PaceDecision(
+                canRun: false,
+                reason: .freePlanBlocked,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: reserveCap,
+                overrideActive: overrideActive
+            )
+        }
+
         if inFailureBackoff {
             return PaceDecision(
                 canRun: false,

@@ -1124,6 +1124,13 @@ final class AppController: ObservableObject {
         let activeForProvider = activeRuns.values.count { $0.provider == provider }
         guard activeForProvider < pcfg.maxConcurrentRuns else { return }
 
+        if let snap = usageSnapshots[provider], snap.isFreePlan && !pcfg.allowFreePlan {
+            if manualTrigger {
+                lastErrorMessage = "\(provider.displayName) is on a free/expired plan (\(snap.planLabel ?? "Free")). LeanLawBar skips free plans automatically."
+            }
+            return
+        }
+
         if !manualTrigger && paceDecisions[provider]?.canRun != true {
             return
         }

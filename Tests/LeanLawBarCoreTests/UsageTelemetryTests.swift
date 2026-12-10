@@ -358,4 +358,107 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(snapStale.source, .localTokenLog)
         XCTAssertEqual(snapStale.burnPct, 10.0, accuracy: 0.05)
     }
+
+    private func makeDummyJWT(authClaims: [String: Any]) throws -> String {
+        let header = Data(#"{"alg":"none"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let payloadObj: [String: Any] = ["https://api.openai.com/auth": authClaims]
+        let payloadData = try JSONSerialization.data(withJSONObject: payloadObj)
+        let payload = payloadData.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "\(header).\(payload).sig"
+    }
+
+    func testCodexPlanDetectionFreePaidAndExpiredAuth() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let tz = TimeZone(secondsFromGMT: 0)!
+        let futureReset = Int(now.timeIntervalSince1970) + 86400 * 20
+
+        // 1. JSONL with plan_type: "free" (30d window) -> isFreePlan = true, planLabel = "Free"
+        let freeSessionJSONL = """
+        {"timestamp":"2026-12-10T10:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7.0,"window_minutes":43200,"resets_at":\(futureReset)},"plan_type":"free"}}}
+        """
+        let tmpFree = FileManager.default.temporaryDirectory
+            .appendingPathComponent("leanlaw-codex-free-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpFree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpFree) }
+        try freeSessionJSONL.write(to: tmpFree.appendingPathComponent("s1.jsonl"), atomically: true, encoding: .utf8)
+
+        let snapFree = UsageTelemetry.scanCodexSessions(
+            sessionsDir: tmpFree,
+            providerConfig: ProviderConfig.defaultConfig(for: .codex),
+            timeZone: tz,
+            now: now
+        )
+        XCTAssertTrue(snapFree.isFreePlan)
+        XCTAssertEqual(snapFree.planLabel, "Free")
+        XCTAssertTrue(snapFree.detailLine.contains("Free plan"))
+
+        // 2. JSONL with plan_type: "promax" -> isFreePlan = false, planLabel = "Pro Max"
+        let paidSessionJSONL = """
+        {"timestamp":"2026-12-10T10:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":67.0,"window_minutes":10080,"resets_at":\(futureReset)},"plan_type":"promax"}}}
+        """
+        let tmpPaid = FileManager.default.temporaryDirectory
+            .appendingPathComponent("leanlaw-codex-paid-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpPaid, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpPaid) }
+        let sessionURL = tmpPaid.appendingPathComponent("s1.jsonl")
+        try paidSessionJSONL.write(to: sessionURL, atomically: true, encoding: .utf8)
+
+        let snapPaid = UsageTelemetry.scanCodexSessions(
+            sessionsDir: tmpPaid,
+            providerConfig: ProviderConfig.defaultConfig(for: .codex),
+            timeZone: tz,
+            now: now
+        )
+        XCTAssertFalse(snapPaid.isFreePlan)
+        XCTAssertEqual(snapPaid.planLabel, "Pro Max")
+
+        // 3. Stale paid session + free/expired auth.json -> isFreePlan = true
+        let expiredJWT = try makeDummyJWT(authClaims: [
+            "chatgpt_plan_type": "free",
+            "chatgpt_subscription_active_until": "2026-12-10T09:00:00Z"
+        ])
+        let authObj: [String: Any] = ["auth_mode": "chatgpt", "tokens": ["id_token": expiredJWT]]
+        let authData = try JSONSerialization.data(withJSONObject: authObj)
+        let authParsed = UsageTelemetry.parseCodexAuthPlan(authData, now: now)
+        XCTAssertEqual(authParsed?.planType, "free")
+        XCTAssertEqual(authParsed?.isFreeOrExpired, true)
+
+        let authURL = tmpPaid.appendingPathComponent("auth.json")
+        try authData.write(to: authURL)
+        let snapDowngraded = UsageTelemetry.scanCodexSessions(
+            sessionsDir: tmpPaid,
+            authURL: authURL,
+            providerConfig: ProviderConfig.defaultConfig(for: .codex),
+            timeZone: tz,
+            now: now
+        )
+        XCTAssertTrue(snapDowngraded.isFreePlan)
+        XCTAssertEqual(snapDowngraded.planLabel, "Free")
+
+        // 4. API key auth mode is treated as paid (not free)
+        let apiKeyData = try JSONSerialization.data(withJSONObject: ["auth_mode": "api_key", "OPENAI_API_KEY": "sk-test"])
+        let apiPlan = UsageTelemetry.parseCodexAuthPlan(apiKeyData, now: now)
+        XCTAssertEqual(apiPlan?.isFreeOrExpired, false)
+        XCTAssertEqual(apiPlan?.planType, "API Key")
+    }
+
+    func testParseClaudeConfigPlanFreeVsUltra() throws {
+        let freeCfg = #"{"oauthAccount":{"planDisplayName":"Free","organizationType":"free","billingType":"free"}}"#
+            .data(using: .utf8)!
+        let freeParsed = UsageTelemetry.parseClaudeConfigPlan(freeCfg)
+        XCTAssertEqual(freeParsed?.isFree, true)
+        XCTAssertEqual(freeParsed?.planName, "Free")
+
+        let ultraCfg = #"{"oauthAccount":{"planDisplayName":"Ultra","organizationType":"claude_max","billingType":"stripe_subscription"}}"#
+            .data(using: .utf8)!
+        let ultraParsed = UsageTelemetry.parseClaudeConfigPlan(ultraCfg)
+        XCTAssertEqual(ultraParsed?.isFree, false)
+        XCTAssertEqual(ultraParsed?.planName, "Ultra")
+    }
 }

@@ -203,4 +203,40 @@ final class RelayHandoffTests: XCTestCase {
         let decoded = try JSONDecoder().decode(AppConfig.self, from: oldJSON)
         XCTAssertTrue(decoded.autoRelayOnFailure)
     }
+
+    func testSelectRelayTargetSkipsFreePlanStandbyProvider() {
+        var cfg = AppConfig.default()
+        cfg.masterEnabled = false
+        for p in ProviderID.allCases {
+            var pc = ProviderConfig.defaultConfig(for: p)
+            pc.enabled = true
+            pc.reserveHeadroomPct = 15
+            cfg.providers[p] = pc
+        }
+        let snaps: [ProviderID: UsageSnapshot] = [
+            .claude: UsageSnapshot(provider: .claude, burnPct: 70, elapsedPct: 90, source: .liveServerQuota, detailLine: ""),
+            .codex: UsageSnapshot(provider: .codex, burnPct: 7, elapsedPct: 20, source: .liveServerQuota, detailLine: "Free", planLabel: "Free", isFreePlan: true),
+            .gemini: UsageSnapshot(provider: .gemini, burnPct: 50, elapsedPct: 60, source: .liveServerQuota, detailLine: "")
+        ]
+        let assignment = WorkAssignment(
+            kind: .claimAndEncode,
+            blockID: "ita-cca",
+            blockTitle: "CCA",
+            reason: "Open",
+            branchName: "claude/ita-cca"
+        )
+        let target = RelayHandoff.selectRelayTarget(
+            from: .claude,
+            attemptedProviders: [.claude],
+            assignment: assignment,
+            config: cfg,
+            usageSnapshots: snaps,
+            paceDecisions: [:],
+            runningCounts: [:],
+            blocks: [],
+            judgementQueue: [],
+            openFindings: []
+        )
+        XCTAssertEqual(target, .gemini)
+    }
 }

@@ -176,6 +176,9 @@ public enum RelayHandoff {
             guard let pcfg = config.providers[candidate], pcfg.enabled else { continue }
             let running = runningCounts[candidate] ?? 0
             guard running < pcfg.maxConcurrentRuns else { continue }
+            if usageSnapshots[candidate]?.isFreePlan == true && !pcfg.allowFreePlan {
+                continue
+            }
 
             if let fam = normalizedFamily(candidate.modelFamily), excluded.contains(fam) {
                 continue

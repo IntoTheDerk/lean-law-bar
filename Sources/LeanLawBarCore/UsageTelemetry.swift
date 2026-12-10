@@ -50,6 +50,40 @@ public enum UsageTelemetry {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions", isDirectory: true)
     }
 
+    public static func defaultCodexAuthURL(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json", isDirectory: false)
+    }
+
+    public static func isFreePlanName(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        if ["free", "free_tier", "free tier", "none", "unsubscribed", "expired"].contains(trimmed) {
+            return true
+        }
+        let tokens = trimmed.components(separatedBy: CharacterSet(charactersIn: " _-./()"))
+            .filter { !$0.isEmpty }
+        return tokens.contains("free")
+    }
+
+    public static func formatPlanDisplayName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        switch trimmed.lowercased() {
+        case "free", "free_tier", "free tier": return "Free"
+        case "promax": return "Pro Max"
+        case "pro": return "Pro"
+        case "plus": return "Plus"
+        case "team": return "Team"
+        case "enterprise": return "Enterprise"
+        case "ultra": return "Ultra"
+        case "max": return "Max"
+        case "api key": return "API Key"
+        default: return trimmed.capitalized
+        }
+    }
+
     public static func defaultAntigravityBrainDir(fileManager: FileManager = .default) -> URL {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
     }
@@ -100,6 +134,8 @@ public enum UsageTelemetry {
 
     private struct AgyUsageData: Decodable {
         let groups: [AgyGroup]?
+        let plan: String?
+        let tier: String?
     }
 
     private struct AgyGroup: Decodable {
@@ -149,6 +185,10 @@ public enum UsageTelemetry {
         let fiveHourNote = fiveHourBurn.map { String(format: " · 5h %.0f%%", $0) } ?? ""
         let detail = String(format: "%@: %.1f%% weekly used%@", targetGroup.name, burnPct, fiveHourNote)
 
+        let rawPlan = envelope.command?.data?.tier ?? envelope.command?.data?.plan
+        let isFree = isFreePlanName(rawPlan)
+        let planLabel = isFree ? "Free" : formatPlanDisplayName(rawPlan)
+
         return UsageSnapshot(
             provider: .gemini,
             burnPct: burnPct,
@@ -159,7 +199,9 @@ public enum UsageTelemetry {
             source: .liveServerQuota,
             rawUnitsThisWeek: burnPct,
             detailLine: detail,
-            measuredAt: now
+            measuredAt: now,
+            planLabel: planLabel,
+            isFreePlan: isFree
         )
     }
 
@@ -219,13 +261,40 @@ public enum UsageTelemetry {
         )
     }
 
-    // MARK: - Codex Sessions (`~/.codex/sessions/**/*.jsonl`)
+    // MARK: - Codex Sessions (`~/.codex/sessions/**/*.jsonl` & `~/.codex/auth.json`)
 
     public struct CodexRateLimitParsed: Equatable, Sendable {
         public var timestamp: Date
         public var usedPercent: Double
         public var windowMinutes: Double
         public var resetsAt: Date
+        public var planType: String?
+
+        public init(
+            timestamp: Date,
+            usedPercent: Double,
+            windowMinutes: Double,
+            resetsAt: Date,
+            planType: String? = nil
+        ) {
+            self.timestamp = timestamp
+            self.usedPercent = usedPercent
+            self.windowMinutes = windowMinutes
+            self.resetsAt = resetsAt
+            self.planType = planType
+        }
+    }
+
+    public struct CodexAuthPlanInfo: Equatable, Sendable {
+        public var planType: String?
+        public var isFreeOrExpired: Bool
+        public var subscriptionEndedAt: Date?
+
+        public init(planType: String?, isFreeOrExpired: Bool, subscriptionEndedAt: Date? = nil) {
+            self.planType = planType
+            self.isFreeOrExpired = isFreeOrExpired
+            self.subscriptionEndedAt = subscriptionEndedAt
+        }
     }
 
     private struct CodexLineEnvelope: Decodable {
@@ -240,12 +309,55 @@ public enum UsageTelemetry {
 
     private struct CodexRateLimits: Decodable {
         let primary: CodexWindow?
+        let plan_type: String?
     }
 
     private struct CodexWindow: Decodable {
         let used_percent: Double?
         let window_minutes: Double?
         let resets_at: Double?
+    }
+
+    public static func parseCodexAuthPlan(_ data: Data, now: Date = Date()) -> CodexAuthPlanInfo? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let authMode = (root["auth_mode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let apiKey = (root["OPENAI_API_KEY"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if authMode == "api_key" || (!apiKey.isEmpty && authMode != "chatgpt") {
+            return CodexAuthPlanInfo(planType: "API Key", isFreeOrExpired: false, subscriptionEndedAt: nil)
+        }
+
+        guard let tokens = root["tokens"] as? [String: Any] else {
+            return nil
+        }
+        let jwtCandidates = [tokens["id_token"] as? String, tokens["access_token"] as? String]
+        for jwt in jwtCandidates {
+            guard let jwt, !jwt.isEmpty else { continue }
+            let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2 else { continue }
+            var b64 = String(parts[1])
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            let rem = b64.count % 4
+            if rem != 0 {
+                b64 += String(repeating: "=", count: 4 - rem)
+            }
+            guard let payloadData = Data(base64Encoded: b64),
+                  let claims = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+                  let authObj = claims["https://api.openai.com/auth"] as? [String: Any] else {
+                continue
+            }
+            let planType = authObj["chatgpt_plan_type"] as? String
+            let endedAt = parseISO8601(authObj["chatgpt_subscription_active_until"] as? String)
+            let isFree = isFreePlanName(planType) || (endedAt != nil && endedAt! <= now)
+            return CodexAuthPlanInfo(
+                planType: planType,
+                isFreeOrExpired: isFree,
+                subscriptionEndedAt: endedAt
+            )
+        }
+        return nil
     }
 
     public static func parseCodexRateLimits(fromJSONLData data: Data, fallbackTimestamp: Date = Date()) -> CodexRateLimitParsed? {
@@ -269,7 +381,8 @@ public enum UsageTelemetry {
                 timestamp: ts,
                 usedPercent: used,
                 windowMinutes: windowMinutes,
-                resetsAt: Date(timeIntervalSince1970: resetsEpoch)
+                resetsAt: Date(timeIntervalSince1970: resetsEpoch),
+                planType: env.payload?.rate_limits?.plan_type
             )
             if let existing = latest {
                 if parsed.timestamp >= existing.timestamp {
@@ -284,12 +397,23 @@ public enum UsageTelemetry {
 
     public static func scanCodexSessions(
         sessionsDir: URL = defaultCodexSessionsDir(),
+        authURL: URL? = nil,
         providerConfig: ProviderConfig,
         timeZone: TimeZone,
         now: Date = Date(),
         maxFilesToInspect: Int = 20
     ) -> UsageSnapshot {
         let fm = FileManager.default
+        let effectiveAuthURL = authURL
+            ?? (sessionsDir.standardizedFileURL == defaultCodexSessionsDir().standardizedFileURL ? defaultCodexAuthURL() : nil)
+        var authPlan: CodexAuthPlanInfo?
+        var authMTime: Date?
+        if let effectiveAuthURL,
+           let authData = try? Data(contentsOf: effectiveAuthURL) {
+            authPlan = parseCodexAuthPlan(authData, now: now)
+            authMTime = (try? effectiveAuthURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        }
+
         let fallbackWindow = PaceEngine.weekWindow(
             resetWeekday: providerConfig.resetWeekday,
             resetHour: providerConfig.resetHour,
@@ -330,6 +454,20 @@ public enum UsageTelemetry {
         }
 
         guard let rl = newestRateLimit else {
+            if let authPlan, authPlan.isFreeOrExpired {
+                return UsageSnapshot(
+                    provider: .codex,
+                    burnPct: 0.0,
+                    elapsedPct: fallbackWindow.elapsedPct,
+                    resetsAt: fallbackWindow.weekEnd,
+                    source: .unavailable,
+                    rawUnitsThisWeek: 0.0,
+                    detailLine: "Codex Free plan (no active paid subscription) — skipped",
+                    measuredAt: now,
+                    planLabel: "Free",
+                    isFreePlan: true
+                )
+            }
             return UsageSnapshot(
                 provider: .codex,
                 burnPct: 0.0,
@@ -342,7 +480,28 @@ public enum UsageTelemetry {
             )
         }
 
+        let isFree: Bool
+        if let sessionPlan = rl.planType {
+            if isFreePlanName(sessionPlan) {
+                isFree = true
+            } else if let authPlan, authPlan.isFreeOrExpired {
+                // If auth.json was updated at or after the stale session, or the JWT sub expiry timestamp already passed, trust auth.json
+                let authNewer = (authMTime == nil || authMTime! >= rl.timestamp)
+                let subAlreadyExpired = (authPlan.subscriptionEndedAt != nil && authPlan.subscriptionEndedAt! <= now && rl.timestamp <= authPlan.subscriptionEndedAt!)
+                isFree = authNewer || subAlreadyExpired
+            } else {
+                isFree = false
+            }
+        } else {
+            isFree = authPlan?.isFreeOrExpired ?? false
+        }
+
+        let planLabel = isFree ? "Free" : formatPlanDisplayName(rl.planType ?? authPlan?.planType)
+
         if rl.resetsAt <= now {
+            let detail = isFree
+                ? "Codex Free plan (window reset) — skipped"
+                : "Codex window reset (0.0% used)"
             return UsageSnapshot(
                 provider: .codex,
                 burnPct: 0.0,
@@ -350,8 +509,10 @@ public enum UsageTelemetry {
                 resetsAt: rl.resetsAt.addingTimeInterval(rl.windowMinutes * 60.0),
                 source: .liveServerQuota,
                 rawUnitsThisWeek: 0.0,
-                detailLine: "Codex window reset (0.0% used)",
-                measuredAt: now
+                detailLine: detail,
+                measuredAt: now,
+                planLabel: planLabel,
+                isFreePlan: isFree
             )
         }
 
@@ -361,6 +522,15 @@ public enum UsageTelemetry {
             now: now
         )
         let burn = round2(min(100.0, max(0.0, rl.usedPercent)))
+        let days = rl.windowMinutes / 1440.0
+        let detail: String
+        if isFree {
+            detail = String(format: "Codex Free plan: %.1f%% used (%.0fd window) — skipped", burn, days)
+        } else if let planLabel {
+            detail = String(format: "Codex %@: %.1f%% used (%.0fd window)", planLabel, burn, days)
+        } else {
+            detail = String(format: "Codex server limit: %.1f%% used (%.0fd window)", burn, days)
+        }
         return UsageSnapshot(
             provider: .codex,
             burnPct: burn,
@@ -368,8 +538,10 @@ public enum UsageTelemetry {
             resetsAt: rl.resetsAt,
             source: .liveServerQuota,
             rawUnitsThisWeek: burn,
-            detailLine: String(format: "Codex server limit: %.1f%% used (%.0fd window)", burn, rl.windowMinutes / 1440.0),
-            measuredAt: now
+            detailLine: detail,
+            measuredAt: now,
+            planLabel: planLabel,
+            isFreePlan: isFree
         )
     }
 
@@ -398,6 +570,21 @@ public enum UsageTelemetry {
         let output_tokens: Double?
         let cache_creation_input_tokens: Double?
         let cache_read_input_tokens: Double?
+    }
+
+    public static func parseClaudeConfigPlan(_ data: Data) -> (planName: String?, isFree: Bool)? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let oa = root["oauthAccount"] as? [String: Any] else {
+            return nil
+        }
+        let display = (oa["planDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let orgType = (oa["organizationType"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let billingType = (oa["billingType"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFree = isFreePlanName(display)
+            || orgType.lowercased().contains("free")
+            || billingType.lowercased() == "free"
+        let formatted = formatPlanDisplayName((display?.isEmpty == false) ? display : (isFree ? "free" : nil))
+        return (formatted, isFree)
     }
 
     public static func parseClaudeCachedUsageUtilization(_ data: Data) -> ClaudePlanUsageParsed? {
@@ -638,11 +825,14 @@ public enum UsageTelemetry {
             }
         }
 
-        // 3) ~/.claude.json cachedUsageUtilization
+        // 3) ~/.claude.json cachedUsageUtilization + account plan
+        var claudeConfigPlan: (planName: String?, isFree: Bool)?
         if let cfgURL = effectiveClaudeConfigURL,
-           let cfgData = try? Data(contentsOf: cfgURL),
-           let cached = parseClaudeCachedUsageUtilization(cfgData) {
-            candidates.append(cached)
+           let cfgData = try? Data(contentsOf: cfgURL) {
+            claudeConfigPlan = parseClaudeConfigPlan(cfgData)
+            if let cached = parseClaudeCachedUsageUtilization(cfgData) {
+                candidates.append(cached)
+            }
         }
 
         let activeCandidates = candidates.filter { c in
@@ -678,7 +868,10 @@ public enum UsageTelemetry {
             } else {
                 elapsed = window.elapsedPct
             }
-            let planTitle = live.planName.map { "Claude \($0)" } ?? "Claude"
+            let effectivePlanName = live.planName ?? claudeConfigPlan?.planName
+            let isFree = isFreePlanName(effectivePlanName) || (claudeConfigPlan?.isFree ?? false)
+            let planLabel = isFree ? "Free" : formatPlanDisplayName(effectivePlanName)
+            let planTitle = effectivePlanName.map { "Claude \($0)" } ?? "Claude"
             let resetNote: String
             if let resetsAt = live.weeklyResetsAt {
                 let hrsLeft = max(0, Int((resetsAt.timeIntervalSince(now) / 3600.0).rounded()))
@@ -700,7 +893,9 @@ public enum UsageTelemetry {
                 source: .liveServerQuota,
                 rawUnitsThisWeek: deltaTokens,
                 detailLine: detail,
-                measuredAt: now
+                measuredAt: now,
+                planLabel: planLabel,
+                isFreePlan: isFree
             )
         }
 
@@ -727,6 +922,8 @@ public enum UsageTelemetry {
                 }
             }
             if postResetTokens == 0 {
+                let isFree = claudeConfigPlan?.isFree ?? false
+                let planLabel = isFree ? "Free" : claudeConfigPlan?.planName
                 return UsageSnapshot(
                     provider: .claude,
                     burnPct: 0.0,
@@ -735,7 +932,9 @@ public enum UsageTelemetry {
                     source: .liveServerQuota,
                     rawUnitsThisWeek: 0.0,
                     detailLine: "Claude window reset (0.0% used)",
-                    measuredAt: now
+                    measuredAt: now,
+                    planLabel: planLabel,
+                    isFreePlan: isFree
                 )
             }
             weightedTokens = postResetTokens
@@ -760,6 +959,8 @@ public enum UsageTelemetry {
 
         let millions = weightedTokens / 1_000_000.0
         let suffix = source == .calibratedLocal ? " · calibrated" : " · uncalibrated"
+        let isFree = claudeConfigPlan?.isFree ?? false
+        let planLabel = isFree ? "Free" : claudeConfigPlan?.planName
         return UsageSnapshot(
             provider: .claude,
             burnPct: burnPct,
@@ -768,7 +969,9 @@ public enum UsageTelemetry {
             source: sessionFiles == 0 && providerConfig.reportedUsage?.weekID != window.weekID ? .localTokenLog : source,
             rawUnitsThisWeek: weightedTokens,
             detailLine: String(format: "%.2fM weighted tok (%d files%@)", millions, sessionFiles, suffix),
-            measuredAt: now
+            measuredAt: now,
+            planLabel: planLabel,
+            isFreePlan: isFree
         )
     }
 

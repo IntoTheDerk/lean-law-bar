@@ -173,4 +173,32 @@ final class PaceEngineTests: XCTestCase {
         XCTAssertFalse(d5h.canRun)
         XCTAssertEqual(d5h.reason, .fiveHourWindowHot)
     }
+
+    func testFreePlanBlocksEvenWithPermanentOverrideUnlessAllowed() {
+        let now = Date()
+        var cfg = ProviderConfig.defaultConfig(for: .codex)
+        cfg.enabled = true
+        cfg.runOnlyWhenUnderPace = false
+        cfg.overrideState = .permanent
+
+        let freeSnap = UsageSnapshot(
+            provider: .codex,
+            burnPct: 7.0,
+            elapsedPct: 20.0,
+            source: .liveServerQuota,
+            detailLine: "Codex Free plan: 7.0% used — skipped",
+            measuredAt: now,
+            planLabel: "Free",
+            isFreePlan: true
+        )
+
+        let blocked = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: freeSnap, now: now)
+        XCTAssertFalse(blocked.canRun)
+        XCTAssertEqual(blocked.reason, .freePlanBlocked)
+
+        cfg.allowFreePlan = true
+        let allowed = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: freeSnap, now: now)
+        XCTAssertTrue(allowed.canRun)
+        XCTAssertEqual(allowed.reason, .overrideActive)
+    }
 }

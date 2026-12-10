@@ -1027,6 +1027,10 @@ private struct ProviderCardView: View {
             // Row 1: Identity + model badge (+ source/5h when width allows without truncation) + override + toggle + disclosure
             HStack(spacing: 5) {
                 providerIdentityCluster(pcfg: pcfg, modelBadge: modelBadge)
+                if snap.isFreePlan && !pcfg.allowFreePlan {
+                    freePlanPill()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 if inlineMetadataPills {
                     sourceBadgePill(snap: snap)
                         .fixedSize(horizontal: true, vertical: false)
@@ -1132,7 +1136,11 @@ private struct ProviderCardView: View {
                             if showsCalibrate(snap: snap) {
                                 calibrateButton(snap: snap)
                             }
-                            runNowButton(pcfg: pcfg, runningCount: providerRuns.count)
+                            runNowButton(
+                                pcfg: pcfg,
+                                runningCount: providerRuns.count,
+                                isBlockedByFreePlan: snap.isFreePlan && !pcfg.allowFreePlan
+                            )
                         }
 
                         // Compact 2x2 wrap drawer toolbar (<410px)
@@ -1147,7 +1155,11 @@ private struct ProviderCardView: View {
                                     calibrateButton(snap: snap)
                                 }
                                 Spacer()
-                                runNowButton(pcfg: pcfg, runningCount: providerRuns.count)
+                                runNowButton(
+                                    pcfg: pcfg,
+                                    runningCount: providerRuns.count,
+                                    isBlockedByFreePlan: snap.isFreePlan && !pcfg.allowFreePlan
+                                )
                             }
                         }
                     }
@@ -1249,6 +1261,16 @@ private struct ProviderCardView: View {
         .lineLimit(1)
     }
 
+    private func freePlanPill() -> some View {
+        BrandPill(
+            text: "Free Plan",
+            foreground: BrandTheme.crimsonBadgeText,
+            background: BrandTheme.crimsonFaint,
+            border: BrandTheme.crimson.opacity(0.28)
+        )
+        .lineLimit(1)
+    }
+
     private func overrideIndicatorPill(pcfg: ProviderConfig) -> some View {
         let text = pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override"
         return BrandPill(
@@ -1334,7 +1356,7 @@ private struct ProviderCardView: View {
             return ("\(decision.reason.displayLabel) ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
         }
         switch decision.reason {
-        case .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
+        case .freePlanBlocked, .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
             return ("\(decision.reason.displayLabel) !", BrandTheme.crimsonBadgeText, BrandTheme.crimsonFaint, BrandTheme.crimson.opacity(0.28))
         case .aheadOfWeeklyPace:
             return ("Ahead of pace !", BrandTheme.amberText, BrandTheme.amberBg, BrandTheme.amberFill.opacity(0.32))
@@ -1386,14 +1408,16 @@ private struct ProviderCardView: View {
         .controlSize(.mini)
     }
 
-    private func runNowButton(pcfg: ProviderConfig, runningCount: Int) -> some View {
+    private func runNowButton(pcfg: ProviderConfig, runningCount: Int, isBlockedByFreePlan: Bool) -> some View {
         let label = runningCount > 0 ? "Run +1" : "Run Now"
         return Button(label) {
             controller.triggerRunNow(for: provider)
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .disabled(!pcfg.enabled || controller.runningCount(for: provider) >= pcfg.maxConcurrentRuns)
-        .help("Run one assignment manually now (up to \(pcfg.maxConcurrentRuns) concurrent workers; enforces reserve cap)")
+        .disabled(isBlockedByFreePlan || !pcfg.enabled || controller.runningCount(for: provider) >= pcfg.maxConcurrentRuns)
+        .help(isBlockedByFreePlan
+            ? "Skipped automatically: provider is on a free/expired plan"
+            : "Run one assignment manually now (up to \(pcfg.maxConcurrentRuns) concurrent workers; enforces reserve cap)")
     }
 }
