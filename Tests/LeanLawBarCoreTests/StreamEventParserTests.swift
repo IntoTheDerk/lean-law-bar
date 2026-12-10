@@ -50,4 +50,18 @@ final class StreamEventParserTests: XCTestCase {
         XCTAssertEqual(u3.phase, "Running checks")
         XCTAssertEqual(u3.detailLine, "python3 tools/check_counts.py passed")
     }
+
+    func testParsesRealAgyToolStepUpdatePayloads() {
+        let readToolLine = #"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"EndLine":5,"Path":"/Users/jessefederkiewicz/Documents/GitHub/lean-canadian-law/lakefile.toml","StartLine":1}}}}"#
+        let u1 = StreamEventParser.parseLine(readToolLine, provider: .gemini)
+        XCTAssertEqual(u1.phase, "Step 2 · Reading files")
+        XCTAssertEqual(u1.detailLine, "read_file: lean-canadian-law/lakefile.toml")
+        XCTAssertEqual(u1.logLine, "[step 2] read_file: lean-canadian-law/lakefile.toml")
+
+        let cmdToolLine = #"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"lake build CaLaw"}}}}"#
+        let u2 = StreamEventParser.parseLine(cmdToolLine, provider: .gemini)
+        XCTAssertEqual(u2.phase, "Step 4 · Building Lean")
+        XCTAssertEqual(u2.detailLine, "run_command: lake build CaLaw")
+        XCTAssertEqual(u2.waitingOnLakeLock, false)
+    }
 }

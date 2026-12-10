@@ -991,6 +991,9 @@ enum AgentRunner {
                 "--mode", providerConfig.permissionProfile == .auto ? "auto" : "accept-edits",
                 "--output-format", "stream-json"
             ]
+            if providerConfig.permissionProfile == .auto {
+                args.append("--dangerously-skip-permissions")
+            }
             if !plan.primaryModel.isEmpty {
                 args.append(contentsOf: ["--model", plan.primaryModel])
             }
@@ -1397,10 +1400,14 @@ enum AgentRunner {
                 )
             }
 
-            let ok = proc.terminationStatus == 0
+            let summaryText = tracker.summary(exitCode: proc.terminationStatus)
+            let combinedOutput = ([summaryText] + recent).joined(separator: "\n").lowercased()
+            let permissionDenied = combinedOutput.contains("jetski: no output produced")
+                || combinedOutput.contains("permission that headless mode cannot prompt for")
+            let ok = proc.terminationStatus == 0 && !permissionDenied
             return HeadlessExecutionResult(
                 succeeded: ok,
-                summary: tracker.summary(exitCode: proc.terminationStatus),
+                summary: summaryText,
                 timedOut: false,
                 cancelledByUser: false,
                 exitCode: proc.terminationStatus,

@@ -122,6 +122,36 @@ public enum StreamEventParser {
                 return ParsedStreamUpdate(phase: "Prompting agent", detailLine: "Prompt submitted to runner")
             }
 
+            if stepType == "tool" || ((step["tool_name"] as? String)?.isEmpty == false) {
+                let toolInfo = step["tool_info"] as? [String: Any]
+                let toolName = (step["tool_name"] as? String)
+                    ?? (toolInfo?["name"] as? String)
+                    ?? "tool"
+                let params = toolInfo?["parameters"] as? [String: Any] ?? [:]
+                let rawArg = extractAgyToolParamSummary(params: params)
+                let shortArg = shortenPathIfNeeded(rawArg)
+                let basePhase = friendlyToolLabel(toolName, arg: rawArg)
+                let fullPhase = stepIndex.map { "Step \($0) · \(basePhase)" } ?? basePhase
+                let detail = shortArg.isEmpty ? toolName : "\(toolName): \(shortArg)"
+                let outputNote = (toolInfo?["output"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let logLine: String?
+                if state == "ACTIVE" {
+                    logLine = "[step \(stepIndex ?? 0)] \(detail)"
+                } else if state == "DONE", let outputNote, !outputNote.isEmpty {
+                    logLine = "[step \(stepIndex ?? 0) done] \(detail) -> \(String(outputNote.prefix(100)))"
+                } else {
+                    logLine = nil
+                }
+
+                return ParsedStreamUpdate(
+                    phase: fullPhase,
+                    detailLine: String(detail.prefix(160)),
+                    logLine: logLine,
+                    waitingOnLakeLock: (basePhase == "Building Lean") ? false : nil
+                )
+            }
+
             if let textDelta, !textDelta.isEmpty {
                 let firstLine = lastMeaningfulLine(textDelta)
                 let inferred = inferPhaseFromText(firstLine) ?? phasePrefix
@@ -237,16 +267,39 @@ public enum StreamEventParser {
         return ""
     }
 
+    private static func extractAgyToolParamSummary(params: [String: Any]) -> String {
+        for key in ["CommandLine", "command", "Path", "TargetFile", "file_path", "DirectoryPath", "SearchPath", "Query", "Pattern", "Url", "Role"] {
+            if let v = params[key] as? String {
+                let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return ""
+    }
+
+    private static func shortenPathIfNeeded(_ raw: String) -> String {
+        guard raw.hasPrefix("/"), !raw.contains(" ") else {
+            return raw
+        }
+        let comps = raw.split(separator: "/")
+        if comps.count <= 2 {
+            return raw
+        }
+        return comps.suffix(2).joined(separator: "/")
+    }
+
     private static func friendlyToolLabel(_ name: String, arg: String) -> String {
         if let inferred = inferPhaseFromText("\(name) \(arg)") {
             return inferred
         }
         switch name.lowercased() {
-        case "read", "view_file": return "Reading files"
-        case "edit", "write", "multiedit", "write_to_file": return "Editing code"
-        case "grep", "glob", "find_by_name": return "Searching repo"
-        case "bash", "run_command": return "Running command"
-        case "agent", "task": return "Consulting advisor"
+        case "read", "read_file", "view_file", "list_dir": return "Reading files"
+        case "edit", "edit_file", "write", "write_file", "multiedit", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file": return "Editing code"
+        case "grep", "grep_search", "glob", "find_by_name": return "Searching repo"
+        case "bash", "run_command", "command_status": return "Running command"
+        case "agent", "task", "invoke_subagent", "send_message": return "Consulting advisor"
         default: return "Tool: \(name)"
         }
     }
