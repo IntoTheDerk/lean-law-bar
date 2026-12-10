@@ -96,6 +96,7 @@ final class AppController: ObservableObject {
             startTimers()
             Task {
                 await refreshAll()
+                await evaluateScheduleIfEnabled()
             }
             if config.updateConfig.autoCheckEnabled {
                 Task { @MainActor [weak self] in

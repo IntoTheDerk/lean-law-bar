@@ -169,6 +169,11 @@ enum AgentRunner {
            ),
            !occupiedWorktreePaths.contains(reusablePath),
            fm.fileExists(atPath: reusablePath) {
+            await linkSrcDataIfNeeded(
+                repoSlug: repoSlug,
+                effectiveRepoDir: effectiveRepoDir,
+                worktreePath: reusablePath
+            )
             let copiedDrafts = syncMatchingDrafts(
                 forBlockID: assignment.blockID,
                 fromDirectories: draftSourceDirs,
@@ -222,6 +227,11 @@ enum AgentRunner {
                 timeoutSeconds: 10
             )
             if checkRes.succeeded {
+                await linkSrcDataIfNeeded(
+                    repoSlug: repoSlug,
+                    effectiveRepoDir: effectiveRepoDir,
+                    worktreePath: worktreeURL.path
+                )
                 let copiedDrafts = syncMatchingDrafts(
                     forBlockID: assignment.blockID,
                     fromDirectories: draftSourceDirs,
@@ -331,13 +341,11 @@ enum AgentRunner {
         }
 
         // Link gitignored src-data into federal worktree so XML & cache.json are immediately available without re-downloading 340 MB
-        if repoSlug == "richardsondx/lean-canadian-law" {
-            let mainSrcData = URL(fileURLWithPath: effectiveRepoDir).appendingPathComponent("src-data", isDirectory: true)
-            let wtSrcData = worktreeURL.appendingPathComponent("src-data", isDirectory: true)
-            if fm.fileExists(atPath: mainSrcData.path) && !fm.fileExists(atPath: wtSrcData.path) {
-                try? fm.createSymbolicLink(at: wtSrcData, withDestinationURL: mainSrcData)
-            }
-        }
+        await linkSrcDataIfNeeded(
+            repoSlug: repoSlug,
+            effectiveRepoDir: effectiveRepoDir,
+            worktreePath: worktreeURL.path
+        )
 
         // Carry over matching Stage-1/Stage-2 drafts (including filename & header block-ID matches)
         let copiedDrafts = syncMatchingDrafts(
@@ -847,7 +855,12 @@ enum AgentRunner {
             return args
 
         case .codex:
-            var args = ["exec", "-C", worktreePath, "--full-auto"]
+            var args: [String]
+            if providerConfig.permissionProfile == .auto {
+                args = ["exec", "-C", worktreePath, "-s", "danger-full-access", "-c", "approval_policy=\"never\""]
+            } else {
+                args = ["exec", "-C", worktreePath, "--approve-for-me", "-s", "workspace-write"]
+            }
             if !plan.primaryModel.isEmpty {
                 args.append(contentsOf: ["-m", plan.primaryModel])
             }
@@ -1095,27 +1108,47 @@ enum AgentRunner {
         return (hasProgress, statusText, diffText, aheadText)
     }
 
-    static func writeHandoffFile(markdown: String, inWorktree worktreePath: String) async {
+    static func linkSrcDataIfNeeded(
+        repoSlug: String,
+        effectiveRepoDir: String,
+        worktreePath: String
+    ) async {
+        guard repoSlug == "richardsondx/lean-canadian-law" else { return }
+        let fm = FileManager.default
+        let mainSrcData = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true)
+            .appendingPathComponent("src-data", isDirectory: true)
+        let wtSrcData = URL(fileURLWithPath: worktreePath, isDirectory: true)
+            .appendingPathComponent("src-data", isDirectory: true)
+        if fm.fileExists(atPath: mainSrcData.path) && !fm.fileExists(atPath: wtSrcData.path) {
+            try? fm.createSymbolicLink(at: wtSrcData, withDestinationURL: mainSrcData)
+        }
+        await ensureLocalGitExclude(entry: "src-data", inWorktree: worktreePath)
+    }
+
+    static func ensureLocalGitExclude(entry: String, inWorktree worktreePath: String) async {
         let excludeRes = await ShellHelper.run(
             executable: "git",
             arguments: ["-C", worktreePath, "rev-parse", "--git-path", "info/exclude"],
             timeoutSeconds: 5
         )
-        if excludeRes.succeeded {
-            let rel = excludeRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rel.isEmpty {
-                let excludeURL = rel.hasPrefix("/")
-                    ? URL(fileURLWithPath: rel, isDirectory: false)
-                    : URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(rel, isDirectory: false)
-                try? FileManager.default.createDirectory(at: excludeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let existing = (try? String(contentsOf: excludeURL, encoding: .utf8)) ?? ""
-                if !existing.contains(RelayHandoff.handoffFileName) {
-                    let prefix = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-                    let updated = existing + prefix + RelayHandoff.handoffFileName + "\n"
-                    try? updated.write(to: excludeURL, atomically: true, encoding: .utf8)
-                }
-            }
+        guard excludeRes.succeeded else { return }
+        let rel = excludeRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rel.isEmpty else { return }
+        let excludeURL = rel.hasPrefix("/")
+            ? URL(fileURLWithPath: rel, isDirectory: false)
+            : URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(rel, isDirectory: false)
+        try? FileManager.default.createDirectory(at: excludeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existing = (try? String(contentsOf: excludeURL, encoding: .utf8)) ?? ""
+        let lines = existing.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        if !lines.contains(entry) {
+            let prefix = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+            let updated = existing + prefix + entry + "\n"
+            try? updated.write(to: excludeURL, atomically: true, encoding: .utf8)
         }
+    }
+
+    static func writeHandoffFile(markdown: String, inWorktree worktreePath: String) async {
+        await ensureLocalGitExclude(entry: RelayHandoff.handoffFileName, inWorktree: worktreePath)
         let handoffURL = URL(fileURLWithPath: worktreePath, isDirectory: true)
             .appendingPathComponent(RelayHandoff.handoffFileName, isDirectory: false)
         try? markdown.write(to: handoffURL, atomically: true, encoding: .utf8)
