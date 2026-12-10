@@ -12,6 +12,16 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 cd "$ROOT_DIR"
 
+GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo "")"
+GIT_SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
+GIT_TAG="$(git describe --tags --exact-match 2>/dev/null | tr -d '<>&"' || echo "")"
+GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr -d '<>&"' || echo "")"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+APP_VERSION="1.0.0"
+if [[ "$GIT_TAG" =~ ^v[0-9] ]]; then
+  APP_VERSION="${GIT_TAG#v}"
+fi
+
 echo "Building $APP_NAME (release)..."
 swift build -c release
 
@@ -147,9 +157,19 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>$APP_VERSION</string>
   <key>CFBundleVersion</key>
   <string>1</string>
+  <key>LeanLawBarGitSHA</key>
+  <string>$GIT_SHA</string>
+  <key>LeanLawBarGitShortSHA</key>
+  <string>$GIT_SHORT_SHA</string>
+  <key>LeanLawBarGitTag</key>
+  <string>$GIT_TAG</string>
+  <key>LeanLawBarGitBranch</key>
+  <string>$GIT_BRANCH</string>
+  <key>LeanLawBarBuildDate</key>
+  <string>$BUILD_DATE</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
@@ -160,5 +180,6 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_DIR"
-echo "Built and signed: $APP_DIR"
+SIGN_IDENTITY="${APP_SIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
+echo "Built and signed ($APP_VERSION $GIT_SHORT_SHA): $APP_DIR"

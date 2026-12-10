@@ -273,6 +273,121 @@ struct SettingsTabView: View {
                     }
                 }
 
+                BrandCard("App Updates (Git)", padding: 11) {
+                    let ucfg = controller.config.updateConfig
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Installed build")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                Text(controller.installedBuild.displayLabel)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
+                            }
+                            Spacer()
+                            BrandPill(
+                                text: updatePillText,
+                                foreground: updatePillForeground,
+                                background: updatePillBackground,
+                                border: updatePillBorder
+                            )
+                        }
+
+                        Text(controller.updateState.statusSummary)
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack {
+                            Text("Channel")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { ucfg.channel },
+                                set: { ch in
+                                    controller.updateConfig { $0.updateConfig.channel = ch }
+                                    Task { await controller.checkForUpdates(manual: true) }
+                                }
+                            )) {
+                                ForEach(UpdateChannel.allCases) { ch in
+                                    Text(ch.displayName).tag(ch)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 170)
+                        }
+
+                        Toggle("Check GitHub automatically", isOn: Binding(
+                            get: { ucfg.autoCheckEnabled },
+                            set: { val in controller.updateConfig { $0.updateConfig.autoCheckEnabled = val } }
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
+
+                        if ucfg.autoCheckEnabled {
+                            HStack {
+                                Text("Check every")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { ucfg.checkIntervalHours },
+                                    set: { hrs in controller.updateConfig { $0.updateConfig.checkIntervalHours = hrs } }
+                                )) {
+                                    Text("1 hour").tag(1)
+                                    Text("4 hours").tag(4)
+                                    Text("12 hours").tag(12)
+                                    Text("24 hours").tag(24)
+                                }
+                                .labelsHidden()
+                                .frame(width: 100)
+                            }
+                        }
+
+                        Toggle("Auto-build & install updates when idle", isOn: Binding(
+                            get: { ucfg.autoInstallWhenIdle },
+                            set: { val in controller.updateConfig { $0.updateConfig.autoInstallWhenIdle = val } }
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
+
+                        HStack(spacing: 6) {
+                            Button("Check Now") {
+                                Task { await controller.checkForUpdates(manual: true) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(controller.updateState.isBusy)
+
+                            if case .available = controller.updateState {
+                                Button("Update & Restart") {
+                                    controller.buildAndInstallUpdate(autoApply: true)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(BrandTheme.emeraldFill)
+                                .controlSize(.small)
+                            } else if case .readyToInstall = controller.updateState {
+                                Button("Restart to Apply") {
+                                    controller.applyPreparedUpdate()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(BrandTheme.emeraldFill)
+                                .controlSize(.small)
+                            }
+
+                            Spacer()
+
+                            Button("Updater Log") {
+                                controller.openUpdaterLog()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
                 BrandCard("Provider Pace & Reset Windows", padding: 11) {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(ProviderID.allCases) { provider in
@@ -395,6 +510,65 @@ struct SettingsTabView: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
             .padding(.bottom, 14)
+        }
+    }
+
+    private var updatePillText: String {
+        switch controller.updateState {
+        case .idle: return "Git Ready"
+        case .checking: return "Checking"
+        case .upToDate: return "Current"
+        case .available: return "Update Available"
+        case .building: return "Building"
+        case .readyToInstall: return "Ready"
+        case .waitingForIdle: return "Queued"
+        case .installing: return "Restarting"
+        case .failed: return "Error"
+        }
+    }
+
+    private var updatePillForeground: Color {
+        switch controller.updateState {
+        case .available, .readyToInstall, .installing, .upToDate:
+            return BrandTheme.emeraldText
+        case .building, .checking:
+            return BrandTheme.overrideBlue
+        case .waitingForIdle:
+            return BrandTheme.amberText
+        case .failed:
+            return BrandTheme.crimsonBadgeText
+        case .idle:
+            return BrandTheme.inkSoft
+        }
+    }
+
+    private var updatePillBackground: Color {
+        switch controller.updateState {
+        case .available, .readyToInstall, .installing, .upToDate:
+            return BrandTheme.emeraldFill.opacity(0.14)
+        case .building, .checking:
+            return BrandTheme.overrideBlue.opacity(0.14)
+        case .waitingForIdle:
+            return BrandTheme.amberBg
+        case .failed:
+            return BrandTheme.crimsonFaint
+        case .idle:
+            return BrandTheme.surfaceStrong
+        }
+    }
+
+    private var updatePillBorder: Color {
+        switch controller.updateState {
+        case .available, .readyToInstall, .installing, .upToDate:
+            return BrandTheme.emeraldFill.opacity(0.32)
+        case .building, .checking:
+            return BrandTheme.overrideBlue.opacity(0.35)
+        case .waitingForIdle:
+            return BrandTheme.amberFill.opacity(0.35)
+        case .failed:
+            return BrandTheme.crimson.opacity(0.35)
+        case .idle:
+            return BrandTheme.line
         }
     }
 }

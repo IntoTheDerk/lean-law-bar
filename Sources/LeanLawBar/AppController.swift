@@ -34,6 +34,9 @@ final class AppController: ObservableObject {
     @Published var discoveredCodexModels: [ModelCatalogEntry] = []
     @Published var onACPower: Bool = PowerMonitor.isOnACPower()
     @Published var hubAudit: HubAuditReport = HubAuditReport(items: [], burnHasWorkToAdopt: false, claudeBridgeFresh: false)
+    @Published var installedBuild: InstalledBuildInfo
+    @Published var updateState: AppUpdateState = .idle
+    @Published var dismissedUpdateSHA: String?
 
     private let configStore: ConfigStore
     private let promptStore: PromptStore
@@ -44,6 +47,7 @@ final class AppController: ObservableObject {
     private var consecutiveFailures: [ProviderID: Int] = [:]
     private var failureBackoffUntil: [ProviderID: Date] = [:]
     private var lastRepoMaintenanceAt: Date?
+    private var lastUpdateCheckAt: Date?
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
 
@@ -58,6 +62,10 @@ final class AppController: ObservableObject {
         self.config = (try? configStore.loadConfig()) ?? AppConfig.default()
         self.runHistory = (try? configStore.loadHistory()) ?? []
         self.launchAtLogin = launchAgentManager.isInstalled()
+        self.installedBuild = GitUpdater.readInstalledBuildInfo(
+            infoDictionary: Bundle.main.infoDictionary,
+            bundleURL: Bundle.main.bundleURL
+        )
 
         // Seed placeholder telemetry immediately so UI never flashes empty
         let tz = TimeZone(identifier: config.timezoneIdentifier) ?? .current
@@ -85,7 +93,51 @@ final class AppController: ObservableObject {
             Task {
                 await refreshAll()
             }
+            if config.updateConfig.autoCheckEnabled {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    await self?.checkForUpdates(manual: false)
+                }
+            }
         }
+    }
+
+    var hasPendingUpdate: Bool {
+        switch updateState {
+        case .available(let target):
+            return dismissedUpdateSHA != target.commitSHA
+        case .readyToInstall, .waitingForIdle:
+            return true
+        case .idle, .checking, .upToDate, .building, .installing, .failed:
+            return false
+        }
+    }
+
+    var shouldShowUpdateBanner: Bool {
+        switch updateState {
+        case .available(let target):
+            return dismissedUpdateSHA != target.commitSHA
+        case .building, .readyToInstall, .waitingForIdle, .installing:
+            return true
+        case .idle, .checking, .upToDate, .failed:
+            return false
+        }
+    }
+
+    var targetAppBundlePath: String {
+        if let bundlePath = installedBuild.bundlePath {
+            let parentPath = URL(fileURLWithPath: bundlePath).deletingLastPathComponent().path
+            if FileManager.default.isWritableFile(atPath: parentPath) {
+                return bundlePath
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/LeanLawBar.app", isDirectory: true)
+            .path
+    }
+
+    var updaterLogURL: URL {
+        configStore.logsDirectory.appendingPathComponent("updater.log", isDirectory: false)
     }
 
     var myOpenClaims: [GitHubClaimInfo] {
@@ -138,6 +190,7 @@ final class AppController: ObservableObject {
         githubTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.refreshGitHub()
+                await self?.maybeAutoCheckUpdates()
             }
         }
     }
@@ -761,6 +814,132 @@ final class AppController: ObservableObject {
 
     // MARK: - Scheduling & Execution
 
+    func maybeAutoCheckUpdates() async {
+        guard config.updateConfig.autoCheckEnabled else { return }
+        let interval = TimeInterval(config.updateConfig.checkIntervalHours * 3600)
+        if let last = lastUpdateCheckAt, Date().timeIntervalSince(last) < interval {
+            return
+        }
+        await checkForUpdates(manual: false)
+    }
+
+    func checkForUpdates(manual: Bool = false) async {
+        guard !updateState.isBusy else { return }
+        if case .readyToInstall = updateState, !manual { return }
+        if case .waitingForIdle = updateState, !manual { return }
+
+        lastUpdateCheckAt = Date()
+        updateState = .checking
+        let res = await AppUpdater.checkForUpdate(config: config.updateConfig, installed: installedBuild)
+        switch res {
+        case .success(let (maybeTarget, available)):
+            if available, let target = maybeTarget {
+                if dismissedUpdateSHA != target.commitSHA {
+                    dismissedUpdateSHA = nil
+                }
+                updateState = .available(target)
+                if config.updateConfig.autoInstallWhenIdle && !manual {
+                    buildAndInstallUpdate(autoApply: true)
+                }
+            } else {
+                updateState = .upToDate(checkedAt: Date())
+            }
+        case .failure(let err):
+            if manual {
+                updateState = .failed(err.localizedDescription)
+            } else {
+                updateState = .idle
+            }
+        }
+    }
+
+    func buildAndInstallUpdate(autoApply: Bool = true) {
+        guard let target = updateState.target else { return }
+        if case .readyToInstall(_, _) = updateState {
+            if autoApply { applyPreparedUpdate() }
+            return
+        }
+        if case .waitingForIdle(_, _) = updateState {
+            if autoApply { applyPreparedUpdate() }
+            return
+        }
+        guard !updateState.isBusy else { return }
+
+        dismissedUpdateSHA = nil
+        updateState = .building(target, step: "Starting isolated build...")
+        let repoURL = config.updateConfig.repoURL
+        let logURL = updaterLogURL
+
+        Task { [weak self] in
+            let res = await AppUpdater.stageUpdate(
+                target: target,
+                repoURL: repoURL,
+                logURL: logURL,
+                onStep: { [weak self] step in
+                    Task { @MainActor [weak self] in
+                        if case .building(let t, _) = self?.updateState {
+                            self?.updateState = .building(t, step: step)
+                        }
+                    }
+                }
+            )
+            guard let self else { return }
+            switch res {
+            case .success(let stagedAppPath):
+                self.updateState = .readyToInstall(target, stagedAppPath: stagedAppPath)
+                if autoApply {
+                    self.applyPreparedUpdate()
+                }
+            case .failure(let err):
+                self.updateState = .failed(err.localizedDescription)
+            }
+        }
+    }
+
+    func applyPreparedUpdate() {
+        let target: GitRemoteTarget
+        let stagedAppPath: String
+        switch updateState {
+        case .readyToInstall(let t, let path), .waitingForIdle(let t, let path):
+            target = t
+            stagedAppPath = path
+        default:
+            return
+        }
+
+        if !activeRuns.isEmpty || !pendingStarts.isEmpty {
+            updateState = .waitingForIdle(target, stagedAppPath: stagedAppPath)
+            return
+        }
+
+        updateState = .installing(target)
+        let targetPath = targetAppBundlePath
+        let logURL = updaterLogURL
+        let mainPlistPath = launchAgentManager.plistURL.path
+
+        Task {
+            let res = await AppUpdater.applyStagedUpdate(
+                stagedAppPath: stagedAppPath,
+                targetAppPath: targetPath,
+                logURL: logURL,
+                mainPlistPath: mainPlistPath
+            )
+            if case .failure(let err) = res {
+                updateState = .failed(err.localizedDescription)
+            }
+        }
+    }
+
+    func dismissUpdateBanner() {
+        if case .available(let target) = updateState {
+            dismissedUpdateSHA = target.commitSHA
+        }
+    }
+
+    func openUpdaterLog() {
+        openLogFile(path: updaterLogURL.path)
+    }
+
     func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
         let reserved = Set(activeRuns.values.map(\.assignment.blockID))
         return BlockSelector.selectNextAssignment(
@@ -789,6 +968,7 @@ final class AppController: ObservableObject {
 
     func evaluateScheduleIfEnabled() async {
         guard config.masterEnabled else { return }
+        if case .installing = updateState { return }
         let busyCount = activeRuns.count + pendingStarts.count
         guard busyCount < config.maxConcurrentProviders else { return }
 
@@ -1032,6 +1212,9 @@ final class AppController: ObservableObject {
         }
 
         await refreshAll()
+        if activeRuns.isEmpty && pendingStarts.isEmpty, case .waitingForIdle = updateState {
+            applyPreparedUpdate()
+        }
     }
 
     // MARK: - Setup & Utility Actions

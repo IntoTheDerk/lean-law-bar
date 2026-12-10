@@ -1278,6 +1278,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var autoSecondReaderPass: Bool
     public var autoDragPolicy: AutoDragPolicy
     public var steeringProfile: SteeringProfile
+    public var updateConfig: UpdateConfig
     public var providers: [ProviderID: ProviderConfig]
 
     enum CodingKeys: String, CodingKey {
@@ -1298,6 +1299,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case autoSecondReaderPass
         case autoDragPolicy
         case steeringProfile
+        case updateConfig
         case providers
     }
 
@@ -1336,6 +1338,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             autoSecondReaderPass: false,
             autoDragPolicy: AutoDragPolicy.forPreset(.steadyPace),
             steeringProfile: SteeringProfile(),
+            updateConfig: UpdateConfig(),
             providers: providerMap
         )
     }
@@ -1358,6 +1361,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         autoSecondReaderPass: Bool = false,
         autoDragPolicy: AutoDragPolicy = AutoDragPolicy.forPreset(.steadyPace),
         steeringProfile: SteeringProfile = SteeringProfile(),
+        updateConfig: UpdateConfig = UpdateConfig(),
         providers: [ProviderID: ProviderConfig]? = nil
     ) {
         self.masterEnabled = masterEnabled
@@ -1377,6 +1381,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.autoSecondReaderPass = autoSecondReaderPass
         self.autoDragPolicy = autoDragPolicy.normalized()
         self.steeringProfile = steeringProfile
+        self.updateConfig = updateConfig.normalized()
         var map = providers ?? [:]
         for p in ProviderID.allCases where map[p] == nil {
             map[p] = ProviderConfig.defaultConfig(for: p)
@@ -1408,6 +1413,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.autoSecondReaderPass = try c.decodeIfPresent(Bool.self, forKey: .autoSecondReaderPass) ?? false
         self.autoDragPolicy = (try c.decodeIfPresent(AutoDragPolicy.self, forKey: .autoDragPolicy) ?? AutoDragPolicy.forPreset(.steadyPace)).normalized()
         self.steeringProfile = try c.decodeIfPresent(SteeringProfile.self, forKey: .steeringProfile) ?? SteeringProfile()
+        self.updateConfig = (try c.decodeIfPresent(UpdateConfig.self, forKey: .updateConfig) ?? UpdateConfig()).normalized()
         var map: [ProviderID: ProviderConfig] = [:]
         if let strMap = try? c.decodeIfPresent([String: ProviderConfig].self, forKey: .providers) {
             for (k, v) in strMap {
@@ -1435,6 +1441,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             copy.repoDirectory = AppConfig.defaultRepoDirectory()
         }
         copy.autoDragPolicy = copy.autoDragPolicy.normalized()
+        copy.updateConfig = copy.updateConfig.normalized()
         for p in ProviderID.allCases {
             var pc = copy.providers[p] ?? ProviderConfig.defaultConfig(for: p)
             pc.resetHour = min(23, max(0, pc.resetHour))

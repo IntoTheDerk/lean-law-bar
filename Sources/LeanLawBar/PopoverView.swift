@@ -228,7 +228,7 @@ struct PopoverView: View {
             HeaderUtilityButton(
                 systemImage: selectedTab == .settings ? "gearshape.fill" : "gearshape",
                 isActive: selectedTab == .settings,
-                badgeDot: false,
+                badgeDot: controller.hasPendingUpdate,
                 disabled: false,
                 helpText: "Auto-Drag Rules & Settings",
                 accessibilityLabel: "Open Auto-Drag Rules and Settings"
@@ -322,13 +322,18 @@ struct PopoverView: View {
     @ViewBuilder
     private var statusBannerSection: some View {
         let conflicts = controller.hubAudit.activeConflicts
-        let hasBanners = !conflicts.isEmpty
+        let hasBanners = controller.shouldShowUpdateBanner
+            || !conflicts.isEmpty
             || controller.lastErrorMessage != nil
             || !controller.myOpenClaims.isEmpty
             || !controller.myOpenPRs.isEmpty
 
         if hasBanners {
             VStack(spacing: 7) {
+                if controller.shouldShowUpdateBanner {
+                    updateBannerView
+                }
+
                 if !conflicts.isEmpty {
                     AccentBannerCard(accentColor: BrandTheme.amberFill) {
                         HStack(spacing: 8) {
@@ -468,6 +473,124 @@ struct PopoverView: View {
             .padding(.horizontal, 14)
             .padding(.top, 9)
             .padding(.bottom, 2)
+        }
+    }
+
+    @ViewBuilder
+    private var updateBannerView: some View {
+        switch controller.updateState {
+        case .available(let target):
+            AccentBannerCard(accentColor: BrandTheme.emeraldFill) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(BrandTheme.emeraldText)
+                            .font(.system(size: 12))
+                        Text("Update \(target.displayLabel) available")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BrandTheme.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Update & Restart") {
+                            controller.buildAndInstallUpdate(autoApply: true)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(BrandTheme.emeraldFill)
+                        .controlSize(.mini)
+                        Button("Later") {
+                            controller.dismissUpdateBanner()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundStyle(BrandTheme.emeraldText)
+                                .font(.system(size: 12))
+                            Text("Update \(target.displayLabel) available")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+                        }
+                        HStack(spacing: 8) {
+                            Button("Update & Restart") {
+                                controller.buildAndInstallUpdate(autoApply: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(BrandTheme.emeraldFill)
+                            .controlSize(.mini)
+                            Button("Later") {
+                                controller.dismissUpdateBanner()
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                        }
+                    }
+                }
+            }
+
+        case .building(let target, let step):
+            AccentBannerCard(accentColor: BrandTheme.overrideBlue) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Updating \(target.shortSHA): \(step)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(BrandTheme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                }
+            }
+
+        case .readyToInstall(let target, _):
+            AccentBannerCard(accentColor: BrandTheme.emeraldFill) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(BrandTheme.emeraldText)
+                        .font(.system(size: 12))
+                    Text("Update \(target.displayLabel) built & verified")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BrandTheme.ink)
+                    Spacer(minLength: 4)
+                    Button("Restart to Apply") {
+                        controller.applyPreparedUpdate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(BrandTheme.emeraldFill)
+                    .controlSize(.mini)
+                }
+            }
+
+        case .waitingForIdle(let target, _):
+            AccentBannerCard(accentColor: BrandTheme.amberFill) {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.badge.checkmark")
+                        .foregroundStyle(BrandTheme.amberFill)
+                        .font(.system(size: 12))
+                    Text("Update \(target.displayLabel) staged — restarts after active run finishes")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(BrandTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+        case .installing(let target):
+            AccentBannerCard(accentColor: BrandTheme.emeraldFill) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Swapping to \(target.displayLabel) & restarting...")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(BrandTheme.ink)
+                    Spacer()
+                }
+            }
+
+        case .idle, .checking, .upToDate, .failed:
+            EmptyView()
         }
     }
 

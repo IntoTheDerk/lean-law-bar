@@ -13,6 +13,14 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
 
     static func main() {
         let args = CommandLine.arguments
+        if args.contains("--version") {
+            let info = GitUpdater.readInstalledBuildInfo(
+                infoDictionary: Bundle.main.infoDictionary,
+                bundleURL: Bundle.main.bundleURL
+            )
+            print(info.cliVersionLine)
+            return
+        }
         if let idx = args.firstIndex(of: "--render-snapshots"), idx + 1 < args.count {
             let outPath = args[idx + 1]
             let app = NSApplication.shared
