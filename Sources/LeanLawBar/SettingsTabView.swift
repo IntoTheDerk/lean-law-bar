@@ -7,8 +7,8 @@ struct SettingsTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                GroupBox("Auto-Drag Rules") {
+            VStack(alignment: .leading, spacing: 11) {
+                BrandCard("Auto-Drag Rules", padding: 11) {
                     let policy = controller.config.autoDragPolicy
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("Only auto-drag during active hours", isOn: Binding(
@@ -21,12 +21,13 @@ struct SettingsTabView: View {
                             }
                         ))
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         if policy.onlyRunDuringActiveHours {
                             HStack(spacing: 8) {
                                 Text("Window:")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                                 Picker("", selection: Binding(
                                     get: { policy.activeStartHour },
                                     set: { val in
@@ -45,7 +46,7 @@ struct SettingsTabView: View {
 
                                 Text("to")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
 
                                 Picker("", selection: Binding(
                                     get: { policy.activeEndHour },
@@ -74,6 +75,7 @@ struct SettingsTabView: View {
                                 }
                             ))
                             .font(.system(size: 10.5))
+                            .foregroundStyle(BrandTheme.ink)
                         }
 
                         Toggle("End-of-week sweep (soak expiring quota)", isOn: Binding(
@@ -86,12 +88,13 @@ struct SettingsTabView: View {
                             }
                         ))
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         if policy.endOfWeekSweepEnabled {
                             HStack(spacing: 8) {
                                 Text("Final")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                                 Picker("", selection: Binding(
                                     get: { policy.endOfWeekSweepHours },
                                     set: { val in
@@ -111,7 +114,7 @@ struct SettingsTabView: View {
 
                                 Text("up to")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
 
                                 Picker("", selection: Binding(
                                     get: { Int(policy.endOfWeekMaxBurnPct) },
@@ -134,7 +137,7 @@ struct SettingsTabView: View {
                         HStack {
                             Text("5h window guard")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             Spacer()
                             Stepper(
                                 "\(Int(policy.maxFiveHourBurnPct))%",
@@ -151,12 +154,13 @@ struct SettingsTabView: View {
                                 step: 5
                             )
                             .font(.system(size: 10.5))
+                            .monospacedDigit()
                         }
 
                         HStack {
                             Text("Chain cooldown")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { policy.chainDelayMinutes },
@@ -179,7 +183,7 @@ struct SettingsTabView: View {
                         HStack {
                             Text("Max run timeout")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { policy.maxRunMinutes },
@@ -199,21 +203,23 @@ struct SettingsTabView: View {
                             set: { val in controller.updateConfig { $0.autoDragPolicy.requireACPower = val } }
                         ))
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         Toggle("Auto-sync upstream/main & prune old worktrees", isOn: Binding(
                             get: { policy.autoMaintainRepo },
                             set: { val in controller.updateConfig { $0.autoDragPolicy.autoMaintainRepo = val } }
                         ))
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Scheduler & Startup") {
+                BrandCard("Scheduler & Startup", padding: 11) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("Check interval")
                                 .font(.system(size: 11.5))
+                                .foregroundStyle(BrandTheme.ink)
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { controller.config.runIntervalMinutes },
@@ -231,6 +237,7 @@ struct SettingsTabView: View {
                         HStack {
                             Text("Max parallel providers")
                                 .font(.system(size: 11.5))
+                                .foregroundStyle(BrandTheme.ink)
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { controller.config.maxConcurrentProviders },
@@ -249,34 +256,36 @@ struct SettingsTabView: View {
                             set: { val in controller.updateConfig { $0.enforceSingleHub = val } }
                         ))
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         Toggle("Launch at login (LaunchAgent)", isOn: Binding(
                             get: { controller.launchAtLogin },
                             set: { _ in controller.toggleLaunchAtLogin() }
                         ))
                         .font(.system(size: 11.5))
+                        .foregroundStyle(BrandTheme.ink)
 
                         Text(controller.launchAtLogin
                             ? "Starts automatically when macOS boots (~/Library/LaunchAgents/com.intothederk.leanlawbar.plist)"
                             : "Auto-start is disabled — toggle on to launch LeanLawBar on login.")
                             .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(BrandTheme.inkSoft)
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Provider Pace & Reset Windows") {
+                BrandCard("Provider Pace & Reset Windows", padding: 11) {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(ProviderID.allCases) { provider in
                             let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(provider.displayName)
                                     .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(BrandTheme.ink)
 
                                 HStack(spacing: 8) {
                                     Text("Reserve %:")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                     Stepper(
                                         "\(Int(pcfg.reserveHeadroomPct))%",
                                         value: Binding(
@@ -293,12 +302,13 @@ struct SettingsTabView: View {
                                         step: 5
                                     )
                                     .font(.system(size: 10.5))
+                                    .monospacedDigit()
 
                                     Spacer()
 
                                     Text("Reset:")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                     Picker("", selection: Binding(
                                         get: { pcfg.resetWeekday },
                                         set: { wd in
@@ -318,18 +328,17 @@ struct SettingsTabView: View {
                                 }
                             }
                             if provider != ProviderID.allCases.last {
-                                Divider()
+                                Rectangle().fill(BrandTheme.line).frame(height: 1)
                             }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Recent Runs") {
+                BrandCard("Recent Runs", padding: 11) {
                     if controller.runHistory.isEmpty {
                         Text("No runs recorded yet.")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(BrandTheme.inkSoft)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 2)
                     } else {
@@ -337,15 +346,16 @@ struct SettingsTabView: View {
                             ForEach(controller.runHistory.prefix(6)) { entry in
                                 HStack(spacing: 6) {
                                     Image(systemName: entry.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                        .foregroundStyle(entry.succeeded ? .green : .red)
+                                        .foregroundStyle(entry.succeeded ? BrandTheme.emeraldText : BrandTheme.crimson)
                                         .font(.system(size: 11))
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text("\(entry.provider.displayName) · \(entry.blockID) (\(entry.assignmentKind.label))")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(BrandTheme.ink)
                                             .lineLimit(1)
                                         Text(entry.summary)
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(BrandTheme.inkSoft)
                                             .lineLimit(1)
                                     }
                                     Spacer()
@@ -357,7 +367,6 @@ struct SettingsTabView: View {
                                 }
                             }
                         }
-                        .padding(.vertical, 2)
                     }
                 }
 
@@ -384,6 +393,7 @@ struct SettingsTabView: View {
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 10)
             .padding(.bottom, 14)
         }
     }

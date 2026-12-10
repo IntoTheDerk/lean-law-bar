@@ -186,4 +186,165 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertEqual(kwPick?.blockID, "misc-two")
     }
+
+    func testJudgementQueuePrioritizedAndSkipsSameFamilyWriter() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.crossFamilyJudging]
+        let blocks = [
+            RulesBlock(id: "ita-other-done", title: "Other Done", act: "Income Tax Act", status: "done"),
+            RulesBlock(id: "pilot-ita", title: "Pilot ITA", act: "Income Tax Act", status: "done", statementHash: "stmt-32704352")
+        ]
+        let queue = [
+            JudgementQueueItem(id: "pilot-ita", kind: "block", title: "Pilot ITA", writer: "author", writerFamily: "Anthropic Claude", briefUrl: "https://law.nshipyard.com/b/pilot-ita/agent.txt")
+        ]
+
+        // Claude matches writerFamily ("Anthropic Claude"), so it skips pilot-ita and picks ita-other-done
+        let claudePick = BlockSelector.selectNextAssignment(
+            for: .claude,
+            config: cfg,
+            blocks: blocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: [],
+            judgementQueue: queue
+        )
+        XCTAssertEqual(claudePick?.blockID, "ita-other-done")
+
+        // Gemini differs from writerFamily, so Judgement Queue prioritizes pilot-ita
+        let geminiPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: blocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: [],
+            judgementQueue: queue
+        )
+        XCTAssertEqual(geminiPick?.blockID, "pilot-ita")
+        XCTAssertEqual(geminiPick?.statementHash, "stmt-32704352")
+    }
+
+    func testFindingDeterminationCrossFamilyAndConfirmedFixDispatch() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+        cfg.selectedJurisdictions = [.federal, .ontario]
+
+        let awaitingFinding = SiteFindingItem(
+            id: "CC-46-2",
+            claimText: "CC-46-2 missing fault element",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "jfparent",
+            reporterFamily: "Anthropic Claude",
+            status: "awaiting-validation",
+            issueNumber: 16,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/16"
+        )
+        let confirmedFinding = SiteFindingItem(
+            id: "ON-1",
+            claimText: "Ontario citation misclassified",
+            repo: "lean-ontario-law",
+            repoFullName: "richardsondx/lean-ontario-law",
+            jurisdiction: "Ontario",
+            status: "confirmed",
+            issueNumber: 3,
+            issueUrl: "https://github.com/richardsondx/lean-ontario-law/issues/3"
+        )
+
+        // Same reporterFamily ("Anthropic Claude") must skip Gate 3 awaitingFinding and route to confirmed fix
+        let claudePick = BlockSelector.selectNextAssignment(
+            for: .claude,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding, confirmedFinding]
+        )
+        XCTAssertEqual(claudePick?.kind, .findingFix)
+        XCTAssertEqual(claudePick?.targetRepoSlug, "richardsondx/lean-ontario-law")
+
+        // Different family ("Google Gemini") prioritizes Gate 4 fix or Gate 3 determination cleanly
+        let geminiPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding]
+        )
+        XCTAssertEqual(geminiPick?.kind, .findingDetermination)
+        XCTAssertEqual(geminiPick?.findingIssueNumber, 16)
+    }
+
+    func testAdversarialBilingualProvincialBuildsBillLintAndProposals() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.adversarialBilingual]
+        let bilingualBlock = RulesBlock(
+            id: "pilot-cc",
+            title: "Criminal Code Pilot",
+            act: "Criminal Code (C-46)",
+            status: "done",
+            verifications: [BlockVerification(who: "grok-bot", layer: "cross-family-judge", notChecked: ["French version"])]
+        )
+        let advPick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [bilingualBlock],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(advPick?.kind, .adversarialBilingual)
+
+        // Provincial build skips Claimed Saskatchewan and picks Not Started Nova Scotia
+        cfg.enabledWorkModes = [.provincialBuilds]
+        cfg.selectedJurisdictions = [.federal, .saskatchewan, .novaScotia]
+        let liveJurisdictions = [
+            SiteJurisdictionInfo(slug: "federal", status: "Done"),
+            SiteJurisdictionInfo(slug: "saskatchewan", status: "Claimed"),
+            SiteJurisdictionInfo(slug: "nova-scotia", status: "Not started")
+        ]
+        let provPick = BlockSelector.selectNextAssignment(
+            for: .claude,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "contributor",
+            reservedBlockIDs: [],
+            jurisdictions: liveJurisdictions
+        )
+        XCTAssertEqual(provPick?.kind, .provincialBuild)
+        XCTAssertEqual(provPick?.blockID, "lean-nova-scotia-law")
+
+        // Bill lint & roadmap proposal modes dispatch when enabled
+        cfg.enabledWorkModes = [.billLinting]
+        let billPick = BlockSelector.selectNextAssignment(
+            for: .claude, config: cfg, blocks: [], openClaims: [], openPRs: [], githubUser: nil, reservedBlockIDs: []
+        )
+        XCTAssertEqual(billPick?.kind, .billLint)
+
+        cfg.enabledWorkModes = [.roadmapProposals]
+        let propPick = BlockSelector.selectNextAssignment(
+            for: .claude, config: cfg, blocks: [], openClaims: [], openPRs: [], githubUser: nil, reservedBlockIDs: []
+        )
+        XCTAssertEqual(propPick?.kind, .roadmapProposal)
+    }
+
+    func testUniversalDefaultConfigCoversAllAreasAndNeutralSteering() {
+        let cfg = AppConfig.default()
+        XCTAssertEqual(cfg.areasOfInterest.count, AreaOfInterest.allCases.count)
+        XCTAssertTrue(cfg.steeringProfile.focusKeywords.isEmpty)
+        XCTAssertTrue(cfg.steeringProfile.preferredActs.isEmpty)
+        XCTAssertTrue(cfg.enabledWorkModes.contains(.findingDetermination))
+        XCTAssertTrue(cfg.enabledWorkModes.contains(.adversarialBilingual))
+    }
 }

@@ -71,11 +71,41 @@ public enum ModelRouting {
         case .codex:
             return [
                 ModelCatalogEntry(id: "", displayName: "CLI Default (config.toml)"),
-                ModelCatalogEntry(id: "gpt-6.2-sol", displayName: "gpt-6.2-sol"),
-                ModelCatalogEntry(id: "gpt-5.4", displayName: "gpt-5.4"),
-                ModelCatalogEntry(id: "o3", displayName: "o3")
+                ModelCatalogEntry(id: "gpt-6-luna", displayName: "GPT-6 Luna"),
+                ModelCatalogEntry(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol"),
+                ModelCatalogEntry(id: "gpt-6.2-astra", displayName: "GPT-6.2 Astra"),
+                ModelCatalogEntry(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra"),
+                ModelCatalogEntry(id: "gpt-6-sol", displayName: "GPT-6 Sol")
             ]
         }
+    }
+
+    public static func defaultCodexModelsCacheURL(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json", isDirectory: false)
+    }
+
+    public static func parseCodexModelsCache(_ data: Data) -> [ModelCatalogEntry] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else {
+            return []
+        }
+        var entries: [ModelCatalogEntry] = [
+            ModelCatalogEntry(id: "", displayName: "CLI Default (config.toml)")
+        ]
+        var seen = Set<String>([""])
+        for item in models {
+            let visibility = (item["visibility"] as? String ?? "list").lowercased()
+            guard visibility == "list" else { continue }
+            guard let slug = (item["slug"] as? String ?? item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !slug.isEmpty,
+                  seen.insert(slug).inserted else {
+                continue
+            }
+            let display = (item["display_name"] as? String ?? item["title"] as? String ?? slug)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            entries.append(ModelCatalogEntry(id: slug, displayName: display.isEmpty ? slug : display))
+        }
+        return entries.count > 1 ? entries : []
     }
 
     public static func parseAgyModelsOutput(_ raw: String) -> [ModelCatalogEntry] {
@@ -129,51 +159,51 @@ public enum ModelRouting {
 
         switch preset {
         case .balanced:
-            gemini.strategy = .orchestrator
-            gemini.modelOverride = "gemini-pro-orchestrator-neon"
+            gemini.strategy = .workerPlusAdvisor
+            gemini.modelOverride = "gemini-4-hydrogen-high"
             gemini.effort = .default
             gemini.advisorModel = "gemini-4-neon-high"
             gemini.advisorEffort = .default
             gemini.roleOverrides = [.judging: RoleModelOverride(model: "gemini-4-neon-high", effort: .default)]
 
             claude.strategy = .workerPlusAdvisor
-            claude.modelOverride = "sonnet"
+            claude.modelOverride = "haiku"
             claude.effort = .medium
-            claude.advisorModel = "opus"
+            claude.advisorModel = "sonnet"
             claude.advisorEffort = .high
-            claude.roleOverrides = [.judging: RoleModelOverride(model: "opus", effort: .high)]
+            claude.roleOverrides = [.judging: RoleModelOverride(model: "sonnet", effort: .high)]
 
-            codex.strategy = .direct
-            codex.modelOverride = ""
+            codex.strategy = .workerPlusAdvisor
+            codex.modelOverride = "gpt-6-luna"
             codex.effort = .medium
             codex.advisorModel = "gpt-6.2-sol"
             codex.advisorEffort = .high
-            codex.roleOverrides = [.judging: RoleModelOverride(model: "", effort: .high)]
+            codex.roleOverrides = [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .high)]
 
             config.enableAdvisorSubagents = true
             config.crossFamilyAdvisorEnabled = true
 
         case .quotaSaver:
-            gemini.strategy = .orchestrator
-            gemini.modelOverride = "gemini-pro-orchestrator-argon"
+            gemini.strategy = .workerPlusAdvisor
+            gemini.modelOverride = "gemini-4-hydrogen-medium"
             gemini.effort = .default
-            gemini.advisorModel = "gemini-4-carbon-high"
+            gemini.advisorModel = "gemini-4-neon-medium"
             gemini.advisorEffort = .default
-            gemini.roleOverrides = [.judging: RoleModelOverride(model: "gemini-4-carbon-high", effort: .default)]
+            gemini.roleOverrides = [.judging: RoleModelOverride(model: "gemini-4-neon-medium", effort: .default)]
 
             claude.strategy = .workerPlusAdvisor
-            claude.modelOverride = "sonnet"
+            claude.modelOverride = "haiku"
             claude.effort = .low
-            claude.advisorModel = "opus"
+            claude.advisorModel = "sonnet"
             claude.advisorEffort = .medium
-            claude.roleOverrides = [.judging: RoleModelOverride(model: "sonnet", effort: .high)]
+            claude.roleOverrides = [.judging: RoleModelOverride(model: "sonnet", effort: .medium)]
 
-            codex.strategy = .direct
-            codex.modelOverride = ""
+            codex.strategy = .workerPlusAdvisor
+            codex.modelOverride = "gpt-6-luna"
             codex.effort = .low
             codex.advisorModel = "gpt-6.2-sol"
             codex.advisorEffort = .medium
-            codex.roleOverrides = [.judging: RoleModelOverride(model: "", effort: .medium)]
+            codex.roleOverrides = [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .medium)]
 
             config.enableAdvisorSubagents = true
 
@@ -213,9 +243,9 @@ public enum ModelRouting {
 
     public static func taskRole(for kind: AssignmentKind) -> TaskRole {
         switch kind {
-        case .claimAndEncode, .activeClaim:
+        case .claimAndEncode, .activeClaim, .findingFix, .provincialBuild:
             return .drafting
-        case .crossFamilyJudge, .flawFinding, .roadmapProposal:
+        case .crossFamilyJudge, .findingDetermination, .adversarialBilingual, .flawFinding, .billLint, .roadmapProposal:
             return .judging
         case .prFeedback:
             return .prMaintenance
@@ -344,21 +374,37 @@ public enum ModelRouting {
         primaryEffort: ReasoningEffort,
         advisorModel: String
     ) -> String {
-        let prettyModel: String
-        if primaryModel.isEmpty {
-            prettyModel = "default"
-        } else if let known = curatedModels(for: provider).first(where: { $0.id == primaryModel }) {
-            prettyModel = known.displayName
-        } else {
-            prettyModel = primaryModel
-        }
-
+        let primaryShort = compactModelName(primaryModel, fallback: "default")
         if strategy == .workerPlusAdvisor, !advisorModel.isEmpty {
-            return "\(prettyModel) + \(advisorModel) advisor"
+            let advisorShort = compactModelName(advisorModel, fallback: advisorModel)
+            return "\(primaryShort) · \(advisorShort) advisor"
         }
         if primaryEffort != .default {
-            return "\(prettyModel) · \(primaryEffort.rawValue)"
+            return "\(primaryShort) · \(primaryEffort.rawValue)"
         }
-        return prettyModel
+        return primaryShort
+    }
+
+    private static func compactModelName(_ modelID: String, fallback: String) -> String {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        let lower = trimmed.lowercased()
+        if lower == "haiku" { return "Haiku" }
+        if lower == "sonnet" { return "Sonnet" }
+        if lower == "opus" { return "Opus" }
+        if lower.contains("hydrogen") { return "Hydrogen" }
+        if lower.contains("neon") { return lower.contains("orchestrator") ? "Orch Neon" : "Neon" }
+        if lower.contains("carbon") { return lower.contains("orchestrator") ? "Orch Carbon" : "Carbon" }
+        if lower.contains("argon") { return lower.contains("orchestrator") ? "Orch Argon" : "Argon" }
+        if lower.contains("luna") { return "Luna" }
+        if lower.contains("sol") { return "Sol" }
+        if lower.contains("astra") { return "Astra" }
+        if lower.contains("terra") { return "Terra" }
+        if let known = curatedModels(for: .gemini).first(where: { $0.id == trimmed })
+            ?? curatedModels(for: .claude).first(where: { $0.id == trimmed })
+            ?? curatedModels(for: .codex).first(where: { $0.id == trimmed }) {
+            return known.displayName
+        }
+        return trimmed
     }
 }

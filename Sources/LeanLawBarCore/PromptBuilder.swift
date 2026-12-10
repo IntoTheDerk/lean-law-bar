@@ -92,7 +92,11 @@ public enum PromptBuilder {
         case .activeClaim: return .activeClaim
         case .crossFamilyJudge: return .crossFamilyJudge
         case .claimAndEncode: return .claimAndEncode
+        case .findingDetermination, .findingFix: return .findingDetermination
+        case .adversarialBilingual: return .adversarialBilingual
         case .flawFinding: return .flawFinding
+        case .provincialBuild: return .provincialBuild
+        case .billLint: return .billLint
         case .roadmapProposal: return .roadmapProposal
         }
     }
@@ -120,9 +124,11 @@ public enum PromptBuilder {
                 - Use the preconfigured `blind-second-reader` subagent for independent blind Layer 3 second readings (pass ONLY draft rule data, full provision text, and `docs/rule-shape.md` — never your drafting reasoning).
                 """
             }
+            let advisorLabel = plan.advisorModel.isEmpty ? "the configured advisor model" : "`\(plan.advisorModel)`"
             return """
             EXECUTION STRATEGY (Worker + Advisor):
-            - Execute routine XML lookups, Python checks, and `lake` builds directly first; isolate any independent second reading in a fresh subagent seeing only draft data, statutory text, and `docs/rule-shape.md`.
+            - Execute routine XML lookups, Python checks, and `lake` builds directly with the worker model first.
+            - Escalate hard statutory calls, borderline rule kinds, or independent second readings to an isolated subagent using \(advisorLabel) (seeing only draft data, statutory text, and `docs/rule-shape.md`).
             """
         }
     }
@@ -162,13 +168,27 @@ public enum PromptBuilder {
         advisorGuidance: String,
         steeringNotes: String
     ) -> String {
-        text
+        let brief = assignment.briefURL ?? "https://law.nshipyard.com/b/\(assignment.blockID)/agent.txt"
+        let stmtHash = assignment.statementHash ?? "verify in docs/rules-blocks.json"
+        let findingNum = assignment.findingIssueNumber.map { "#\($0)" } ?? "see findings board"
+        let findingURL = assignment.findingIssueURL ?? "https://law.nshipyard.com/findings"
+        let targetJurisdiction = assignment.blockID
+            .replacingOccurrences(of: "lean-", with: "")
+            .replacingOccurrences(of: "-law", with: "")
+
+        return text
             .replacingOccurrences(of: "{{block_id}}", with: assignment.blockID)
             .replacingOccurrences(of: "{{block_title}}", with: assignment.blockTitle)
             .replacingOccurrences(of: "{{model_family}}", with: provider.modelFamily)
             .replacingOccurrences(of: "{{branch_name}}", with: assignment.branchName)
             .replacingOccurrences(of: "{{claim_number}}", with: String(assignment.claimIssueNumber ?? 0))
             .replacingOccurrences(of: "{{pr_number}}", with: String(assignment.prNumber ?? 0))
+            .replacingOccurrences(of: "{{target_repo}}", with: assignment.targetRepoSlug)
+            .replacingOccurrences(of: "{{brief_url}}", with: brief)
+            .replacingOccurrences(of: "{{statement_hash}}", with: stmtHash)
+            .replacingOccurrences(of: "{{finding_issue}}", with: findingNum)
+            .replacingOccurrences(of: "{{finding_url}}", with: findingURL)
+            .replacingOccurrences(of: "{{target_jurisdiction}}", with: targetJurisdiction)
             .replacingOccurrences(of: "{{areas}}", with: areasText)
             .replacingOccurrences(of: "{{jurisdictions}}", with: jurisdictionsText)
             .replacingOccurrences(of: "{{shared_rules}}", with: sharedRules)

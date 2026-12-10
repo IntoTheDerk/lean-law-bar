@@ -6,6 +6,7 @@ struct GitHubSnapshot: Sendable {
     let hasFork: Bool
     let openClaims: [GitHubClaimInfo]
     let openPRs: [GitHubPRInfo]
+    let openFindings: [SiteFindingItem]
     let myMergedPRs: [CompletedPRInfo]
     let myClosedClaims: [CompletedClaimInfo]
     let error: String?
@@ -50,6 +51,7 @@ enum GitHubClient {
                 hasFork: false,
                 openClaims: [],
                 openPRs: [],
+                openFindings: [],
                 myMergedPRs: [],
                 myClosedClaims: [],
                 error: "gh CLI not found"
@@ -154,6 +156,7 @@ enum GitHubClient {
         let closedClaims = await closedClaimsTask
 
         var claims: [GitHubClaimInfo] = []
+        var findings: [SiteFindingItem] = []
         if issuesRes.succeeded, let data = issuesRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) {
             claims = decoded
@@ -165,6 +168,24 @@ enum GitHubClient {
                         authorLogin: $0.author?.login ?? "",
                         updatedAt: UsageTelemetry.parseISO8601($0.updatedAt),
                         url: $0.url ?? ""
+                    )
+                }
+
+            findings = decoded
+                .filter { $0.title.hasPrefix("Finding:") }
+                .map {
+                    let claimBody = String($0.title.dropFirst("Finding:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return SiteFindingItem(
+                        id: "gh-\($0.number)",
+                        claimText: claimBody,
+                        repo: "lean-canadian-law",
+                        repoFullName: repoSlug,
+                        jurisdiction: "Federal",
+                        reporterGithub: $0.author?.login,
+                        status: "awaiting-validation",
+                        issueNumber: $0.number,
+                        issueUrl: $0.url,
+                        briefUrl: "https://law.nshipyard.com/report.txt"
                     )
                 }
         }
@@ -196,9 +217,25 @@ enum GitHubClient {
             hasFork: hasFork,
             openClaims: claims,
             openPRs: prs,
+            openFindings: findings,
             myMergedPRs: mergedPRs,
             myClosedClaims: closedClaims,
             error: err
         )
+    }
+
+    static func fetchSiteData() async -> SiteDataSnapshot? {
+        guard let url = URL(string: "https://raw.githubusercontent.com/richardsondx/lean-canadian-law/site-data/site-data.json") else {
+            return nil
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return SiteDataParser.parseSiteData(data)
     }
 }

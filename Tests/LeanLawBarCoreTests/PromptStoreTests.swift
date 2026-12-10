@@ -103,4 +103,44 @@ final class PromptStoreTests: XCTestCase {
         )
         XCTAssertFalse(offPrompt.contains("These agents are managed with"))
     }
+
+    func testAllPromptRolesRenderWithoutUnreplacedPlaceholders() {
+        let cfg = AppConfig.default()
+        let assignment = WorkAssignment(
+            kind: .findingDetermination,
+            blockID: "cc-46-2",
+            blockTitle: "Treason communication fault element",
+            reason: "Gate 3 review",
+            branchName: "finding/cc-46-2-gemini",
+            claimIssueNumber: 63,
+            prNumber: 48,
+            targetRepoSlug: "richardsondx/lean-canadian-law",
+            briefURL: "https://law.nshipyard.com/report.txt",
+            findingIssueNumber: 16,
+            findingIssueURL: "https://github.com/richardsondx/lean-canadian-law/issues/16",
+            statementHash: "stmt-6334193b"
+        )
+        let plan = ModelRouting.resolveExecutionPlan(for: .gemini, assignment: assignment, config: cfg)
+
+        for role in PromptRole.allCases {
+            let rendered = PromptBuilder.renderTemplate(
+                role: role,
+                assignment: assignment,
+                provider: .gemini,
+                config: cfg,
+                plan: plan
+            )
+            XCTAssertFalse(rendered.contains("{{"), "Unreplaced placeholder in role \(role)")
+            XCTAssertFalse(rendered.contains("}}"), "Unreplaced placeholder in role \(role)")
+        }
+    }
+
+    func testUniversalProtocolTemplatesContainRequiredBars() {
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .crossFamilyJudge).contains("lawyer-agent.txt"))
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .claimAndEncode).contains("statement_hash"))
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .findingDetermination).contains("finding-protocol.md"))
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .provincialBuild).contains("LICENCE GATE"))
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .billLint).contains("lint_bill.py"))
+        XCTAssertTrue(PromptStore.defaultTemplate(for: .showcaseSubmission).contains("showcase.txt"))
+    }
 }

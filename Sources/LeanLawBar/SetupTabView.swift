@@ -14,30 +14,33 @@ struct SetupTabView: View {
                                 .controlSize(.small)
                         } else {
                             Image(systemName: "info.circle.fill")
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(BrandTheme.overrideBlue)
                         }
                         Text(progress)
                             .font(.system(size: 11))
+                            .foregroundStyle(BrandTheme.ink)
                         Spacer()
                     }
-                    .padding(8)
-                    .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(9)
+                    .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(BrandTheme.overrideBlue.opacity(0.35), lineWidth: 1))
                 }
 
-                GroupBox("Connected Tools & CLIs") {
+                BrandCard("Connected Tools & CLIs", padding: 11) {
                     VStack(spacing: 8) {
                         ForEach(controller.setupChecks) { item in
                             HStack(spacing: 8) {
                                 Image(systemName: item.ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                                    .foregroundStyle(item.ready ? .green : .orange)
+                                    .foregroundStyle(item.ready ? BrandTheme.emeraldText : BrandTheme.amberFill)
                                     .font(.system(size: 13))
 
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.title)
                                         .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(BrandTheme.ink)
                                     Text(item.detail)
                                         .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                         .lineLimit(2)
                                 }
 
@@ -47,17 +50,17 @@ struct SetupTabView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Single-Hub Integration (Claude, Gemini & Codex)") {
-                    VStack(alignment: .leading, spacing: 6) {
+                BrandCard("Single-Hub Integration (Claude, Gemini & Codex)", padding: 11) {
+                    VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 8) {
                             Image(systemName: controller.hubAudit.isUnifiedHub ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(controller.hubAudit.isUnifiedHub ? .green : .orange)
+                                .foregroundStyle(controller.hubAudit.isUnifiedHub ? BrandTheme.emeraldText : BrandTheme.amberFill)
                                 .font(.system(size: 12))
                             Text(controller.hubAudit.summaryLine)
                                 .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(2)
                             Spacer()
                             if !controller.hubAudit.isUnifiedHub {
@@ -65,7 +68,7 @@ struct SetupTabView: View {
                                     controller.takeOverAsHub()
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.orange)
+                                .tint(BrandTheme.amberFill)
                                 .controlSize(.mini)
                             }
                             if controller.hubAudit.burnHasWorkToAdopt {
@@ -79,13 +82,13 @@ struct SetupTabView: View {
 
                         HStack(spacing: 6) {
                             Image(systemName: controller.hubAudit.claudeBridgeFresh ? "waveform.path.ecg" : "clock.arrow.circlepath")
-                                .foregroundStyle(controller.hubAudit.claudeBridgeFresh ? .teal : .secondary)
+                                .foregroundStyle(controller.hubAudit.claudeBridgeFresh ? BrandTheme.emeraldText : BrandTheme.inkSoft)
                                 .font(.system(size: 10.5))
                             Text(controller.hubAudit.claudeBridgeFresh
                                 ? "Claude live usage bridge: active"
                                 : "Claude live usage bridge: awaiting sync (using local tokens / calibrate)")
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                         }
 
                         ForEach(controller.hubAudit.items) { runner in
@@ -96,9 +99,10 @@ struct SetupTabView: View {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(runner.title)
                                         .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(BrandTheme.ink)
                                     Text(runner.detail)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                         .lineLimit(2)
                                 }
                                 Spacer()
@@ -106,10 +110,11 @@ struct SetupTabView: View {
                         }
 
                         if let burn = controller.claudeBurnStatus {
-                            Divider()
+                            Rectangle().fill(BrandTheme.line).frame(height: 1)
                             HStack {
                                 Text("~/.claude/burn mode: \(burn.mode)")
                                     .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(BrandTheme.ink)
                                 Spacer()
                                 if let url = burn.claimURL {
                                     Button("Open Claim") {
@@ -121,38 +126,59 @@ struct SetupTabView: View {
                             }
                             Text(burn.currentSummary)
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                                 .lineLimit(2)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Project Links") {
-                    HStack(spacing: 8) {
-                        Button("Contribute Board") {
-                            controller.openURL("https://law.nshipyard.com/contribute")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                BrandCard("Project Links", padding: 11) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 7) {
+                            Button("Contribute Board") {
+                                controller.openURL("https://law.nshipyard.com/contribute")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
 
-                        Button("Upstream Repo") {
-                            controller.openURL("https://github.com/richardsondx/lean-canadian-law")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                            Button("Findings Board") {
+                                controller.openURL("https://law.nshipyard.com/findings")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
 
-                        Button("Open Local Repo") {
-                            controller.openRepoFolder()
+                            Button("Provinces") {
+                                controller.openURL("https://law.nshipyard.com/jurisdictions")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+
+                        HStack(spacing: 7) {
+                            Button("Showcase") {
+                                controller.openURL("https://law.nshipyard.com/showcase")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Upstream Repo") {
+                                controller.openURL("https://github.com/richardsondx/lean-canadian-law")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Open Local Repo") {
+                                controller.openRepoFolder()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2)
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 10)
             .padding(.bottom, 14)
         }
     }
@@ -166,6 +192,7 @@ struct SetupTabView: View {
                     controller.installAgyCLI()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(BrandTheme.crimsonFill)
                 .controlSize(.mini)
                 .disabled(controller.isSettingUpRepo)
             } else {
@@ -186,6 +213,7 @@ struct SetupTabView: View {
                 controller.setupRepoAndXML()
             }
             .buttonStyle(.borderedProminent)
+            .tint(BrandTheme.crimsonFill)
             .controlSize(.mini)
             .disabled(controller.isSettingUpRepo)
         case "hub":
@@ -194,7 +222,7 @@ struct SetupTabView: View {
                     controller.takeOverAsHub()
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.orange)
+                .tint(BrandTheme.amberFill)
                 .controlSize(.mini)
             }
         case "startup":
@@ -203,6 +231,7 @@ struct SetupTabView: View {
                     controller.toggleLaunchAtLogin()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(BrandTheme.crimsonFill)
                 .controlSize(.mini)
             }
         default:
@@ -220,9 +249,9 @@ struct SetupTabView: View {
 
     private func runnerColor(for severity: ExternalRunnerSeverity) -> Color {
         switch severity {
-        case .conflict: return .orange
-        case .hubManaged: return .green
-        case .info: return .blue
+        case .conflict: return BrandTheme.amberFill
+        case .hubManaged: return BrandTheme.emeraldText
+        case .info: return BrandTheme.overrideBlue
         }
     }
 }

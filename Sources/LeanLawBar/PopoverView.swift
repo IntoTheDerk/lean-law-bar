@@ -2,9 +2,32 @@ import AppKit
 import LeanLawBarCore
 import SwiftUI
 
+private struct CompactPopoverKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var isCompactPopover: Bool {
+        get { self[CompactPopoverKey.self] }
+        set { self[CompactPopoverKey.self] = newValue }
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var controller: AppController
-    @State private var selectedTab: PopoverTab = .overview
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectedTab: PopoverTab
+    private let initialExpandedProvider: ProviderID?
+
+    init(
+        controller: AppController,
+        initialTab: PopoverTab = .overview,
+        initialExpandedProvider: ProviderID? = nil
+    ) {
+        self.controller = controller
+        self._selectedTab = State(initialValue: initialTab)
+        self.initialExpandedProvider = initialExpandedProvider
+    }
 
     enum PopoverTab: String, CaseIterable {
         case overview = "Overview"
@@ -19,42 +42,54 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            statusBannerSection
+        GeometryReader { geo in
+            let compact = geo.size.width < 410 || dynamicTypeSize.isAccessibilitySize
+            VStack(spacing: 0) {
+                headerBar
+                Rectangle()
+                    .fill(BrandTheme.line)
+                    .frame(height: 1)
 
-            Picker("", selection: $selectedTab) {
-                ForEach(PopoverTab.primaryTabs, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+                statusBannerSection
 
-            Group {
-                switch selectedTab {
-                case .overview:
-                    OverviewTabView(controller: controller, onOpenActivity: { selectedTab = .activity })
-                case .activity:
-                    ActivityTabView(controller: controller)
-                case .work:
-                    WorkTabView(controller: controller)
-                case .models:
-                    ModelsTabView(controller: controller)
-                case .prompts:
-                    PromptsTabView(controller: controller)
-                case .setup:
-                    SetupTabView(controller: controller)
-                case .settings:
-                    SettingsTabView(controller: controller)
+                primaryTabBar
+
+                Group {
+                    switch selectedTab {
+                    case .overview:
+                        OverviewTabView(
+                            controller: controller,
+                            initialExpandedProvider: initialExpandedProvider,
+                            onOpenActivity: { selectedTab = .activity }
+                        )
+                    case .activity:
+                        ActivityTabView(controller: controller)
+                    case .work:
+                        WorkTabView(controller: controller)
+                    case .models:
+                        ModelsTabView(controller: controller)
+                    case .prompts:
+                        PromptsTabView(controller: controller)
+                    case .setup:
+                        SetupTabView(controller: controller)
+                    case .settings:
+                        SettingsTabView(controller: controller)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .environment(\.isCompactPopover, compact)
         }
-        .frame(width: 470, height: 660)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(
+            minWidth: 320,
+            idealWidth: 470,
+            maxWidth: .infinity,
+            minHeight: 540,
+            idealHeight: 660,
+            maxHeight: .infinity
+        )
+        .background(BrandTheme.paper)
     }
 
     private var headerIconState: GavelIconState {
@@ -68,92 +103,150 @@ struct PopoverView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(nsImage: MenuBarIcon.headerImage(state: headerIconState))
-                .renderingMode(.template)
-                .resizable()
-                .frame(width: 20, height: 20)
-                .foregroundStyle(
-                    !controller.hubAudit.isUnifiedHub
-                        ? Color.orange
-                        : (controller.config.masterEnabled ? Color.accentColor : Color.secondary)
-                )
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("LeanLawBar")
-                    .font(.system(size: 14, weight: .semibold))
-                Text(headerSubtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            // Standard 440px+ single-row header
+            HStack(spacing: 10) {
+                headerBrandCluster
+                Spacer(minLength: 6)
+                headerControlsCluster
             }
 
-            Spacer()
-
-            Button {
-                Task { await controller.refreshAll() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(controller.isRefreshing)
-            .help("Refresh quotas, claims, and repo state")
-
-            Button {
-                controller.toggleMaster()
-            } label: {
-                Label(
-                    controller.config.masterEnabled ? "Pause" : "Start",
-                    systemImage: controller.config.masterEnabled ? "pause.fill" : "play.fill"
-                )
-                .font(.system(size: 11.5, weight: .medium))
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(controller.config.masterEnabled ? .orange : .green)
-            .controlSize(.small)
-
-            Button {
-                selectedTab = (selectedTab == .setup) ? .overview : .setup
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "wrench.and.screwdriver")
-                        .font(.system(size: 11.5, weight: .medium))
-                    if controller.hasIncompleteSetupChecks {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 3, y: -2)
-                    }
+            // Narrow (<410px / large-text) two-row wrap header
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    headerBrandCluster
+                    Spacer(minLength: 4)
+                    masterToggleCTA
+                }
+                HStack(spacing: 8) {
+                    Spacer()
+                    utilityIconRow
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Setup & Tool Connections")
-
-            Button {
-                selectedTab = (selectedTab == .settings) ? .overview : .settings
-            } label: {
-                Image(systemName: selectedTab == .settings ? "gearshape.fill" : "gearshape")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Auto-Drag Rules & Settings")
-
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Quit LeanLawBar")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var typeScale: CGFloat {
+        BrandTheme.typeScale(dynamicTypeSize)
+    }
+
+    private var headerBrandCluster: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                    .fill(BrandTheme.crimsonFaint)
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                            .stroke(BrandTheme.crimson.opacity(0.24), lineWidth: 1)
+                    )
+
+                Image(nsImage: MenuBarIcon.headerImage(state: headerIconState))
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(
+                        headerIconState == .conflict
+                            ? BrandTheme.amberFill
+                            : BrandTheme.crimson
+                    )
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("LeanLawBar")
+                    .font(BrandTheme.wordmarkFont(size: 16.5 * typeScale))
+                    .foregroundStyle(BrandTheme.ink)
+                    .lineLimit(1)
+                Text(headerSubtitle)
+                    .font(.system(size: 11 * typeScale, weight: .regular))
+                    .foregroundStyle(BrandTheme.inkSoft)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var headerControlsCluster: some View {
+        HStack(spacing: 6) {
+            masterToggleCTA
+            utilityIconRow
+        }
+    }
+
+    private var masterToggleCTA: some View {
+        let isRunning = controller.config.masterEnabled
+        return Button {
+            controller.toggleMaster()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isRunning ? "pause.fill" : "play.fill")
+                    .font(.system(size: 10, weight: .bold))
+                Text(isRunning ? "Pause" : "Start")
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
+            .foregroundStyle(isRunning ? Color(red: 0.031, green: 0.051, blue: 0.098) : Color.white)
+            .background(
+                isRunning ? BrandTheme.amberFill : BrandTheme.crimsonFill,
+                in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isRunning ? "Pause automated hub" : "Start automated hub")
+        .help(isRunning ? "Pause automated runs immediately" : "Start automated spare-compute hub")
+    }
+
+    private var utilityIconRow: some View {
+        HStack(spacing: 4) {
+            HeaderUtilityButton(
+                systemImage: "arrow.clockwise",
+                isActive: false,
+                badgeDot: false,
+                disabled: controller.isRefreshing,
+                helpText: "Refresh quotas, claims, and repo state",
+                accessibilityLabel: "Refresh telemetry"
+            ) {
+                Task { await controller.refreshAll() }
+            }
+
+            HeaderUtilityButton(
+                systemImage: "wrench.and.screwdriver",
+                isActive: selectedTab == .setup,
+                badgeDot: controller.hasIncompleteSetupChecks,
+                disabled: false,
+                helpText: "Setup & Tool Connections",
+                accessibilityLabel: "Open Setup and Tool Connections"
+            ) {
+                selectedTab = (selectedTab == .setup) ? .overview : .setup
+            }
+
+            HeaderUtilityButton(
+                systemImage: selectedTab == .settings ? "gearshape.fill" : "gearshape",
+                isActive: selectedTab == .settings,
+                badgeDot: false,
+                disabled: false,
+                helpText: "Auto-Drag Rules & Settings",
+                accessibilityLabel: "Open Auto-Drag Rules and Settings"
+            ) {
+                selectedTab = (selectedTab == .settings) ? .overview : .settings
+            }
+
+            HeaderUtilityButton(
+                systemImage: "power",
+                isActive: false,
+                badgeDot: false,
+                disabled: false,
+                helpText: "Quit LeanLawBar",
+                accessibilityLabel: "Quit LeanLawBar"
+            ) {
+                NSApplication.shared.terminate(nil)
+            }
+        }
     }
 
     private var headerSubtitle: String {
@@ -164,218 +257,547 @@ struct PopoverView: View {
         if controller.config.masterEnabled {
             return "Hub active · every \(controller.config.runIntervalMinutes)m"
         }
-        return "Hub paused (0 token burn)"
+        return "Hub paused · 0 token burn"
+    }
+
+    private var primaryTabBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                ForEach(PopoverTab.primaryTabs, id: \.self) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(tab.rawValue)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? BrandTheme.ink : BrandTheme.inkSoft)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 8)
+
+                            Rectangle()
+                                .fill(isSelected ? BrandTheme.crimson : Color.clear)
+                                .frame(height: 2)
+                                .padding(.horizontal, 6)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 12)
+
+            Rectangle()
+                .fill(BrandTheme.line)
+                .frame(height: 1)
+
+            if selectedTab == .setup || selectedTab == .settings {
+                HStack(spacing: 6) {
+                    Button {
+                        selectedTab = .overview
+                    } label: {
+                        Label("Overview", systemImage: "chevron.left")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(BrandTheme.crimsonBadgeText)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    Text(selectedTab.rawValue)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .background(BrandTheme.surface)
+                Rectangle()
+                    .fill(BrandTheme.line)
+                    .frame(height: 1)
+            }
+        }
+        .background(BrandTheme.paper)
     }
 
     @ViewBuilder
     private var statusBannerSection: some View {
         let conflicts = controller.hubAudit.activeConflicts
-        VStack(spacing: 6) {
-            if !conflicts.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.shield.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 13))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("External runner conflict (\(conflicts.count))")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(conflicts.map(\.title).joined(separator: " · "))
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    Button("Take Over as Hub") {
-                        controller.takeOverAsHub()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .controlSize(.mini)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
+        let hasBanners = !conflicts.isEmpty
+            || controller.lastErrorMessage != nil
+            || !controller.myOpenClaims.isEmpty
+            || !controller.myOpenPRs.isEmpty
 
-            if let err = controller.lastErrorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 12))
-                    Text(err)
-                        .font(.system(size: 11))
-                        .lineLimit(2)
-                    Spacer()
-                    Button("Dismiss") {
-                        controller.lastErrorMessage = nil
+        if hasBanners {
+            VStack(spacing: 7) {
+                if !conflicts.isEmpty {
+                    AccentBannerCard(accentColor: BrandTheme.amberFill) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "bolt.shield.fill")
+                                .foregroundStyle(BrandTheme.amberFill)
+                                .font(.system(size: 12))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("External runner conflict (\(conflicts.count))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(BrandTheme.ink)
+                                Text(conflicts.map(\.title).joined(separator: " · "))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                            Button("Take Over as Hub") {
+                                controller.takeOverAsHub()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(BrandTheme.amberFill)
+                            .controlSize(.mini)
+                        }
                     }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 10.5))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
 
-            ForEach(controller.myOpenClaims) { claim in
-                let hrs = claim.hoursRemainingInLease()
-                let urgent = (hrs ?? 48.0) < 18.0
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.badge.exclamationmark")
-                        .foregroundStyle(urgent ? .orange : .blue)
-                        .font(.system(size: 12))
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 5) {
-                            Text("Claim #\(claim.number): \(claim.blockID ?? claim.title)")
-                                .font(.system(size: 11.5, weight: .semibold))
+                if let err = controller.lastErrorMessage {
+                    AccentBannerCard(accentColor: BrandTheme.amberFill) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(BrandTheme.amberFill)
+                                .font(.system(size: 12))
+                            Text(err)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(BrandTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Dismiss") {
+                                controller.lastErrorMessage = nil
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                        }
+                    }
+                }
+
+                ForEach(controller.myOpenClaims) { claim in
+                    let hrs = claim.hoursRemainingInLease()
+                    let urgent = (hrs ?? 48.0) < 18.0
+                    let slug = claim.blockID ?? claim.title
+
+                    AccentBannerCard(accentColor: urgent ? BrandTheme.amberFill : BrandTheme.crimson) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ViewThatFits(in: .horizontal) {
+                                // Wide single-line claim title + badge + action
+                                HStack(alignment: .center, spacing: 6) {
+                                    Text("Claim #\(claim.number): ")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundColor(BrandTheme.ink)
+                                    + Text(slug)
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundColor(BrandTheme.ink)
+
+                                    if let hrs {
+                                        leasePill(hours: hrs, urgent: urgent)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if !claim.url.isEmpty {
+                                        claimOpenButton(url: claim.url)
+                                    }
+                                }
+
+                                // Narrow (<400px) wrapped claim layout
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(alignment: .top, spacing: 0) {
+                                        (
+                                            Text("Claim #\(claim.number): ")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundColor(BrandTheme.ink)
+                                            + Text(slug)
+                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                                .foregroundColor(BrandTheme.ink)
+                                        )
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 0)
+                                    }
+                                    HStack(spacing: 6) {
+                                        if let hrs {
+                                            leasePill(hours: hrs, urgent: urgent)
+                                        }
+                                        Spacer()
+                                        if !claim.url.isEmpty {
+                                            claimOpenButton(url: claim.url)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text("48h inactivity lease — prioritized automatically before new claims")
+                                .font(.system(size: 10))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                if !controller.myOpenPRs.isEmpty {
+                    let urgentPR = controller.myOpenPRs.first(where: { $0.hasFailingChecks || $0.reviewDecision == "CHANGES_REQUESTED" })
+                    AccentBannerCard(accentColor: urgentPR != nil ? BrandTheme.crimson : BrandTheme.overrideBlue) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.pull")
+                                .foregroundStyle(urgentPR != nil ? BrandTheme.crimson : BrandTheme.overrideBlue)
+                                .font(.system(size: 12))
+                            Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(1)
-                            if let hrs {
-                                Text(String(format: "%.0fh left", hrs))
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background((urgent ? Color.orange : Color.blue).opacity(0.16), in: Capsule())
-                                    .foregroundStyle(urgent ? .orange : .blue)
+                            if let urgentPR {
+                                BrandPill(
+                                    text: urgentPR.hasFailingChecks ? "CI Failing" : "Changes Requested",
+                                    foreground: BrandTheme.crimsonBadgeText,
+                                    background: BrandTheme.crimsonFaint,
+                                    border: BrandTheme.crimson.opacity(0.28)
+                                )
+                            }
+                            Spacer(minLength: 4)
+                            if let url = (urgentPR ?? controller.myOpenPRs.first)?.url, !url.isEmpty {
+                                Button("View") { controller.openURL(url) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
                             }
                         }
-                        Text("48h inactivity lease — prioritized automatically before new claims")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !claim.url.isEmpty {
-                        Button("Open") { controller.openURL(claim.url) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background((urgent ? Color.orange : Color.blue).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
-
-            if !controller.myOpenPRs.isEmpty {
-                let urgentPR = controller.myOpenPRs.first(where: { $0.hasFailingChecks || $0.reviewDecision == "CHANGES_REQUESTED" })
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.pull")
-                        .foregroundStyle(urgentPR != nil ? .red : .purple)
-                        .font(.system(size: 12))
-                    Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
-                        .font(.system(size: 11, weight: .medium))
-                    if let urgentPR {
-                        Text(urgentPR.hasFailingChecks ? "CI Failing" : "Changes Requested")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.red.opacity(0.16), in: Capsule())
-                            .foregroundStyle(.red)
-                    }
-                    Spacer()
-                    if let url = (urgentPR ?? controller.myOpenPRs.first)?.url, !url.isEmpty {
-                        Button("View") { controller.openURL(url) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background((urgentPR != nil ? Color.red : Color.purple).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-            }
+            .padding(.horizontal, 14)
+            .padding(.top, 9)
+            .padding(.bottom, 2)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, (!conflicts.isEmpty || controller.lastErrorMessage != nil || !controller.myOpenClaims.isEmpty || !controller.myOpenPRs.isEmpty) ? 8 : 0)
+    }
+
+    private func leasePill(hours: Double, urgent: Bool) -> some View {
+        BrandPill(
+            text: String(format: "%.0fh left", hours),
+            foreground: urgent ? BrandTheme.amberText : BrandTheme.crimsonBadgeText,
+            background: urgent ? BrandTheme.amberBg : BrandTheme.crimsonFaint,
+            border: (urgent ? BrandTheme.amberFill : BrandTheme.crimson).opacity(0.28)
+        )
+    }
+
+    private func claimOpenButton(url: String) -> some View {
+        Button("Open") { controller.openURL(url) }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+    }
+}
+
+private struct HeaderUtilityButton: View {
+    let systemImage: String
+    let isActive: Bool
+    let badgeDot: Bool
+    let disabled: Bool
+    let helpText: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isActive ? BrandTheme.crimson : BrandTheme.inkSoft)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        isActive
+                            ? BrandTheme.crimsonFaint
+                            : (isHovered ? BrandTheme.surface : Color.clear),
+                        in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                    )
+                    .overlay {
+                        if isActive {
+                            RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                                .stroke(BrandTheme.crimson.opacity(0.25), lineWidth: 1)
+                        }
+                    }
+
+                if badgeDot {
+                    Circle()
+                        .fill(BrandTheme.amberFill)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -3, y: 3)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovering in isHovered = hovering }
+        .accessibilityLabel(accessibilityLabel)
+        .help(helpText)
+    }
+}
+
+private struct AccentBannerCard<Content: View>: View {
+    let accentColor: Color
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(.leading, 13)
+            .padding(.trailing, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(BrandTheme.card)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(accentColor)
+                    .frame(width: 3)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(BrandTheme.line, lineWidth: 1)
+            )
     }
 }
 
 private struct OverviewTabView: View {
     @ObservedObject var controller: AppController
+    let initialExpandedProvider: ProviderID?
     let onOpenActivity: () -> Void
 
     var body: some View {
-        let summary = controller.activitySummary
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                AutoDragPresetBar(controller: controller)
-
-                Button(action: onOpenActivity) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chart.bar.doc.horizontal")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Text(
-                            "In Progress: \(summary.inProgressCount) · Merged PRs: \(summary.mergedPRCount) · Runs: \(summary.successfulLocalRuns)"
-                            + (summary.projectTotalBlocks > 0 ? " · Project: \(summary.projectDoneBlocks)/\(summary.projectTotalBlocks)" : "")
-                        )
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        Spacer()
-                        Text("Activity →")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+                AutoDragAndActivityCard(controller: controller, onOpenActivity: onOpenActivity)
 
                 ForEach(ProviderID.allCases) { provider in
-                    ProviderCardView(controller: controller, provider: provider)
+                    ProviderCardView(
+                        controller: controller,
+                        provider: provider,
+                        initiallyExpanded: initialExpandedProvider == provider
+                    )
                 }
 
-                GroupBox("Next Up Queue (Priority Areas)") {
+                BrandCard("Next Up Queue (Priority Areas)", padding: 11) {
                     let suggestions = controller.suggestedQueue()
                     if suggestions.isEmpty {
                         Text("No blocks loaded yet. Check Setup tab to sync lean-canadian-law.")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(BrandTheme.inkSoft)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 2)
                     } else {
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 7) {
                             ForEach(suggestions.prefix(5)) { block in
-                                HStack(spacing: 8) {
-                                    Text(block.status == "done" ? "JUDGE" : "ENCODE")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            (block.status == "done" ? Color.blue : Color.green).opacity(0.15),
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(block.status == "done" ? .blue : .green)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(block.id)
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                        Text(block.title)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 8) {
+                                        queueKindPill(status: block.status)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(block.id)
+                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(BrandTheme.ink)
+                                                .lineLimit(1)
+                                            Text(block.title)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(BrandTheme.inkSoft)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                        queueActionButtons(block: block)
                                     }
-                                    Spacer()
-                                    Button(controller.config.pinnedBlockID == block.id ? "Pinned" : "Pin") {
-                                        controller.pinBlock(controller.config.pinnedBlockID == block.id ? nil : block.id)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
 
-                                    Button("Skip") {
-                                        controller.toggleExcludedBlock(block.id)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            queueKindPill(status: block.status)
+                                            Text(block.id)
+                                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(BrandTheme.ink)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        HStack {
+                                            Text(block.title)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(BrandTheme.inkSoft)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            queueActionButtons(block: block)
+                                        }
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
                                 }
                             }
                         }
-                        .padding(.vertical, 2)
                     }
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 10)
             .padding(.bottom, 14)
         }
+    }
+
+    private func queueKindPill(status: String) -> some View {
+        let isJudge = status == "done"
+        return BrandPill(
+            text: isJudge ? "JUDGE" : "ENCODE",
+            foreground: isJudge ? BrandTheme.overrideBlue : BrandTheme.emeraldText,
+            background: (isJudge ? BrandTheme.overrideBlue : BrandTheme.emeraldFill).opacity(0.14),
+            border: (isJudge ? BrandTheme.overrideBlue : BrandTheme.emeraldFill).opacity(0.26)
+        )
+    }
+
+    private func queueActionButtons(block: RulesBlock) -> some View {
+        HStack(spacing: 5) {
+            Button(controller.config.pinnedBlockID == block.id ? "Pinned" : "Pin") {
+                controller.pinBlock(controller.config.pinnedBlockID == block.id ? nil : block.id)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            Button("Skip") {
+                controller.toggleExcludedBlock(block.id)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+    }
+}
+
+private struct AutoDragAndActivityCard: View {
+    @ObservedObject var controller: AppController
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let onOpenActivity: () -> Void
+
+    var body: some View {
+        let policy = controller.config.autoDragPolicy
+        let summary = controller.activitySummary
+        let reservePct = Int(round(controller.config.providers.values.first?.reserveHeadroomPct ?? 15))
+        let metricsText =
+            "In Progress: \(summary.inProgressCount) · Merged: \(summary.mergedPRCount) · Runs: \(summary.successfulLocalRuns)"
+            + (summary.projectTotalBlocks > 0 ? " · Project: \(summary.projectDoneBlocks)/\(summary.projectTotalBlocks)" : "")
+
+        BrandCard(padding: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    // Wide row 1
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(controller.config.masterEnabled ? BrandTheme.crimson : BrandTheme.inkSoft)
+                            Text("Auto-Drag:")
+                                .font(.system(size: 11.5 * BrandTheme.typeScale(dynamicTypeSize), weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+                        }
+
+                        Picker("", selection: Binding(
+                            get: { policy.preset },
+                            set: { controller.applyAutoDragPreset($0) }
+                        )) {
+                            ForEach(AutoDragPreset.allCases) { preset in
+                                Text(preset.displayName).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: 145)
+
+                        Text("\(reservePct)% reserve · \(controller.config.steeringProfile.workBias.displayName)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        statusPill(policy: policy)
+                    }
+
+                    // Narrow (<410px) wrapped row 1
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(controller.config.masterEnabled ? BrandTheme.crimson : BrandTheme.inkSoft)
+                            Text("Auto-Drag")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+
+                            Picker("", selection: Binding(
+                                get: { policy.preset },
+                                set: { controller.applyAutoDragPreset($0) }
+                            )) {
+                                ForEach(AutoDragPreset.allCases) { preset in
+                                    Text(preset.displayName).tag(preset)
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+
+                            Spacer()
+                            statusPill(policy: policy)
+                        }
+
+                        Text("\(reservePct)% reserve · \(controller.config.steeringProfile.workBias.displayName)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                    }
+                }
+
+                Rectangle()
+                    .fill(BrandTheme.line)
+                    .frame(height: 1)
+
+                Button(action: onOpenActivity) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text(metricsText)
+                                .font(.system(size: 10.5 * BrandTheme.typeScale(dynamicTypeSize), weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.inkSoft)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("Activity →")
+                                .font(.system(size: 10.5 * BrandTheme.typeScale(dynamicTypeSize), weight: .semibold))
+                                .foregroundStyle(BrandTheme.crimsonBadgeText)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(metricsText)
+                                .font(.system(size: 10.5 * BrandTheme.typeScale(dynamicTypeSize), weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.inkSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Spacer()
+                                Text("Activity →")
+                                    .font(.system(size: 10.5 * BrandTheme.typeScale(dynamicTypeSize), weight: .semibold))
+                                    .foregroundStyle(BrandTheme.crimsonBadgeText)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(metricsText). Open Activity tab.")
+            }
+        }
+    }
+
+    private func statusPill(policy: AutoDragPolicy) -> some View {
+        let isActive = controller.config.masterEnabled
+        let label: String
+        if !isActive {
+            label = "Paused"
+        } else if policy.onlyRunDuringActiveHours {
+            label = String(format: "Active %02d–%02d", policy.activeStartHour, policy.activeEndHour)
+        } else {
+            label = "Every \(policy.chainDelayMinutes)m"
+        }
+
+        return BrandPill(
+            text: label,
+            foreground: isActive ? BrandTheme.emeraldText : BrandTheme.inkSoft,
+            background: isActive ? BrandTheme.emeraldFill.opacity(0.14) : BrandTheme.surface,
+            border: isActive ? BrandTheme.emeraldFill.opacity(0.28) : BrandTheme.line
+        )
     }
 }
 
@@ -383,8 +805,18 @@ private struct ProviderCardView: View {
     @ObservedObject var controller: AppController
     let provider: ProviderID
 
-    @State private var showCalibratePopover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isCompactPopover) private var isCompactPopover
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isExpanded: Bool
+    @State private var showCalibrateInline = false
     @State private var calibratePctText = ""
+
+    init(controller: AppController, provider: ProviderID, initiallyExpanded: Bool = false) {
+        self.controller = controller
+        self.provider = provider
+        self._isExpanded = State(initialValue: initiallyExpanded)
+    }
 
     var body: some View {
         let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
@@ -400,50 +832,72 @@ private struct ProviderCardView: View {
         let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
         let assignment = controller.previewNextAssignment(for: provider)
         let plan = controller.resolvedPlan(for: provider, assignment: assignment)
+        let hasActiveOverride = !pcfg.runOnlyWhenUnderPace || pcfg.overrideState.isActive()
 
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: provider.symbolName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(pcfg.enabled ? Color.accentColor : .secondary)
-
-                Text(provider.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-
-                Text(snap.source.badgeText)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-
-                Text(plan.shortBadgeLabel)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Color.indigo.opacity(0.12), in: Capsule())
-                    .foregroundStyle(.indigo)
-                    .lineLimit(1)
-
-                if let fh = snap.fiveHourBurnPct {
-                    Text(String(format: "5h %.0f%%", fh))
-                        .font(.system(size: 9.5, weight: .medium))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background((fh >= 92 ? Color.red : Color.teal).opacity(0.15), in: Capsule())
-                        .foregroundStyle(fh >= 92 ? .red : .teal)
+        BrandCard(padding: 11) {
+            ViewThatFits(in: .horizontal) {
+                if !isCompactPopover {
+                    cardContent(
+                        inlineMetadataPills: true,
+                        pcfg: pcfg,
+                        snap: snap,
+                        decision: decision,
+                        activeRun: activeRun,
+                        reserveCap: reserveCap,
+                        assignment: assignment,
+                        modelBadge: plan.shortBadgeLabel,
+                        hasActiveOverride: hasActiveOverride
+                    )
                 }
+                cardContent(
+                    inlineMetadataPills: false,
+                    pcfg: pcfg,
+                    snap: snap,
+                    decision: decision,
+                    activeRun: activeRun,
+                    reserveCap: reserveCap,
+                    assignment: assignment,
+                    modelBadge: plan.shortBadgeLabel,
+                    hasActiveOverride: hasActiveOverride
+                )
+            }
+        }
+    }
 
-                Spacer()
-
-                Toggle("", isOn: Binding(
-                    get: { pcfg.enabled },
-                    set: { _ in controller.toggleProviderEnabled(provider) }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.mini)
+    @ViewBuilder
+    private func cardContent(
+        inlineMetadataPills: Bool,
+        pcfg: ProviderConfig,
+        snap: UsageSnapshot,
+        decision: PaceDecision?,
+        activeRun: ActiveRunState?,
+        reserveCap: Double,
+        assignment: WorkAssignment?,
+        modelBadge: String,
+        hasActiveOverride: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Identity + model badge (+ source/5h when width allows without truncation) + override + toggle + disclosure
+            HStack(spacing: 5) {
+                providerIdentityCluster(pcfg: pcfg, modelBadge: modelBadge)
+                if inlineMetadataPills {
+                    sourceBadgePill(snap: snap)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let fh = snap.fiveHourBurnPct {
+                        fiveHourPill(fh: fh)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                if hasActiveOverride {
+                    overrideIndicatorPill(pcfg: pcfg)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Spacer(minLength: 4)
+                providerToggleAndDisclosure(pcfg: pcfg)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
+            // Row 2: Crisp BurnBar with 15% reserve cap hairline + weekly pace needle
             BurnBarView(
                 burnPct: snap.burnPct,
                 elapsedPct: snap.elapsedPct,
@@ -451,198 +905,337 @@ private struct ProviderCardView: View {
                 overrideActive: pcfg.overrideState.isActive()
             )
 
-            HStack {
-                Text(String(format: "Burn %.1f%% vs Week %.1f%%", snap.burnPct, snap.elapsedPct))
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                Spacer()
-                Text(decisionText(decision))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(decisionColor(decision))
+            // Row 3: Two-tier metric readout + semantic decision status pill
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    metricNumbersCluster(snap: snap)
+                    Spacer(minLength: 4)
+                    decisionBadge(decision: decision)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    metricNumbersCluster(snap: snap)
+                    decisionBadge(decision: decision)
+                }
             }
 
-            Text(snap.detailLine)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if let activeRun {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("\(activeRun.assignment.kind.label): \(activeRun.assignment.blockID)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Log") {
-                        controller.openLogFile(path: activeRun.logFilePath)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    Button("Stop") {
-                        controller.stopRun(for: provider)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.mini)
-                }
-                Text(activeRun.lastOutputLine)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+            // Row 4: Metadata detail line + wrapped source/5h pills whenever Row 1 moved them out
+            let metaSize = 10.5 * BrandTheme.typeScale(dynamicTypeSize)
+            if inlineMetadataPills {
+                Text(snap.detailLine)
+                    .font(.system(size: metaSize))
+                    .foregroundStyle(BrandTheme.inkSoft)
                     .lineLimit(1)
             } else {
-                HStack(spacing: 6) {
-                    Toggle("Under pace only", isOn: Binding(
-                        get: { pcfg.runOnlyWhenUnderPace },
-                        set: { _ in controller.toggleRunOnlyUnderPace(provider) }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 10.5))
-
-                    Spacer()
-
-                    Menu {
-                        Button("Off") { controller.setOverride(provider: provider, state: .none) }
-                        Button("2 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(2 * 3600))) }
-                        Button("6 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(6 * 3600))) }
-                        Button("24 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(24 * 3600))) }
-                        Button("Always") { controller.setOverride(provider: provider, state: .permanent) }
-                    } label: {
-                        Text(pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override")
-                            .font(.system(size: 10.5))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(snap.detailLine)
+                        .font(.system(size: metaSize))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        sourceBadgePill(snap: snap)
+                        if let fh = snap.fiveHourBurnPct {
+                            fiveHourPill(fh: fh)
+                        }
                     }
-                    .menuStyle(.borderedButton)
-                    .controlSize(.mini)
+                }
+            }
 
-                    if snap.source == .localTokenLog || snap.source == .calibratedLocal || snap.source == .localTranscriptProxy {
-                        Button("Calibrate") {
-                            calibratePctText = String(format: "%.0f", snap.burnPct)
-                            showCalibratePopover = true
+            // Active Run Bar (shown whenever provider is executing)
+            if let activeRun {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("\(activeRun.assignment.kind.label): \(activeRun.assignment.blockID)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(BrandTheme.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Log") {
+                            controller.openLogFile(path: activeRun.logFilePath)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .popover(isPresented: $showCalibratePopover) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Set current \(provider.displayName) weekly %")
-                                    .font(.system(size: 12, weight: .semibold))
-                                HStack {
-                                    TextField("0-100", text: $calibratePctText)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 72)
-                                    Button("Save") {
-                                        if let val = Double(calibratePctText) {
-                                            controller.calibrateUsage(provider: provider, percent: val)
-                                        }
-                                        showCalibratePopover = false
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                }
+                        Button("Stop") {
+                            controller.stopRun(for: provider)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(BrandTheme.crimsonFill)
+                        .controlSize(.mini)
+                    }
+                    Text(activeRun.lastOutputLine)
+                        .font(.system(size: 10))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                        .lineLimit(1)
+                }
+                .padding(8)
+                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+            }
+
+            // Expandable Inline Drawer (hidden when collapsed unless active run needs Log/Stop above)
+            if isExpanded && activeRun == nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        // Wide 1-row drawer toolbar
+                        HStack(spacing: 6) {
+                            underPaceCheckbox(pcfg: pcfg)
+                            Spacer(minLength: 4)
+                            overrideMenu(pcfg: pcfg)
+                            if showsCalibrate(snap: snap) {
+                                calibrateButton(snap: snap)
                             }
-                            .padding(12)
-                            .frame(width: 220)
+                            runNowButton(pcfg: pcfg)
+                        }
+
+                        // Compact 2x2 wrap drawer toolbar (<410px)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                underPaceCheckbox(pcfg: pcfg)
+                                Spacer()
+                                overrideMenu(pcfg: pcfg)
+                            }
+                            HStack(spacing: 8) {
+                                if showsCalibrate(snap: snap) {
+                                    calibrateButton(snap: snap)
+                                }
+                                Spacer()
+                                runNowButton(pcfg: pcfg)
+                            }
                         }
                     }
 
-                    Button("Run Now") {
-                        controller.triggerRunNow(for: provider)
+                    if showCalibrateInline {
+                        HStack(spacing: 6) {
+                            Text("Set weekly %:")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(BrandTheme.ink)
+                            TextField("0-100", text: $calibratePctText)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 68)
+                            Button("Save") {
+                                if let val = Double(calibratePctText) {
+                                    controller.calibrateUsage(provider: provider, percent: val)
+                                }
+                                showCalibrateInline = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(BrandTheme.crimsonFill)
+                            .controlSize(.mini)
+                            Button("Cancel") {
+                                showCalibrateInline = false
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Spacer()
+                        }
+                        .padding(.top, 2)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(!pcfg.enabled)
-                }
 
-                if let assignment {
-                    Text("Next: \(assignment.kind.label) → \(assignment.blockID)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let assignment {
+                        Text("Next: \(assignment.kind.label) → \(assignment.blockID)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(9)
+                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                        .stroke(BrandTheme.line, lineWidth: 1)
+                )
             }
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+    }
+
+    private func providerIdentityCluster(pcfg: ProviderConfig, modelBadge: String) -> some View {
+        let ts = BrandTheme.typeScale(dynamicTypeSize)
+        return HStack(spacing: 5) {
+            Image(systemName: provider.symbolName)
+                .font(.system(size: 12 * ts, weight: .semibold))
+                .foregroundStyle(pcfg.enabled ? BrandTheme.crimson : BrandTheme.inkSoft)
+
+            Text(provider.displayName)
+                .font(.system(size: 13 * ts, weight: .semibold))
+                .foregroundStyle(BrandTheme.ink)
+                .fixedSize(horizontal: true, vertical: false)
+
+            BrandPill(
+                text: modelBadge,
+                foreground: BrandTheme.ink,
+                background: BrandTheme.surface,
+                border: BrandTheme.line
+            )
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func sourceBadgePill(snap: UsageSnapshot) -> some View {
+        BrandPill(
+            text: snap.source.badgeText,
+            foreground: BrandTheme.inkSoft,
+            background: BrandTheme.surface,
+            border: BrandTheme.line
+        )
+        .lineLimit(1)
+    }
+
+    private func fiveHourPill(fh: Double) -> some View {
+        let hot = fh >= 92
+        return BrandPill(
+            text: String(format: "5h %.0f%%", fh),
+            foreground: hot ? BrandTheme.crimsonBadgeText : BrandTheme.emeraldText,
+            background: hot ? BrandTheme.crimsonFaint : BrandTheme.emeraldFill.opacity(0.14),
+            border: (hot ? BrandTheme.crimson : BrandTheme.emeraldFill).opacity(0.28)
+        )
+        .lineLimit(1)
+    }
+
+    private func overrideIndicatorPill(pcfg: ProviderConfig) -> some View {
+        let text = pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override"
+        return BrandPill(
+            text: text,
+            foreground: BrandTheme.amberText,
+            background: BrandTheme.amberBg,
+            border: BrandTheme.amberFill.opacity(0.32)
+        )
+        .lineLimit(1)
+    }
+
+    private func providerToggleAndDisclosure(pcfg: ProviderConfig) -> some View {
+        HStack(spacing: 6) {
+            Toggle("", isOn: Binding(
+                get: { pcfg.enabled },
+                set: { _ in controller.toggleProviderEnabled(provider) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.mini)
+            .accessibilityLabel("Enable \(provider.displayName)")
+
+            Button {
+                let toggleBody = { isExpanded.toggle() }
+                if reduceMotion {
+                    toggleBody()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16), toggleBody)
+                }
+            } label: {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(BrandTheme.inkSoft)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        isExpanded ? BrandTheme.surface : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle \(provider.displayName) controls")
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .help(isExpanded ? "Hide \(provider.displayName) controls" : "Show \(provider.displayName) controls")
+        }
+    }
+
+    private func metricNumbersCluster(snap: UsageSnapshot) -> some View {
+        let ts = BrandTheme.typeScale(dynamicTypeSize)
+        return HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(String(format: "%.1f%%", snap.burnPct))
+                .font(.system(size: 13.5 * ts, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(BrandTheme.ink)
+            Text(String(format: "burned · vs %.1f%% week", snap.elapsedPct))
+                .font(.system(size: 11 * ts, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(BrandTheme.inkSoft)
+        }
+    }
+
+    private func decisionBadge(decision: PaceDecision?) -> some View {
+        let info = decisionStyle(decision)
+        return BrandPill(
+            text: info.text,
+            foreground: info.foreground,
+            background: info.background,
+            border: info.border
         )
     }
 
-    private func decisionText(_ decision: PaceDecision?) -> String {
-        guard let decision else { return "..." }
-        return decision.reason.displayLabel
-    }
-
-    private func decisionColor(_ decision: PaceDecision?) -> Color {
-        guard let decision else { return .secondary }
+    private func decisionStyle(_ decision: PaceDecision?) -> (text: String, foreground: Color, background: Color, border: Color) {
+        guard let decision else {
+            return ("...", BrandTheme.inkSoft, BrandTheme.surface, BrandTheme.line)
+        }
         if decision.canRun {
-            if decision.reason == .endOfWeekSweep { return .teal }
-            return decision.overrideActive ? .blue : .green
+            if decision.reason == .endOfWeekSweep {
+                return ("Sweep ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
+            }
+            if decision.overrideActive {
+                return ("Override ✓", BrandTheme.overrideBlue, BrandTheme.overrideBlue.opacity(0.14), BrandTheme.overrideBlue.opacity(0.28))
+            }
+            return ("\(decision.reason.displayLabel) ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
         }
         switch decision.reason {
         case .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
-            return .red
+            return ("\(decision.reason.displayLabel) !", BrandTheme.crimsonBadgeText, BrandTheme.crimsonFaint, BrandTheme.crimson.opacity(0.28))
         case .aheadOfWeeklyPace:
-            return .orange
+            return ("Ahead of pace !", BrandTheme.amberText, BrandTheme.amberBg, BrandTheme.amberFill.opacity(0.32))
         default:
-            return .secondary
+            return (decision.reason.displayLabel, BrandTheme.inkSoft, BrandTheme.surface, BrandTheme.line)
         }
     }
-}
 
-private struct AutoDragPresetBar: View {
-    @ObservedObject var controller: AppController
+    private func underPaceCheckbox(pcfg: ProviderConfig) -> some View {
+        Toggle("Under pace only", isOn: Binding(
+            get: { pcfg.runOnlyWhenUnderPace },
+            set: { _ in controller.toggleRunOnlyUnderPace(provider) }
+        ))
+        .toggleStyle(.checkbox)
+        .font(.system(size: 10.5))
+        .foregroundStyle(BrandTheme.ink)
+    }
 
-    var body: some View {
-        let policy = controller.config.autoDragPolicy
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                    .foregroundStyle(controller.config.masterEnabled ? Color.accentColor : .secondary)
-                    .font(.system(size: 13))
+    private func overrideMenu(pcfg: ProviderConfig) -> some View {
+        Menu {
+            Button("Off") { controller.setOverride(provider: provider, state: .none) }
+            Button("2 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(2 * 3600))) }
+            Button("6 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(6 * 3600))) }
+            Button("24 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(24 * 3600))) }
+            Button("Always") { controller.setOverride(provider: provider, state: .permanent) }
+        } label: {
+            Text(pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override")
+                .font(.system(size: 10.5))
+        }
+        .menuStyle(.borderedButton)
+        .controlSize(.mini)
+    }
 
-                Text("Auto-Drag")
-                    .font(.system(size: 11.5, weight: .semibold))
+    private func showsCalibrate(snap: UsageSnapshot) -> Bool {
+        snap.source == .localTokenLog
+            || snap.source == .calibratedLocal
+            || snap.source == .localTranscriptProxy
+            || provider == .claude
+    }
 
-                Picker("", selection: Binding(
-                    get: { policy.preset },
-                    set: { controller.applyAutoDragPreset($0) }
-                )) {
-                    ForEach(AutoDragPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 150)
-
-                Spacer()
-
-                Text(statusPillText(policy: policy))
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background((controller.config.masterEnabled ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
-                    .foregroundStyle(controller.config.masterEnabled ? .green : .secondary)
+    private func calibrateButton(snap: UsageSnapshot) -> some View {
+        Button(showCalibrateInline ? "Close" : "Calibrate") {
+            if !showCalibrateInline {
+                calibratePctText = String(format: "%.0f", snap.burnPct)
             }
-
-            Text("\(policy.preset.subtitle) · Bias: \(controller.config.steeringProfile.workBias.displayName)")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            showCalibrateInline.toggle()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
     }
 
-    private func statusPillText(policy: AutoDragPolicy) -> String {
-        if !controller.config.masterEnabled {
-            return "Paused"
+    private func runNowButton(pcfg: ProviderConfig) -> some View {
+        Button("Run Now") {
+            controller.triggerRunNow(for: provider)
         }
-        if policy.onlyRunDuringActiveHours {
-            return String(format: "Active %02d:00–%02d:00", policy.activeStartHour, policy.activeEndHour)
-        }
-        return "Every \(policy.chainDelayMinutes)m"
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(!pcfg.enabled)
+        .help("Run one assignment manually now (ignores paused scheduler; enforces reserve cap)")
     }
 }

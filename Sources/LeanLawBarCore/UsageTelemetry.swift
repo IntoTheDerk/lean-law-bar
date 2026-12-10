@@ -371,6 +371,15 @@ public enum UsageTelemetry {
 
     // MARK: - Claude Projects (`~/.claude/projects/*/*.jsonl`)
 
+    public struct ClaudePlanUsageParsed: Equatable, Sendable {
+        public var timestamp: Date
+        public var planName: String?
+        public var weeklyPercent: Double
+        public var weeklyResetsAt: Date?
+        public var fiveHourPercent: Double?
+        public var fiveHourResetsAt: Date?
+    }
+
     private struct ClaudeLineEnvelope: Decodable {
         let timestamp: String?
         let message: ClaudeMessage?
@@ -387,7 +396,91 @@ public enum UsageTelemetry {
         let cache_read_input_tokens: Double?
     }
 
-    public static func parseClaudeWeightedTokens(fromJSONLData data: Data, weekStart: Date) -> (weightedTokens: Double, records: Int) {
+    public static func parseClaudePlanUsage(fromJSONLData data: Data, fallbackTimestamp: Date = Date()) -> ClaudePlanUsageParsed? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        var latest: ClaudePlanUsageParsed?
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("percentUsed"), line.contains("windows"),
+                  let lineData = line.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let message = root["message"] as? [String: Any],
+                  let content = message["content"] as? [[String: Any]] else {
+                continue
+            }
+
+            let lineTimestamp = parseISO8601(root["timestamp"] as? String) ?? fallbackTimestamp
+
+            for block in content where (block["type"] as? String) == "tool_result" {
+                var candidateTexts: [String] = []
+                if let rawStr = block["content"] as? String {
+                    candidateTexts.append(rawStr)
+                } else if let parts = block["content"] as? [[String: Any]] {
+                    for part in parts {
+                        if let t = part["text"] as? String {
+                            candidateTexts.append(t)
+                        }
+                    }
+                }
+
+                for jsonText in candidateTexts where jsonText.contains("\"percentUsed\"") {
+                    guard let payloadData = jsonText.data(using: .utf8),
+                          let payloadObj = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+                          let plan = payloadObj["plan"] as? [String: Any],
+                          (plan["status"] as? String)?.lowercased() == "ok",
+                          let windows = plan["windows"] as? [[String: Any]] else {
+                        continue
+                    }
+
+                    let planName = plan["plan"] as? String
+                    var weeklyPct: Double?
+                    var weeklyResetsAt: Date?
+                    var fiveHourPct: Double?
+                    var fiveHourResetsAt: Date?
+
+                    for win in windows {
+                        let label = (win["label"] as? String ?? "").lowercased()
+                        guard let pct = (win["percentUsed"] as? NSNumber)?.doubleValue else { continue }
+                        let resets = parseISO8601(win["resetsAt"] as? String)
+                        if label.contains("weekly") && label.contains("all") {
+                            weeklyPct = pct
+                            weeklyResetsAt = resets
+                        } else if label.contains("weekly") && weeklyPct == nil {
+                            weeklyPct = pct
+                            weeklyResetsAt = resets
+                        } else if (label.contains("5") || label.contains("hour") || label.contains("session")) && fiveHourPct == nil {
+                            fiveHourPct = pct
+                            fiveHourResetsAt = resets
+                        }
+                    }
+
+                    guard let weeklyPct else { continue }
+                    let parsed = ClaudePlanUsageParsed(
+                        timestamp: lineTimestamp,
+                        planName: planName,
+                        weeklyPercent: weeklyPct,
+                        weeklyResetsAt: weeklyResetsAt,
+                        fiveHourPercent: fiveHourPct,
+                        fiveHourResetsAt: fiveHourResetsAt
+                    )
+                    if let existing = latest {
+                        if parsed.timestamp >= existing.timestamp {
+                            latest = parsed
+                        }
+                    } else {
+                        latest = parsed
+                    }
+                }
+            }
+        }
+        return latest
+    }
+
+    public static func parseClaudeWeightedTokens(
+        fromJSONLData data: Data,
+        weekStart: Date,
+        strictlyAfter: Date? = nil
+    ) -> (weightedTokens: Double, records: Int) {
         guard let text = String(data: data, encoding: .utf8) else { return (0, 0) }
         let decoder = JSONDecoder()
         var weighted = 0.0
@@ -400,7 +493,10 @@ public enum UsageTelemetry {
                   let usage = env.message?.usage else {
                 continue
             }
-            if let ts = parseISO8601(env.timestamp), ts < weekStart {
+            let ts = parseISO8601(env.timestamp)
+            if let after = strictlyAfter {
+                guard let ts, ts > after else { continue }
+            } else if let ts, ts < weekStart {
                 continue
             }
             let input = usage.input_tokens ?? 0
@@ -429,21 +525,29 @@ public enum UsageTelemetry {
         let fm = FileManager.default
         var weightedTokens = 0.0
         var sessionFiles = 0
+        var fileDatas: [(data: Data, mtime: Date)] = []
 
         if let enumerator = fm.enumerator(
             at: projectsDir,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) {
+            var jsonlFiles: [(url: URL, mtime: Date)] = []
             for case let fileURL as URL in enumerator {
                 guard fileURL.pathExtension == "jsonl" else { continue }
                 guard let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
                       vals.isRegularFile == true,
-                      let mtime = vals.contentModificationDate,
-                      mtime >= window.weekStart else {
+                      let mtime = vals.contentModificationDate else {
                     continue
                 }
-                if let data = try? Data(contentsOf: fileURL) {
+                jsonlFiles.append((fileURL, mtime))
+            }
+            jsonlFiles.sort { $0.mtime > $1.mtime }
+
+            for entry in jsonlFiles.prefix(60) {
+                guard let data = try? Data(contentsOf: entry.url) else { continue }
+                fileDatas.append((data, entry.mtime))
+                if entry.mtime >= window.weekStart {
                     let parsed = parseClaudeWeightedTokens(fromJSONLData: data, weekStart: window.weekStart)
                     if parsed.records > 0 {
                         weightedTokens += parsed.weightedTokens
@@ -453,14 +557,76 @@ public enum UsageTelemetry {
             }
         }
 
+        // Collect newest live usage snapshot from either Claude get_usage JSONL logs or lean-law-bar bridge
+        var newestPlan: ClaudePlanUsageParsed?
+        for entry in fileDatas.prefix(30) {
+            if let parsed = parseClaudePlanUsage(fromJSONLData: entry.data, fallbackTimestamp: entry.mtime) {
+                if let existing = newestPlan {
+                    if parsed.timestamp > existing.timestamp {
+                        newestPlan = parsed
+                    }
+                } else {
+                    newestPlan = parsed
+                }
+            }
+        }
+
         if let bridgeData = try? Data(contentsOf: bridgeURL),
            let bridge = parseClaudeUsageBridge(bridgeData) {
             let notExpired = bridge.weeklyResetsAt == nil || bridge.weeklyResetsAt! > now
             let ageSeconds = now.timeIntervalSince(bridge.updatedAt)
             if notExpired && ageSeconds >= -300 && ageSeconds <= 3 * 3600 {
-                let burn = round2(min(100.0, max(0.0, bridge.weeklyPercent)))
+                let bridged = ClaudePlanUsageParsed(
+                    timestamp: bridge.updatedAt,
+                    planName: bridge.source ?? "bridge",
+                    weeklyPercent: bridge.weeklyPercent,
+                    weeklyResetsAt: bridge.weeklyResetsAt,
+                    fiveHourPercent: bridge.fiveHourPercent,
+                    fiveHourResetsAt: bridge.fiveHourResetsAt
+                )
+                if let existing = newestPlan {
+                    if bridged.timestamp >= existing.timestamp {
+                        newestPlan = bridged
+                    }
+                } else {
+                    newestPlan = bridged
+                }
+            }
+        }
+
+        if let live = newestPlan {
+            if let resetsAt = live.weeklyResetsAt, resetsAt <= now {
+                return UsageSnapshot(
+                    provider: .claude,
+                    burnPct: 0.0,
+                    elapsedPct: 0.0,
+                    resetsAt: resetsAt.addingTimeInterval(PaceEngine.weekSeconds),
+                    source: .liveServerQuota,
+                    rawUnitsThisWeek: 0.0,
+                    detailLine: "Claude window reset (0.0% used)",
+                    measuredAt: now
+                )
+            }
+
+            let ageSinceLive = now.timeIntervalSince(live.timestamp)
+            if ageSinceLive <= 36 * 3600 {
+                let deltaTokens = fileDatas.prefix(30).reduce(0.0) { acc, item in
+                    acc + parseClaudeWeightedTokens(
+                        fromJSONLData: item.data,
+                        weekStart: window.weekStart,
+                        strictlyAfter: live.timestamp
+                    ).weightedTokens
+                }
+                let inferredCapacity = max(
+                    300_000_000.0,
+                    live.weeklyPercent > 0 ? (weightedTokens / max(0.05, live.weeklyPercent / 100.0)) : 500_000_000.0
+                )
+                let deltaPct = (weightedTokens > 0 && deltaTokens > 0)
+                    ? min(8.0, (deltaTokens / inferredCapacity) * 100.0)
+                    : 0.0
+                let burn = round2(min(100.0, max(0.0, live.weeklyPercent + deltaPct)))
                 let elapsed: Double
-                if let resetsAt = bridge.weeklyResetsAt {
+                if let resetsAt = live.weeklyResetsAt {
                     elapsed = PaceEngine.elapsedPercent(
                         resetsAt: resetsAt,
                         windowSeconds: PaceEngine.weekSeconds,
@@ -469,18 +635,25 @@ public enum UsageTelemetry {
                 } else {
                     elapsed = window.elapsedPct
                 }
-                let minsAgo = max(0, Int((ageSeconds / 60.0).rounded()))
-                let fh = bridge.fiveHourPercent.map { round2(min(100.0, max(0.0, $0))) }
+                let planTitle = live.planName.map { "Claude \($0)" } ?? "Claude"
+                let resetNote: String
+                if let resetsAt = live.weeklyResetsAt {
+                    let hrsLeft = max(0, Int((resetsAt.timeIntervalSince(now) / 3600.0).rounded()))
+                    resetNote = hrsLeft >= 24 ? " · resets in \(hrsLeft / 24)d \(hrsLeft % 24)h" : " · resets in \(hrsLeft)h"
+                } else {
+                    resetNote = ""
+                }
+                let fh = live.fiveHourPercent.map { round2(min(100.0, max(0.0, $0))) }
                 let fhNote = fh.map { String(format: " · 5h %.0f%%", $0) } ?? ""
-                let detail = String(format: "Claude live bridge: %.1f%% weekly (synced %dm ago)%@", burn, minsAgo, fhNote)
+                let detail = String(format: "%@: %.1f%% weekly%@%@", planTitle, burn, resetNote, fhNote)
 
                 return UsageSnapshot(
                     provider: .claude,
                     burnPct: burn,
                     elapsedPct: elapsed,
-                    resetsAt: bridge.weeklyResetsAt ?? window.weekEnd,
+                    resetsAt: live.weeklyResetsAt ?? window.weekEnd,
                     fiveHourBurnPct: fh,
-                    fiveHourResetsAt: bridge.fiveHourResetsAt,
+                    fiveHourResetsAt: live.fiveHourResetsAt,
                     source: .liveServerQuota,
                     rawUnitsThisWeek: weightedTokens,
                     detailLine: detail,

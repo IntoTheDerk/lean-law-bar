@@ -57,15 +57,46 @@ enum AgentRunner {
             }
         }
 
+        // Route non-federal targets (e.g. lean-ontario-law, lean-alberta-law) into a clean sibling clone
+        var effectiveRepoDir = repoDirectory
+        let repoSlug = assignment.targetRepoSlug
+        if repoSlug != "richardsondx/lean-canadian-law" {
+            let repoShort = repoSlug.split(separator: "/").last.map(String.init) ?? "sibling-repo"
+            let reposRoot = worktreesDirectory.appendingPathComponent("repos", isDirectory: true)
+            let siblingDir = reposRoot.appendingPathComponent(repoShort, isDirectory: true)
+            try? fm.createDirectory(at: reposRoot, withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: siblingDir.appendingPathComponent(".git").path) {
+                let cloneRes = await ShellHelper.run(
+                    executable: "gh",
+                    arguments: ["repo", "clone", repoSlug, siblingDir.path],
+                    timeoutSeconds: 120
+                )
+                if !cloneRes.succeeded {
+                    return .failure(NSError(
+                        domain: "LeanLawBar.AgentRunner",
+                        code: Int(cloneRes.exitCode),
+                        userInfo: [NSLocalizedDescriptionKey: "Could not clone \(repoSlug): \(cloneRes.stderr.prefix(120))"]
+                    ))
+                }
+            } else {
+                _ = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", siblingDir.path, "fetch", "origin"],
+                    timeoutSeconds: 60
+                )
+            }
+            effectiveRepoDir = siblingDir.path
+        }
+
         let fetchRes = await ShellHelper.run(
             executable: "git",
-            arguments: ["-C", repoDirectory, "fetch", "upstream"],
+            arguments: ["-C", effectiveRepoDir, "fetch", "upstream"],
             timeoutSeconds: 60
         )
-        if !fetchRes.succeeded {
+        if !fetchRes.succeeded || assignment.kind == .prFeedback {
             _ = await ShellHelper.run(
                 executable: "git",
-                arguments: ["-C", repoDirectory, "fetch", "origin"],
+                arguments: ["-C", effectiveRepoDir, "fetch", "origin"],
                 timeoutSeconds: 60
             )
         }
@@ -85,30 +116,48 @@ enum AgentRunner {
             }
             _ = await ShellHelper.run(
                 executable: "git",
-                arguments: ["-C", repoDirectory, "worktree", "remove", "--force", worktreeURL.path],
+                arguments: ["-C", effectiveRepoDir, "worktree", "remove", "--force", worktreeURL.path],
                 timeoutSeconds: 15
             )
         }
 
         let baseRef: String
-        let upstreamCheck = await ShellHelper.run(
-            executable: "git",
-            arguments: ["-C", repoDirectory, "rev-parse", "--verify", "upstream/main"],
-            timeoutSeconds: 5
-        )
-        baseRef = upstreamCheck.succeeded ? "upstream/main" : "HEAD"
+        if assignment.kind == .prFeedback, let headRef = assignment.existingHeadRef, !headRef.isEmpty {
+            let originRef = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "origin/\(headRef)"],
+                timeoutSeconds: 5
+            )
+            if originRef.succeeded {
+                baseRef = "origin/\(headRef)"
+            } else {
+                let upstreamRef = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "upstream/\(headRef)"],
+                    timeoutSeconds: 5
+                )
+                baseRef = upstreamRef.succeeded ? "upstream/\(headRef)" : "HEAD"
+            }
+        } else {
+            let upstreamCheck = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "upstream/main"],
+                timeoutSeconds: 5
+            )
+            baseRef = upstreamCheck.succeeded ? "upstream/main" : "HEAD"
+        }
 
         let branchExists = await ShellHelper.run(
             executable: "git",
-            arguments: ["-C", repoDirectory, "show-ref", "--verify", "--quiet", "refs/heads/\(assignment.branchName)"],
+            arguments: ["-C", effectiveRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/\(assignment.branchName)"],
             timeoutSeconds: 5
         )
 
         let wtArgs: [String]
         if branchExists.succeeded {
-            wtArgs = ["-C", repoDirectory, "worktree", "add", worktreeURL.path, assignment.branchName]
+            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", worktreeURL.path, assignment.branchName]
         } else {
-            wtArgs = ["-C", repoDirectory, "worktree", "add", "-b", assignment.branchName, worktreeURL.path, baseRef]
+            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", "-b", assignment.branchName, worktreeURL.path, baseRef]
         }
 
         let addRes = await ShellHelper.run(executable: "git", arguments: wtArgs, timeoutSeconds: 30)
@@ -120,11 +169,13 @@ enum AgentRunner {
             ))
         }
 
-        // Link gitignored src-data into worktree so XML & cache.json are immediately available without re-downloading 340 MB
-        let mainSrcData = URL(fileURLWithPath: repoDirectory).appendingPathComponent("src-data", isDirectory: true)
-        let wtSrcData = worktreeURL.appendingPathComponent("src-data", isDirectory: true)
-        if fm.fileExists(atPath: mainSrcData.path) && !fm.fileExists(atPath: wtSrcData.path) {
-            try? fm.createSymbolicLink(at: wtSrcData, withDestinationURL: mainSrcData)
+        // Link gitignored src-data into federal worktree so XML & cache.json are immediately available without re-downloading 340 MB
+        if repoSlug == "richardsondx/lean-canadian-law" {
+            let mainSrcData = URL(fileURLWithPath: effectiveRepoDir).appendingPathComponent("src-data", isDirectory: true)
+            let wtSrcData = worktreeURL.appendingPathComponent("src-data", isDirectory: true)
+            if fm.fileExists(atPath: mainSrcData.path) && !fm.fileExists(atPath: wtSrcData.path) {
+                try? fm.createSymbolicLink(at: wtSrcData, withDestinationURL: mainSrcData)
+            }
         }
 
         // Carry over matching Stage-1/Stage-2 drafts from ~/.claude/burn non-destructively

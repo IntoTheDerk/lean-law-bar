@@ -13,6 +13,9 @@ final class AppController: ObservableObject {
     @Published var blocks: [RulesBlock] = []
     @Published var openClaims: [GitHubClaimInfo] = []
     @Published var openPRs: [GitHubPRInfo] = []
+    @Published var openFindings: [SiteFindingItem] = []
+    @Published var judgementQueue: [JudgementQueueItem] = []
+    @Published var siteData: SiteDataSnapshot?
     @Published var myMergedPRs: [CompletedPRInfo] = []
     @Published var myClosedClaims: [CompletedClaimInfo] = []
     @Published var localWorktrees: [LocalWorktreeProgress] = []
@@ -28,6 +31,7 @@ final class AppController: ObservableObject {
     @Published var lastErrorMessage: String?
     @Published var lastRefreshAt: Date?
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
+    @Published var discoveredCodexModels: [ModelCatalogEntry] = []
     @Published var onACPower: Bool = PowerMonitor.isOnACPower()
     @Published var hubAudit: HubAuditReport = HubAuditReport(items: [], burnHasWorkToAdopt: false, claudeBridgeFresh: false)
 
@@ -45,7 +49,8 @@ final class AppController: ObservableObject {
 
     init(
         configStore: ConfigStore = ConfigStore(),
-        launchAgentManager: LaunchAgentManager = LaunchAgentManager()
+        launchAgentManager: LaunchAgentManager = LaunchAgentManager(),
+        skipBackgroundRefresh: Bool = false
     ) {
         self.configStore = configStore
         self.promptStore = PromptStore(promptsDirectory: configStore.promptsDirectory)
@@ -72,11 +77,14 @@ final class AppController: ObservableObject {
             paceDecisions[provider] = PaceEngine.evaluate(masterEnabled: config.masterEnabled, providerConfig: pcfg, usage: snap)
         }
 
-        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        if !skipBackgroundRefresh {
+            self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+            self.judgementQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
 
-        startTimers()
-        Task {
-            await refreshAll()
+            startTimers()
+            Task {
+                await refreshAll()
+            }
         }
     }
 
@@ -187,6 +195,11 @@ final class AppController: ObservableObject {
             HubControl.audit(bridgeURL: bridgeURL)
         }.value
         async let agyModelsTask = fetchAgyModels(config: currentConfig)
+        async let codexModelsTask = Task.detached(priority: .utility) { () -> [ModelCatalogEntry] in
+            let cacheURL = ModelRouting.defaultCodexModelsCacheURL()
+            guard let data = try? Data(contentsOf: cacheURL) else { return [] }
+            return ModelRouting.parseCodexModelsCache(data)
+        }.value
         let wtDir = configStore.worktreesDirectory
         let claudeBurnRepo = UsageTelemetry.defaultClaudeBurnDir()
             .appendingPathComponent("work/lean-canadian-law", isDirectory: true)
@@ -205,6 +218,10 @@ final class AppController: ObservableObject {
         let parsedModels = await agyModelsTask
         if !parsedModels.isEmpty {
             self.discoveredAgyModels = parsedModels
+        }
+        let parsedCodexModels = await codexModelsTask
+        if !parsedCodexModels.isEmpty {
+            self.discoveredCodexModels = parsedCodexModels
         }
         self.localWorktrees = await worktreesTask
 
@@ -233,7 +250,11 @@ final class AppController: ObservableObject {
     }
 
     func refreshGitHub() async {
-        let gh = await GitHubClient.fetchSnapshot()
+        async let ghTask = GitHubClient.fetchSnapshot()
+        async let siteTask = GitHubClient.fetchSiteData()
+        let gh = await ghTask
+        let liveSite = await siteTask
+
         self.githubLogin = gh.login
         self.hasFork = gh.hasFork
         self.openClaims = gh.openClaims
@@ -241,7 +262,49 @@ final class AppController: ObservableObject {
         self.myMergedPRs = gh.myMergedPRs
         self.myClosedClaims = gh.myClosedClaims
         self.githubError = gh.error
-        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        self.siteData = liveSite
+
+        // Merge local docs/rules-blocks.json with site-data blocks (preserving statementHash when present)
+        let localBlocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        if localBlocks.isEmpty, let siteBlocks = liveSite?.blocks, !siteBlocks.isEmpty {
+            self.blocks = siteBlocks
+        } else if let siteBlocks = liveSite?.blocks {
+            let siteByID = Dictionary(uniqueKeysWithValues: siteBlocks.map { ($0.id, $0) })
+            self.blocks = localBlocks.map { block in
+                var merged = block
+                if merged.statementHash == nil {
+                    merged.statementHash = siteByID[block.id]?.statementHash
+                }
+                if merged.verifications.isEmpty, let sv = siteByID[block.id]?.verifications, !sv.isEmpty {
+                    merged.verifications = sv
+                }
+                return merged
+            }
+        } else {
+            self.blocks = localBlocks
+        }
+
+        // Merge local docs/judgement-queue.json with live site-data queue
+        let localQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
+        var mergedQueue: [JudgementQueueItem] = []
+        var seenQueueIDs = Set<String>()
+        for q in (liveSite?.judgementQueue ?? []) + localQueue {
+            if seenQueueIDs.insert(q.id).inserted {
+                mergedQueue.append(q)
+            }
+        }
+        self.judgementQueue = mergedQueue
+
+        // Merge GitHub open Finding issues + site-data findings (deduplicating by issueURL or uniqueKey)
+        var mergedFindings: [SiteFindingItem] = []
+        var seenFindingKeys = Set<String>()
+        for f in gh.openFindings + (liveSite?.findings ?? []) {
+            let dedupKey = f.issueUrl?.isEmpty == false ? f.issueUrl! : f.uniqueKey
+            if seenFindingKeys.insert(dedupKey).inserted {
+                mergedFindings.append(f)
+            }
+        }
+        self.openFindings = mergedFindings
     }
 
     private func fetchAgyModels(config: AppConfig) async -> [ModelCatalogEntry] {
@@ -588,6 +651,19 @@ final class AppController: ObservableObject {
         }
     }
 
+    func applySteeringPreset(_ preset: SteeringPreset) {
+        updateConfig { cfg in
+            SteeringProfile.applyPreset(preset, to: &cfg)
+        }
+    }
+
+    func liveJurisdictionStatus(for jurisdiction: JurisdictionID) -> JurisdictionStatus {
+        if let match = siteData?.jurisdictions.first(where: { $0.slug == jurisdiction.siteSlug }) {
+            return SiteDataParser.jurisdictionStatus(fromSiteStatus: match.status, slug: jurisdiction.siteSlug)
+        }
+        return jurisdiction.status
+    }
+
     func pinBlock(_ blockID: String?) {
         updateConfig { cfg in
             cfg.pinnedBlockID = (blockID?.isEmpty == true) ? nil : blockID
@@ -599,6 +675,9 @@ final class AppController: ObservableObject {
     func availableModels(for provider: ProviderID) -> [ModelCatalogEntry] {
         if provider == .gemini, !discoveredAgyModels.isEmpty {
             return discoveredAgyModels
+        }
+        if provider == .codex, !discoveredCodexModels.isEmpty {
+            return discoveredCodexModels
         }
         return ModelRouting.curatedModels(for: provider)
     }
@@ -705,7 +784,10 @@ final class AppController: ObservableObject {
             openClaims: openClaims,
             openPRs: openPRs,
             githubUser: githubLogin,
-            reservedBlockIDs: reserved
+            reservedBlockIDs: reserved,
+            judgementQueue: judgementQueue,
+            openFindings: openFindings,
+            jurisdictions: siteData?.jurisdictions ?? []
         )
     }
 
@@ -785,7 +867,10 @@ final class AppController: ObservableObject {
             openClaims: openClaims,
             openPRs: openPRs,
             githubUser: githubLogin,
-            reservedBlockIDs: reserved
+            reservedBlockIDs: reserved,
+            judgementQueue: judgementQueue,
+            openFindings: openFindings,
+            jurisdictions: siteData?.jurisdictions ?? []
         ) else {
             if manualTrigger {
                 lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work & Steering settings."

@@ -58,7 +58,15 @@ public enum BlockSelector {
         steering: SteeringProfile = SteeringProfile()
     ) -> Int {
         let inAreaBonus = matchesAreas(block.id, areas: areas) ? 0 : 1000
-        let baseOrder = corporatePriorityOrder.firstIndex(of: block.id) ?? 500
+        let narrowedAreas = !areas.isEmpty && areas.count < AreaOfInterest.allCases.count
+        let wantsCorporateOrder = narrowedAreas
+            || steering.preferredActs.contains(where: {
+                $0.contains("Income Tax Act") || $0.contains("Excise Tax Act") || $0.contains("Bankruptcy")
+            })
+            || steering.focusKeywords.contains(where: {
+                ["corporate", "dividend", "business", "securities", "insolvency"].contains($0.lowercased())
+            })
+        let baseOrder = wantsCorporateOrder ? (corporatePriorityOrder.firstIndex(of: block.id) ?? 500) : 500
 
         let actLower = block.act.lowercased()
         let actBonus = steering.preferredActs.contains(where: { actLower.contains($0.lowercased()) || $0.lowercased().contains(actLower) })
@@ -82,6 +90,13 @@ public enum BlockSelector {
         }
     }
 
+    private static func matchesFamily(_ text: String?, provider: ProviderID) -> Bool {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else {
+            return false
+        }
+        return provider.verificationKeywords.contains { text.contains($0) }
+    }
+
     public static func selectNextAssignment(
         for provider: ProviderID,
         config: AppConfig,
@@ -89,7 +104,10 @@ public enum BlockSelector {
         openClaims: [GitHubClaimInfo],
         openPRs: [GitHubPRInfo],
         githubUser: String?,
-        reservedBlockIDs: Set<String>
+        reservedBlockIDs: Set<String>,
+        judgementQueue: [JudgementQueueItem] = [],
+        openFindings: [SiteFindingItem] = [],
+        jurisdictions: [SiteJurisdictionInfo] = []
     ) -> WorkAssignment? {
         let modes = Set(config.enabledWorkModes)
         let steering = config.steeringProfile
@@ -117,14 +135,15 @@ public enum BlockSelector {
             .sorted { lhs, rhs in
                 (lhs.hoursRemainingInLease() ?? 48.0) < (rhs.hoursRemainingInLease() ?? 48.0)
             }
+        let myFederalRuleClaims = myOpenClaims.filter { !($0.blockID ?? "").hasPrefix("lean-") }
 
-        // 1. Protect active PRs and claims first (48h lease / feedback window)
+        // 1. Protect active PRs and claims first (48h lease / 48h Steward feedback window)
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs {
                 let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName) ?? "pr-\(pr.number)"
                 if reservedBlockIDs.contains(blockID) { continue }
                 let urgentNote = (pr.hasFailingChecks || pr.reviewDecision == "CHANGES_REQUESTED")
-                    ? "Urgent PR #\(pr.number) (feedback/CI) — fix first"
+                    ? "Urgent PR #\(pr.number) (feedback/CI) — fix inside 48h window"
                     : "Active PR #\(pr.number) — check Steward review feedback & CI"
                 return WorkAssignment(
                     kind: .prFeedback,
@@ -133,14 +152,28 @@ public enum BlockSelector {
                     reason: urgentNote,
                     branchName: pr.headRefName.isEmpty ? "pr-\(pr.number)" : pr.headRefName,
                     prNumber: pr.number,
-                    existingHeadRef: pr.headRefName
+                    existingHeadRef: pr.headRefName,
+                    briefURL: "https://law.nshipyard.com/b/\(blockID)/agent.txt"
                 )
             }
 
             for claim in myOpenClaims {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
-                let blockTitle = blocks.first(where: { $0.id == blockID })?.title ?? blockID
+                if blockID.hasPrefix("lean-"), let j = JurisdictionID.allCases.first(where: { "lean-\($0.siteSlug)-law" == blockID }) {
+                    return WorkAssignment(
+                        kind: .provincialBuild,
+                        blockID: blockID,
+                        blockTitle: "\(j.displayName) structural build",
+                        reason: "Active provincial Claim #\(claim.number) — advance build & post progress",
+                        branchName: "jurisdiction/\(j.siteSlug)-\(provider.rawValue)",
+                        claimIssueNumber: claim.number,
+                        targetRepoSlug: j.repoSlug,
+                        briefURL: j.siteURL
+                    )
+                }
+                let block = blocks.first(where: { $0.id == blockID })
+                let blockTitle = block?.title ?? blockID
                 let leaseStr = claim.hoursRemainingInLease().map { String(format: " (%.0fh left)", $0) } ?? ""
                 return WorkAssignment(
                     kind: .activeClaim,
@@ -148,7 +181,9 @@ public enum BlockSelector {
                     blockTitle: blockTitle,
                     reason: "Active Claim #\(claim.number)\(leaseStr) — advance encoding & keep 48h lease green",
                     branchName: "rules/\(blockID)-\(provider.rawValue)",
-                    claimIssueNumber: claim.number
+                    claimIssueNumber: claim.number,
+                    briefURL: "https://law.nshipyard.com/b/\(blockID)/agent.txt",
+                    statementHash: block?.statementHash
                 )
             }
         }
@@ -167,13 +202,15 @@ public enum BlockSelector {
                     blockID: block.id,
                     blockTitle: block.title,
                     reason: "Pinned block (cross-family judge for \(provider.modelFamily))",
-                    branchName: "judge/\(block.id)-\(provider.rawValue)"
+                    branchName: "judge/\(block.id)-\(provider.rawValue)",
+                    briefURL: "https://law.nshipyard.com/b/\(block.id)/agent.txt",
+                    statementHash: block.statementHash
                 )
             }
             if block.status == "unclaimed",
                modes.contains(.claimAndEncode),
                steering.allowOpeningNewClaims,
-               myOpenClaims.isEmpty,
+               myFederalRuleClaims.isEmpty,
                !isClaimedOrInReview(blockID: block.id, openClaims: openClaims, openPRs: openPRs),
                block.dependsOn.allSatisfy({ doneIDs.contains($0) }) {
                 return WorkAssignment(
@@ -181,76 +218,111 @@ public enum BlockSelector {
                     blockID: block.id,
                     blockTitle: block.title,
                     reason: "Pinned block (unclaimed, deps satisfied)",
-                    branchName: "rules/\(block.id)-\(provider.rawValue)"
+                    branchName: "rules/\(block.id)-\(provider.rawValue)",
+                    briefURL: "https://law.nshipyard.com/b/\(block.id)/agent.txt",
+                    statementHash: block.statementHash
                 )
             }
         }
 
-        // 3. Dispatch according to WorkBias
+        // 3. Dispatch rules blocks & findings according to WorkBias
         if steering.workBias == .encodingHeavy {
             if let encodePick = pickEncodingCandidate(
-                for: provider,
-                config: config,
-                blocks: blocks,
-                doneIDs: doneIDs,
-                myOpenClaims: myOpenClaims,
-                openClaims: openClaims,
-                openPRs: openPRs,
-                reservedBlockIDs: reservedBlockIDs,
-                excluded: excluded,
-                modes: modes,
-                steering: steering
+                for: provider, config: config, blocks: blocks, doneIDs: doneIDs,
+                myFederalRuleClaims: myFederalRuleClaims, openClaims: openClaims, openPRs: openPRs,
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return encodePick
             }
+            if let fixPick = pickFindingWork(
+                for: provider, config: config, openFindings: openFindings,
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: true
+            ) {
+                return fixPick
+            }
             if let judgePick = pickJudgingCandidate(
-                for: provider,
-                config: config,
-                blocks: blocks,
-                reservedBlockIDs: reservedBlockIDs,
-                excluded: excluded,
-                modes: modes,
-                steering: steering
+                for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return judgePick
+            }
+            if let findingPick = pickFindingWork(
+                for: provider, config: config, openFindings: openFindings,
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
+            ) {
+                return findingPick
             }
         } else {
             if let judgePick = pickJudgingCandidate(
-                for: provider,
-                config: config,
-                blocks: blocks,
-                reservedBlockIDs: reservedBlockIDs,
-                excluded: excluded,
-                modes: modes,
-                steering: steering
+                for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return judgePick
             }
+            if let findingPick = pickFindingWork(
+                for: provider, config: config, openFindings: openFindings,
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
+            ) {
+                return findingPick
+            }
             if let encodePick = pickEncodingCandidate(
-                for: provider,
-                config: config,
-                blocks: blocks,
-                doneIDs: doneIDs,
-                myOpenClaims: myOpenClaims,
-                openClaims: openClaims,
-                openPRs: openPRs,
-                reservedBlockIDs: reservedBlockIDs,
-                excluded: excluded,
-                modes: modes,
-                steering: steering
+                for: provider, config: config, blocks: blocks, doneIDs: doneIDs,
+                myFederalRuleClaims: myFederalRuleClaims, openClaims: openClaims, openPRs: openPRs,
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return encodePick
             }
         }
 
-        // 5. Audit published outputs for flaw findings
-        if modes.contains(.flawFindings) {
+        // 4. Layer 5 Adversarial / EN-FR bilingual check on done blocks that still need French or adversarial coverage
+        if let advPick = pickAdversarialBilingual(
+            for: provider, config: config, blocks: blocks,
+            reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
+        ) {
+            return advPick
+        }
+
+        // 5. Provincial & territorial structural builds
+        if let provPick = pickProvincialBuild(
+            for: provider, config: config, openClaims: openClaims,
+            reservedBlockIDs: reservedBlockIDs, modes: modes, jurisdictions: jurisdictions
+        ) {
+            return provPick
+        }
+
+        // 6. Pending bill linting (F5 / tools/lint_bill.py)
+        if modes.contains(.billLinting), !reservedBlockIDs.contains("federal-bill-lint") {
+            return WorkAssignment(
+                kind: .billLint,
+                blockID: "federal-bill-lint",
+                blockTitle: "Parliament Bill L1–L3 Structure Check",
+                reason: "Lint pending Parliament bills under tools/lint_bill.py",
+                branchName: "bills/lint-\(provider.rawValue)"
+            )
+        }
+
+        // 7. Flaw audits against official sources (report.txt) across selected repos
+        if modes.contains(.flawFindings), !reservedBlockIDs.contains("corpus-audit") {
+            let repoSlug = pickAuditRepo(config: config, jurisdictions: jurisdictions)
             return WorkAssignment(
                 kind: .flawFinding,
                 blockID: "corpus-audit",
-                blockTitle: "Published rules/structural audit",
-                reason: "Audit published outputs against official Justice Canada XML",
-                branchName: "audit/\(provider.rawValue)-\(Int(Date().timeIntervalSince1970))"
+                blockTitle: "Published rules & structural audit (\(repoSlug))",
+                reason: "Audit published outputs against official statutory sources (report.txt)",
+                branchName: "audit/\(provider.rawValue)-\(Int(Date().timeIntervalSince1970))",
+                targetRepoSlug: repoSlug,
+                briefURL: "https://law.nshipyard.com/report.txt"
+            )
+        }
+
+        // 8. Scope / layout / machinery proposals
+        if modes.contains(.roadmapProposals), !reservedBlockIDs.contains("machinery-proposal") {
+            return WorkAssignment(
+                kind: .roadmapProposal,
+                blockID: "machinery-proposal",
+                blockTitle: "One-Page Scope or Machinery Proposal",
+                reason: "Draft a CONTRIBUTING.md layout/machinery proposal aligned with steering",
+                branchName: "proposal/\(provider.rawValue)"
             )
         }
 
@@ -261,17 +333,55 @@ public enum BlockSelector {
         for provider: ProviderID,
         config: AppConfig,
         blocks: [RulesBlock],
+        judgementQueue: [JudgementQueueItem],
         reservedBlockIDs: Set<String>,
         excluded: Set<String>,
         modes: Set<WorkMode>,
         steering: SteeringProfile
     ) -> WorkAssignment? {
         guard modes.contains(.crossFamilyJudging) else { return nil }
+
+        // First prioritize official Judgement Queue items whose writerFamily differs from provider
+        let queueByID = Dictionary(uniqueKeysWithValues: judgementQueue.map { ($0.id, $0) })
+        let queuedCandidates = blocks
+            .filter { $0.status == "done" }
+            .filter { queueByID[$0.id] != nil }
+            .filter { !excluded.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !hasVerification(block: $0, from: provider) }
+            .filter { block in
+                guard let q = queueByID[block.id] else { return false }
+                return !matchesFamily(q.writerFamily, provider: provider)
+            }
+            .sorted { lhs, rhs in
+                let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)
+                let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: steering)
+                if ls != rs { return ls < rs }
+                return lhs.id < rhs.id
+            }
+
+        if let qPick = queuedCandidates.first, let qItem = queueByID[qPick.id] {
+            return WorkAssignment(
+                kind: .crossFamilyJudge,
+                blockID: qPick.id,
+                blockTitle: qPick.title,
+                reason: "Judgement Queue priority (awaiting cross-family check from \(provider.modelFamily))",
+                branchName: "judge/\(qPick.id)-\(provider.rawValue)",
+                briefURL: qItem.briefUrl ?? "https://law.nshipyard.com/b/\(qPick.id)/agent.txt",
+                statementHash: qPick.statementHash
+            )
+        }
+
+        // Then pick remaining done blocks needing independent verification from this family
         let candidates = blocks
             .filter { $0.status == "done" }
             .filter { !excluded.contains($0.id) }
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
+            .filter { block in
+                guard let q = queueByID[block.id] else { return true }
+                return !matchesFamily(q.writerFamily, provider: provider)
+            }
             .sorted { lhs, rhs in
                 let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)
                 let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: steering)
@@ -288,8 +398,74 @@ public enum BlockSelector {
             blockID: pick.id,
             blockTitle: pick.title,
             reason: "Done block missing \(provider.modelFamily) verification (0 claim lease risk)",
-            branchName: "judge/\(pick.id)-\(provider.rawValue)"
+            branchName: "judge/\(pick.id)-\(provider.rawValue)",
+            briefURL: "https://law.nshipyard.com/b/\(pick.id)/agent.txt",
+            statementHash: pick.statementHash
         )
+    }
+
+    private static func pickFindingWork(
+        for provider: ProviderID,
+        config: AppConfig,
+        openFindings: [SiteFindingItem],
+        reservedBlockIDs: Set<String>,
+        modes: Set<WorkMode>,
+        fixesOnly: Bool
+    ) -> WorkAssignment? {
+        guard modes.contains(.findingDetermination) else { return nil }
+        let selectedSlugs = Set(config.selectedJurisdictions.map(\.siteSlug))
+        let selectedRepos = Set(config.selectedJurisdictions.map(\.repoSlug))
+
+        let eligible = openFindings.filter { finding in
+            if reservedBlockIDs.contains(finding.id) { return false }
+            let jurSlug = finding.jurisdiction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let repoMatches = selectedRepos.contains(finding.repoFullName) || selectedSlugs.contains(jurSlug)
+            guard repoMatches else { return false }
+
+            let st = finding.status.lowercased()
+            if st == "confirmed" {
+                return true
+            }
+            if fixesOnly {
+                return false
+            }
+            if st == "awaiting-validation" || st == "in-review" || st == "open" {
+                return !matchesFamily(finding.reporterFamily, provider: provider)
+            }
+            return false
+        }
+
+        if let fixItem = eligible.first(where: { $0.status.lowercased() == "confirmed" }) {
+            let safeSlug = fixItem.id.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "-").lowercased()
+            return WorkAssignment(
+                kind: .findingFix,
+                blockID: safeSlug,
+                blockTitle: "Fix \(fixItem.id): \(fixItem.claimText)",
+                reason: "Gate 4 confirmed finding — claim & prepare fix PR",
+                branchName: "fix/\(safeSlug)-\(provider.rawValue)",
+                targetRepoSlug: fixItem.repoFullName,
+                briefURL: fixItem.briefUrl ?? "https://law.nshipyard.com/report.txt",
+                findingIssueNumber: fixItem.issueNumber,
+                findingIssueURL: fixItem.issueUrl
+            )
+        }
+
+        if !fixesOnly, let reviewItem = eligible.first {
+            let safeSlug = reviewItem.id.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "-").lowercased()
+            return WorkAssignment(
+                kind: .findingDetermination,
+                blockID: safeSlug,
+                blockTitle: "Determine \(reviewItem.id): \(reviewItem.claimText)",
+                reason: "Gate 3 independent cross-family determination (\(provider.modelFamily))",
+                branchName: "finding/\(safeSlug)-\(provider.rawValue)",
+                targetRepoSlug: reviewItem.repoFullName,
+                briefURL: reviewItem.briefUrl ?? "https://law.nshipyard.com/report.txt",
+                findingIssueNumber: reviewItem.issueNumber,
+                findingIssueURL: reviewItem.issueUrl
+            )
+        }
+
+        return nil
     }
 
     private static func pickEncodingCandidate(
@@ -297,7 +473,7 @@ public enum BlockSelector {
         config: AppConfig,
         blocks: [RulesBlock],
         doneIDs: Set<String>,
-        myOpenClaims: [GitHubClaimInfo],
+        myFederalRuleClaims: [GitHubClaimInfo],
         openClaims: [GitHubClaimInfo],
         openPRs: [GitHubPRInfo],
         reservedBlockIDs: Set<String>,
@@ -307,7 +483,7 @@ public enum BlockSelector {
     ) -> WorkAssignment? {
         guard modes.contains(.claimAndEncode),
               steering.allowOpeningNewClaims,
-              myOpenClaims.isEmpty else {
+              myFederalRuleClaims.isEmpty else {
             return nil
         }
 
@@ -330,8 +506,125 @@ public enum BlockSelector {
             blockID: pick.id,
             blockTitle: pick.title,
             reason: "Unclaimed block matching your steering & areas (deps met)",
-            branchName: "rules/\(pick.id)-\(provider.rawValue)"
+            branchName: "rules/\(pick.id)-\(provider.rawValue)",
+            briefURL: "https://law.nshipyard.com/b/\(pick.id)/agent.txt",
+            statementHash: pick.statementHash
         )
+    }
+
+    private static func pickAdversarialBilingual(
+        for provider: ProviderID,
+        config: AppConfig,
+        blocks: [RulesBlock],
+        reservedBlockIDs: Set<String>,
+        excluded: Set<String>,
+        modes: Set<WorkMode>,
+        steering: SteeringProfile
+    ) -> WorkAssignment? {
+        guard modes.contains(.adversarialBilingual) else { return nil }
+        let candidates = blocks
+            .filter { $0.status == "done" }
+            .filter { !excluded.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { block in
+                let needsFrench = block.verifications.contains {
+                    $0.notChecked.contains(where: { $0.localizedCaseInsensitiveContains("french") })
+                }
+                let hasAdversarial = block.verifications.contains {
+                    ($0.layer ?? "").lowercased().contains("adversarial")
+                }
+                return needsFrench || (!block.verifications.isEmpty && !hasAdversarial && !hasVerification(block: block, from: provider))
+            }
+            .sorted { lhs, rhs in
+                let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)
+                let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: steering)
+                if ls != rs { return ls < rs }
+                return lhs.id < rhs.id
+            }
+
+        guard let pick = candidates.first else { return nil }
+        return WorkAssignment(
+            kind: .adversarialBilingual,
+            blockID: pick.id,
+            blockTitle: pick.title,
+            reason: "Layer 5 adversarial error-pattern & EN/FR bilingual parity check",
+            branchName: "adversarial/\(pick.id)-\(provider.rawValue)",
+            briefURL: "https://law.nshipyard.com/b/\(pick.id)/agent.txt",
+            statementHash: pick.statementHash
+        )
+    }
+
+    private static func pickProvincialBuild(
+        for provider: ProviderID,
+        config: AppConfig,
+        openClaims: [GitHubClaimInfo],
+        reservedBlockIDs: Set<String>,
+        modes: Set<WorkMode>,
+        jurisdictions: [SiteJurisdictionInfo]
+    ) -> WorkAssignment? {
+        guard modes.contains(.provincialBuilds),
+              config.steeringProfile.allowOpeningNewClaims else {
+            return nil
+        }
+        let liveBySlug = Dictionary(uniqueKeysWithValues: jurisdictions.map { ($0.slug, $0) })
+
+        for j in config.selectedJurisdictions where j != .federal {
+            let blockID = "lean-\(j.siteSlug)-law"
+            if reservedBlockIDs.contains(blockID) { continue }
+            let liveStatus: JurisdictionStatus
+            if let live = liveBySlug[j.siteSlug] {
+                liveStatus = SiteDataParser.jurisdictionStatus(fromSiteStatus: live.status, slug: j.siteSlug)
+            } else {
+                liveStatus = j.status
+            }
+            guard liveStatus == .notStarted else { continue }
+            if openClaims.contains(where: { $0.blockID == blockID || $0.title.contains(blockID) }) {
+                continue
+            }
+            return WorkAssignment(
+                kind: .provincialBuild,
+                blockID: blockID,
+                blockTitle: "\(j.displayName) structural & cross-reference build",
+                reason: "Unstarted jurisdiction selected by user — licence gate first, then Claim: \(blockID)",
+                branchName: "jurisdiction/\(j.siteSlug)-\(provider.rawValue)",
+                targetRepoSlug: j.repoSlug,
+                briefURL: j.siteURL
+            )
+        }
+        return nil
+    }
+
+    private static func pickBillLint(
+        for provider: ProviderID,
+        reservedBlockIDs: Set<String>,
+        modes: Set<WorkMode>
+    ) -> WorkAssignment? {
+        guard modes.contains(.billLinting), !reservedBlockIDs.contains("federal-bill-lint") else {
+            return nil
+        }
+        return WorkAssignment(
+            kind: .billLint,
+            blockID: "federal-bill-lint",
+            blockTitle: "Parliament Bill L1–L3 Structure Check",
+            reason: "Lint pending Parliament bills under tools/lint_bill.py",
+            branchName: "bills/lint-\(provider.rawValue)"
+        )
+    }
+
+    private static func pickAuditRepo(config: AppConfig, jurisdictions: [SiteJurisdictionInfo]) -> String {
+        let liveBySlug = Dictionary(uniqueKeysWithValues: jurisdictions.map { ($0.slug, $0) })
+        for j in config.selectedJurisdictions where j != .federal {
+            let liveStatus: JurisdictionStatus = liveBySlug[j.siteSlug].map {
+                SiteDataParser.jurisdictionStatus(fromSiteStatus: $0.status, slug: j.siteSlug)
+            } ?? j.status
+            if liveStatus == .structuralDone || liveStatus == .rulesActive {
+                if let repoURL = liveBySlug[j.siteSlug]?.repoUrl {
+                    return SiteDataParser.repoFullName(fromRepoUrl: repoURL, fallbackRepo: j.repoSlug)
+                }
+                return j.repoSlug
+            }
+        }
+        return "richardsondx/lean-canadian-law"
     }
 
     public static func suggestedBlocks(

@@ -63,35 +63,40 @@ func renderIcon(pixelSize: Int) -> Data? {
     scaleTx.scale(by: scale)
     scaleTx.concat()
 
-    // Rounded judicial navy background
+    // Rounded Lean Canadian Law obsidian background with subtle crimson border
     let bgRect = NSRect(x: 64, y: 64, width: 896, height: 896)
     let bgPath = NSBezierPath(roundedRect: bgRect, xRadius: 200, yRadius: 200)
     let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.25, alpha: 1.0),
-        ending: NSColor(calibratedRed: 0.14, green: 0.25, blue: 0.42, alpha: 1.0)
+        starting: NSColor(calibratedRed: 0.043, green: 0.051, blue: 0.067, alpha: 1.0), // #0B0D11
+        ending: NSColor(calibratedRed: 0.075, green: 0.090, blue: 0.125, alpha: 1.0)
     )
     gradient?.draw(in: bgPath, angle: 90)
 
-    NSColor(calibratedRed: 0.88, green: 0.72, blue: 0.36, alpha: 0.45).setStroke()
-    bgPath.lineWidth = 10
+    NSColor(calibratedRed: 0.847, green: 0.024, blue: 0.129, alpha: 0.75).setStroke() // Maple crimson #D80621
+    bgPath.lineWidth = 12
     bgPath.stroke()
 
+    // Maple crimson corner accent bar at top of ledger
+    NSColor(calibratedRed: 0.847, green: 0.024, blue: 0.129, alpha: 0.95).setFill()
+    NSBezierPath(roundedRect: NSRect(x: 240, y: 860, width: 544, height: 26), xRadius: 13, yRadius: 13).fill()
+
     // Sounding block
-    NSColor(calibratedRed: 0.94, green: 0.80, blue: 0.48, alpha: 1.0).setFill()
+    NSColor(calibratedRed: 0.965, green: 0.957, blue: 0.937, alpha: 0.92).setFill()
     NSBezierPath(roundedRect: NSRect(x: 200, y: 210, width: 380, height: 74), xRadius: 30, yRadius: 30).fill()
 
-    // Warm ivory / brass gavel
+    // Warm parchment gavel (#F6F4EF) with crimson ferrule accents
     let gTx = NSAffineTransform()
     gTx.translateX(by: 470, yBy: 620)
     gTx.rotate(byDegrees: 42)
     gTx.concat()
 
-    NSColor(calibratedRed: 0.98, green: 0.95, blue: 0.88, alpha: 1.0).setFill()
+    NSColor(calibratedRed: 0.965, green: 0.957, blue: 0.937, alpha: 1.0).setFill()
     NSBezierPath(roundedRect: NSRect(x: -135, y: -78, width: 270, height: 156), xRadius: 22, yRadius: 22).fill()
 
-    NSColor(calibratedRed: 0.94, green: 0.78, blue: 0.42, alpha: 1.0).setFill()
+    NSColor(calibratedRed: 0.847, green: 0.024, blue: 0.129, alpha: 1.0).setFill()
     NSBezierPath(roundedRect: NSRect(x: -195, y: -112, width: 70, height: 224), xRadius: 28, yRadius: 28).fill()
     NSBezierPath(roundedRect: NSRect(x: 125, y: -112, width: 70, height: 224), xRadius: 28, yRadius: 28).fill()
+    NSColor(calibratedRed: 0.965, green: 0.957, blue: 0.937, alpha: 0.95).setFill()
     NSBezierPath(roundedRect: NSRect(x: -44, y: -490, width: 88, height: 420), xRadius: 42, yRadius: 42).fill()
 
     return rep.representation(using: .png, properties: [:])

@@ -8,12 +8,30 @@ struct WorkTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                GroupBox("Steering & Directives") {
+            VStack(alignment: .leading, spacing: 11) {
+                BrandCard("Steering & Directives", padding: 11) {
                     VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Focus preset")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(BrandTheme.ink)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { controller.config.steeringProfile.steeringPreset },
+                                set: { preset in controller.applySteeringPreset(preset) }
+                            )) {
+                                ForEach(SteeringPreset.allCases) { preset in
+                                    Text(preset.displayName).tag(preset)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 210)
+                        }
+
                         HStack {
                             Text("Work bias")
                                 .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(BrandTheme.ink)
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { controller.config.steeringProfile.workBias },
@@ -24,19 +42,20 @@ struct WorkTabView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 210)
+                            .frame(maxWidth: 210)
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Steering directive (injected into every run)")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             TextEditor(text: $directiveDraft)
                                 .font(.system(size: 10.5))
+                                .scrollContentBackground(.hidden)
                                 .frame(height: 54)
-                                .padding(3)
-                                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.1)))
+                                .padding(5)
+                                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                                .overlay(RoundedRectangle(cornerRadius: BrandTheme.controlRadius).stroke(BrandTheme.line))
                                 .onChange(of: directiveDraft) { newVal in
                                     if newVal != controller.config.steeringProfile.steeringDirective {
                                         controller.updateConfig { $0.steeringProfile.steeringDirective = newVal }
@@ -47,7 +66,7 @@ struct WorkTabView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Focus keywords (comma-separated priority boost)")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             TextField("corporate, dividend, business, securities", text: $keywordsDraft)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10.5))
@@ -65,6 +84,7 @@ struct WorkTabView: View {
                         ))
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         Toggle("Open Pull Requests as Drafts (--draft)", isOn: Binding(
                             get: { controller.config.steeringProfile.openDraftPRsOnly },
@@ -72,6 +92,7 @@ struct WorkTabView: View {
                         ))
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         Toggle("Mention LeanLawBar link in opened issues & PRs", isOn: Binding(
                             get: { controller.config.steeringProfile.includeManagerLinkInIssuesAndPRs },
@@ -79,11 +100,12 @@ struct WorkTabView: View {
                         ))
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Preferred Acts")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.inkSoft)
                             ForEach(SteeringProfile.availableActs, id: \.self) { act in
                                 Toggle(act, isOn: Binding(
                                     get: { controller.config.steeringProfile.preferredActs.contains(act) },
@@ -91,6 +113,7 @@ struct WorkTabView: View {
                                 ))
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 10.5))
+                                .foregroundStyle(BrandTheme.ink)
                             }
                         }
 
@@ -98,7 +121,7 @@ struct WorkTabView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Skipped blocks (click to restore)")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
                                         ForEach(controller.config.steeringProfile.excludedBlockIDs, id: \.self) { bid in
@@ -113,11 +136,10 @@ struct WorkTabView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Jurisdictions") {
-                    VStack(alignment: .leading, spacing: 6) {
+                BrandCard("Jurisdictions", padding: 11) {
+                    VStack(alignment: .leading, spacing: 7) {
                         ForEach(JurisdictionID.allCases) { jurisdiction in
                             HStack(spacing: 8) {
                                 Toggle(isOn: Binding(
@@ -127,9 +149,10 @@ struct WorkTabView: View {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(jurisdiction.displayName)
                                             .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(BrandTheme.ink)
                                         Text(jurisdiction.lawFocusNote)
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(BrandTheme.inkSoft)
                                             .lineLimit(2)
                                     }
                                 }
@@ -137,30 +160,31 @@ struct WorkTabView: View {
 
                                 Spacer()
 
-                                Text(jurisdiction.status.badgeText)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(statusColor(jurisdiction.status).opacity(0.14), in: Capsule())
-                                    .foregroundStyle(statusColor(jurisdiction.status))
+                                let liveStatus = controller.liveJurisdictionStatus(for: jurisdiction)
+                                let badgeStyle = statusBadge(liveStatus)
+                                BrandPill(
+                                    text: liveStatus.badgeText,
+                                    foreground: badgeStyle.fg,
+                                    background: badgeStyle.bg,
+                                    border: badgeStyle.border
+                                )
                             }
                         }
 
-                        Divider()
+                        Rectangle().fill(BrandTheme.line).frame(height: 1)
                         HStack(spacing: 6) {
                             Image(systemName: "info.circle")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                             Text("Quebec is skipped by the upstream project due to LegisQuebec licensing restrictions.")
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Areas of Interest") {
-                    VStack(alignment: .leading, spacing: 6) {
+                BrandCard("Areas of Interest", padding: 11) {
+                    VStack(alignment: .leading, spacing: 7) {
                         ForEach(AreaOfInterest.allCases) { area in
                             let matchCount = controller.blocks.filter { area.matches(blockID: $0.id) }.count
                             HStack(spacing: 8) {
@@ -171,9 +195,10 @@ struct WorkTabView: View {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(area.displayName)
                                             .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(BrandTheme.ink)
                                         Text(area.subtitle)
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(BrandTheme.inkSoft)
                                             .lineLimit(2)
                                     }
                                 }
@@ -185,16 +210,15 @@ struct WorkTabView: View {
                                     Text("\(matchCount)")
                                         .font(.system(size: 10, weight: .semibold))
                                         .monospacedDigit()
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                 }
                             }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Work Modes") {
-                    VStack(alignment: .leading, spacing: 6) {
+                BrandCard("Work Modes", padding: 11) {
+                    VStack(alignment: .leading, spacing: 7) {
                         ForEach(WorkMode.allCases) { mode in
                             Toggle(isOn: Binding(
                                 get: { controller.config.enabledWorkModes.contains(mode) },
@@ -203,19 +227,19 @@ struct WorkTabView: View {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(mode.displayName)
                                         .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(BrandTheme.ink)
                                     Text(mode.subtitle)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                         .lineLimit(2)
                                 }
                             }
                             .toggleStyle(.checkbox)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
 
-                GroupBox("Pinned Next Block") {
+                BrandCard("Pinned Next Block", padding: 11) {
                     HStack {
                         Picker("Next Block", selection: Binding(
                             get: { controller.config.pinnedBlockID ?? "" },
@@ -236,10 +260,10 @@ struct WorkTabView: View {
                             .controlSize(.small)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 10)
             .padding(.bottom, 14)
         }
         .onAppear {
@@ -248,11 +272,18 @@ struct WorkTabView: View {
         }
     }
 
-    private func statusColor(_ status: JurisdictionStatus) -> Color {
+    private func statusBadge(_ status: JurisdictionStatus) -> (fg: Color, bg: Color, border: Color) {
         switch status {
-        case .rulesActive: return .green
-        case .structuralDone: return .blue
-        case .notStarted: return .secondary
+        case .rulesActive:
+            return (BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
+        case .structuralDone:
+            return (BrandTheme.overrideBlue, BrandTheme.overrideBlue.opacity(0.14), BrandTheme.overrideBlue.opacity(0.28))
+        case .inProgress, .claimed:
+            return (BrandTheme.amberText, BrandTheme.amberBg, BrandTheme.amberFill.opacity(0.32))
+        case .skipped:
+            return (BrandTheme.crimsonBadgeText, BrandTheme.crimsonFaint, BrandTheme.crimson.opacity(0.26))
+        case .notStarted:
+            return (BrandTheme.inkSoft, BrandTheme.surface, BrandTheme.line)
         }
     }
 }

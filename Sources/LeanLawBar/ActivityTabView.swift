@@ -18,12 +18,38 @@ struct ActivityTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 scorecardSection(summary: summary)
 
-                Picker("", selection: $filter) {
+                HStack(spacing: 4) {
                     ForEach(ActivityFilter.allCases, id: \.self) { f in
-                        Text(f.rawValue).tag(f)
+                        let selected = filter == f
+                        Button {
+                            filter = f
+                        } label: {
+                            Text(f.rawValue)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? BrandTheme.ink : BrandTheme.inkSoft)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(
+                                    selected ? BrandTheme.card : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                                )
+                                .overlay {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                                            .stroke(BrandTheme.line, lineWidth: 1)
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
+                .padding(3)
+                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(BrandTheme.line, lineWidth: 1)
+                )
 
                 if filter == .all || filter == .inProgress {
                     inProgressSection(summary: summary)
@@ -34,41 +60,42 @@ struct ActivityTabView: View {
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 10)
             .padding(.bottom, 14)
         }
     }
 
     private func scorecardSection(summary: ActivitySummary) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 scoreTile(
                     title: "In Progress",
                     value: "\(summary.inProgressCount)",
-                    color: summary.inProgressCount > 0 ? .blue : .secondary
+                    color: summary.inProgressCount > 0 ? BrandTheme.overrideBlue : BrandTheme.inkSoft
                 )
                 scoreTile(
                     title: "Merged PRs",
                     value: "\(summary.mergedPRCount)",
-                    color: summary.mergedPRCount > 0 ? .green : .secondary
+                    color: summary.mergedPRCount > 0 ? BrandTheme.emeraldText : BrandTheme.inkSoft
                 )
                 scoreTile(
                     title: "Local Runs",
                     value: "\(summary.successfulLocalRuns)",
-                    color: summary.successfulLocalRuns > 0 ? .teal : .secondary
+                    color: summary.successfulLocalRuns > 0 ? BrandTheme.ink : BrandTheme.inkSoft
                 )
                 scoreTile(
                     title: "Registry Done",
                     value: summary.projectTotalBlocks > 0
                         ? "\(summary.projectDoneBlocks)/\(summary.projectTotalBlocks)"
                         : "—",
-                    color: .indigo
+                    color: BrandTheme.crimsonBadgeText
                 )
             }
 
             if summary.projectTotalBlocks > 0 {
                 let ratio = Double(summary.projectDoneBlocks) / Double(summary.projectTotalBlocks)
                 ProgressView(value: ratio)
-                    .tint(.green)
+                    .tint(BrandTheme.crimson)
             }
         }
     }
@@ -80,20 +107,20 @@ struct ActivityTabView: View {
                 .foregroundStyle(color)
                 .monospacedDigit()
             Text(title)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(BrandTheme.inkSoft)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(BrandTheme.line, lineWidth: 1))
     }
 
     @ViewBuilder
     private func inProgressSection(summary: ActivitySummary) -> some View {
-        GroupBox("In Progress") {
+        BrandCard("In Progress", padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 if controller.activeRuns.isEmpty
                     && controller.myOpenPRs.isEmpty
@@ -102,7 +129,7 @@ struct ActivityTabView: View {
                     && controller.claudeBurnStatus == nil {
                     Text("Nothing active right now. Flip Start or click Run Now on Overview.")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 2)
                 }
@@ -115,14 +142,15 @@ struct ActivityTabView: View {
                                 ProgressView()
                                     .controlSize(.small)
                                 Text("\(provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
                                     .lineLimit(1)
                                 Spacer()
                                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                                     Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
                                         .font(.system(size: 10, weight: .medium))
                                         .monospacedDigit()
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                 }
                                 Button("Log") {
                                     controller.openLogFile(path: run.logFilePath)
@@ -133,16 +161,20 @@ struct ActivityTabView: View {
                                     controller.stopRun(for: provider)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.red)
+                                .tint(BrandTheme.crimsonFill)
                                 .controlSize(.mini)
                             }
                             Text(run.lastOutputLine)
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                                 .lineLimit(1)
                         }
-                        .padding(6)
-                        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                        .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                                .stroke(BrandTheme.line, lineWidth: 1)
+                        )
                     }
                 }
 
@@ -150,23 +182,39 @@ struct ActivityTabView: View {
                 ForEach(controller.myOpenPRs) { pr in
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.pull")
-                            .foregroundStyle(pr.hasFailingChecks || pr.reviewDecision == "CHANGES_REQUESTED" ? .red : .purple)
+                            .foregroundStyle(pr.hasFailingChecks || pr.reviewDecision == "CHANGES_REQUESTED" ? BrandTheme.crimson : BrandTheme.overrideBlue)
                             .font(.system(size: 11.5))
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text("PR #\(pr.number)")
                                     .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(BrandTheme.ink)
                                 if pr.hasFailingChecks {
-                                    badge("CI Failing", color: .red)
+                                    BrandPill(
+                                        text: "CI Failing",
+                                        foreground: BrandTheme.crimsonBadgeText,
+                                        background: BrandTheme.crimsonFaint,
+                                        border: BrandTheme.crimson.opacity(0.28)
+                                    )
                                 } else if pr.reviewDecision == "CHANGES_REQUESTED" {
-                                    badge("Changes Requested", color: .orange)
+                                    BrandPill(
+                                        text: "Changes Requested",
+                                        foreground: BrandTheme.amberText,
+                                        background: BrandTheme.amberBg,
+                                        border: BrandTheme.amberFill.opacity(0.32)
+                                    )
                                 } else {
-                                    badge("Open", color: .purple)
+                                    BrandPill(
+                                        text: "Open",
+                                        foreground: BrandTheme.overrideBlue,
+                                        background: BrandTheme.overrideBlue.opacity(0.14),
+                                        border: BrandTheme.overrideBlue.opacity(0.28)
+                                    )
                                 }
                             }
                             Text(pr.title)
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                                 .lineLimit(1)
                         }
                         Spacer()
@@ -184,21 +232,27 @@ struct ActivityTabView: View {
                     let urgent = (hrs ?? 48.0) < 18.0
                     HStack(spacing: 8) {
                         Image(systemName: "clock.badge.exclamationmark")
-                            .foregroundStyle(urgent ? .orange : .blue)
+                            .foregroundStyle(urgent ? BrandTheme.amberFill : BrandTheme.crimson)
                             .font(.system(size: 11.5))
                         VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Text("Claim #\(claim.number): \(claim.blockID ?? claim.title)")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
                                     .lineLimit(1)
                                 if let hrs {
-                                    badge(String(format: "%.0fh left", hrs), color: urgent ? .orange : .blue)
+                                    BrandPill(
+                                        text: String(format: "%.0fh left", hrs),
+                                        foreground: urgent ? BrandTheme.amberText : BrandTheme.crimsonBadgeText,
+                                        background: urgent ? BrandTheme.amberBg : BrandTheme.crimsonFaint,
+                                        border: (urgent ? BrandTheme.amberFill : BrandTheme.crimson).opacity(0.28)
+                                    )
                                 }
                             }
                             if let updated = claim.updatedAt {
                                 Text("Last update \(relativeTime(updated))")
                                     .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                             }
                         }
                         Spacer()
@@ -214,23 +268,34 @@ struct ActivityTabView: View {
                 ForEach(controller.localWorktrees) { wt in
                     HStack(spacing: 8) {
                         Image(systemName: "folder.badge.gearshape")
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(BrandTheme.emeraldText)
                             .font(.system(size: 11.5))
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text("\(wt.sourceLabel): \(wt.blockID ?? wt.branch)")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
                                     .lineLimit(1)
                                 if wt.commitsAhead > 0 {
-                                    badge("+\(wt.commitsAhead) commits", color: .teal)
+                                    BrandPill(
+                                        text: "+\(wt.commitsAhead) commits",
+                                        foreground: BrandTheme.emeraldText,
+                                        background: BrandTheme.emeraldFill.opacity(0.14),
+                                        border: BrandTheme.emeraldFill.opacity(0.28)
+                                    )
                                 }
                                 if wt.dirtyFileCount > 0 {
-                                    badge("\(wt.dirtyFileCount) dirty", color: .orange)
+                                    BrandPill(
+                                        text: "\(wt.dirtyFileCount) dirty",
+                                        foreground: BrandTheme.amberText,
+                                        background: BrandTheme.amberBg,
+                                        border: BrandTheme.amberFill.opacity(0.32)
+                                    )
                                 }
                             }
                             Text("Branch: \(wt.branch)")
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                                 .lineLimit(1)
                         }
                         Spacer()
@@ -246,27 +311,27 @@ struct ActivityTabView: View {
                     let isParked = burn.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "off"
                     HStack(spacing: 8) {
                         Image(systemName: isParked ? "checkmark.shield.fill" : "flame.fill")
-                            .foregroundStyle(isParked ? .green : .orange)
+                            .foregroundStyle(isParked ? BrandTheme.emeraldText : BrandTheme.amberFill)
                             .font(.system(size: 11))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(isParked ? "Claude Burn (Parked by Hub)" : "Claude Burn (\(burn.mode))")
                                 .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
                             Text(burn.currentSummary)
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BrandTheme.inkSoft)
                                 .lineLimit(2)
                         }
                         Spacer()
                     }
                 }
             }
-            .padding(.vertical, 2)
         }
     }
 
     @ViewBuilder
     private func completedSection(summary: ActivitySummary) -> some View {
-        GroupBox("Completed") {
+        BrandCard("Completed", padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 if controller.myMergedPRs.isEmpty
                     && controller.myClosedClaims.isEmpty
@@ -274,7 +339,7 @@ struct ActivityTabView: View {
                     && controller.runHistory.isEmpty {
                     Text("No completed PRs, closed claims, or local runs recorded yet.")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 2)
                 }
@@ -283,26 +348,32 @@ struct ActivityTabView: View {
                 if !controller.myMergedPRs.isEmpty {
                     Text("Shipped Pull Requests (\(controller.myMergedPRs.count))")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                     ForEach(controller.myMergedPRs.prefix(10)) { pr in
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.seal.fill")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(BrandTheme.emeraldText)
                                 .font(.system(size: 11.5))
                             VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 4) {
+                                HStack(spacing: 5) {
                                     Text("PR #\(pr.number)")
                                         .font(.system(size: 11, weight: .semibold))
-                                    badge(pr.kindLabel, color: .green)
+                                        .foregroundStyle(BrandTheme.ink)
+                                    BrandPill(
+                                        text: pr.kindLabel,
+                                        foreground: BrandTheme.emeraldText,
+                                        background: BrandTheme.emeraldFill.opacity(0.14),
+                                        border: BrandTheme.emeraldFill.opacity(0.28)
+                                    )
                                     if let mergedAt = pr.mergedAt {
                                         Text(shortDate(mergedAt))
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(BrandTheme.inkSoft)
                                     }
                                 }
                                 Text(pr.title)
                                     .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                                     .lineLimit(1)
                             }
                             Spacer()
@@ -317,23 +388,24 @@ struct ActivityTabView: View {
 
                 // 2. Closed Claims
                 if !controller.myClosedClaims.isEmpty {
-                    Divider()
+                    Rectangle().fill(BrandTheme.line).frame(height: 1)
                     Text("Completed Claims (\(controller.myClosedClaims.count))")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                     ForEach(controller.myClosedClaims.prefix(10)) { claim in
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.teal)
+                                .foregroundStyle(BrandTheme.emeraldText)
                                 .font(.system(size: 11))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Claim #\(claim.number): \(claim.blockID ?? claim.title)")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
                                     .lineLimit(1)
                                 if let closedAt = claim.closedAt {
                                     Text("Closed \(shortDate(closedAt))")
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                 }
                             }
                             Spacer()
@@ -348,51 +420,58 @@ struct ActivityTabView: View {
 
                 // 3. Registry Done Blocks credited to user
                 if !summary.userCreditedBlocks.isEmpty {
-                    Divider()
+                    Rectangle().fill(BrandTheme.line).frame(height: 1)
                     Text("Registry Done Blocks (\(summary.userCreditedBlocks.count))")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                     ForEach(summary.userCreditedBlocks) { block in
                         HStack(spacing: 6) {
                             Image(systemName: "doc.badge.checkmark")
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(BrandTheme.overrideBlue)
                                 .font(.system(size: 11))
                             Text("\(block.id) · \(block.title)")
                                 .font(.system(size: 10.5))
+                                .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(1)
                             Spacer()
-                            badge("\(block.verifications.count) verif", color: .indigo)
+                            BrandPill(
+                                text: "\(block.verifications.count) verif",
+                                foreground: BrandTheme.overrideBlue,
+                                background: BrandTheme.overrideBlue.opacity(0.14),
+                                border: BrandTheme.overrideBlue.opacity(0.28)
+                            )
                         }
                     }
                 }
 
                 // 4. Local Completed Runs
                 if !controller.runHistory.isEmpty {
-                    Divider()
+                    Rectangle().fill(BrandTheme.line).frame(height: 1)
                     Text("Local Agent Runs (\(controller.runHistory.count))")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BrandTheme.inkSoft)
                     ForEach(controller.runHistory.prefix(30)) { entry in
                         HStack(spacing: 6) {
                             Image(systemName: entry.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(entry.succeeded ? .green : .red)
+                                .foregroundStyle(entry.succeeded ? BrandTheme.emeraldText : BrandTheme.crimson)
                                 .font(.system(size: 11))
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 4) {
                                     Text("\(entry.provider.displayName) · \(entry.blockID)")
-                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(BrandTheme.ink)
                                         .lineLimit(1)
                                     Text(entry.assignmentKind.label)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                     Text("· \(ActivityAggregator.formatDuration(entry.durationSeconds))")
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BrandTheme.inkSoft)
                                         .monospacedDigit()
                                 }
                                 Text("\(relativeTime(entry.timestamp)) — \(entry.summary)")
                                     .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(BrandTheme.inkSoft)
                                     .lineLimit(1)
                             }
                             Spacer()
@@ -405,17 +484,7 @@ struct ActivityTabView: View {
                     }
                 }
             }
-            .padding(.vertical, 2)
         }
-    }
-
-    private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .semibold))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
     }
 
     private func relativeTime(_ date: Date) -> String {

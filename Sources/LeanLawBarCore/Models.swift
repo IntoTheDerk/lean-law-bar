@@ -205,9 +205,9 @@ public enum EfficiencyPreset: String, CaseIterable, Codable, Identifiable, Senda
     public var description: String {
         switch self {
         case .balanced:
-            return "Orchestrator / Sonnet worker + Opus/Neon Advisor for judging & hard legal calls"
+            return "Haiku + Sonnet, Hydrogen + Neon, and Luna + Sol Worker + Advisor pairs"
         case .quotaSaver:
-            return "Argon orchestrator + lower reasoning effort to stretch weekly quota"
+            return "Lightweight workers & lower reasoning effort to stretch weekly quota"
         case .maxRigor:
             return "Flagship models & High/XHigh reasoning across drafting, judging, and review"
         case .custom:
@@ -277,6 +277,11 @@ public enum PromptRole: String, CaseIterable, Codable, Identifiable, Sendable {
     case blindSecondReader
     case flawFinding
     case roadmapProposal
+    case findingDetermination
+    case adversarialBilingual
+    case provincialBuild
+    case billLint
+    case showcaseSubmission
 
     public var id: String { rawValue }
 
@@ -291,6 +296,11 @@ public enum PromptRole: String, CaseIterable, Codable, Identifiable, Sendable {
         case .blindSecondReader: return "Blind Second Reader"
         case .flawFinding: return "Flaw Audit"
         case .roadmapProposal: return "Proposal"
+        case .findingDetermination: return "Finding Review & Fix"
+        case .adversarialBilingual: return "Adversarial & EN/FR"
+        case .provincialBuild: return "Provincial Build"
+        case .billLint: return "Bill Linter"
+        case .showcaseSubmission: return "Showcase"
         }
     }
 
@@ -305,6 +315,11 @@ public enum PromptRole: String, CaseIterable, Codable, Identifiable, Sendable {
         case .blindSecondReader: return "blind-second-reader.md"
         case .flawFinding: return "flaw-finding.md"
         case .roadmapProposal: return "roadmap-proposal.md"
+        case .findingDetermination: return "finding-determination.md"
+        case .adversarialBilingual: return "adversarial-bilingual.md"
+        case .provincialBuild: return "provincial-build.md"
+        case .billLint: return "bill-lint.md"
+        case .showcaseSubmission: return "showcase-submission.md"
         }
     }
 
@@ -313,21 +328,31 @@ public enum PromptRole: String, CaseIterable, Codable, Identifiable, Sendable {
         case .sharedRules:
             return "Injected into every prompt via {{shared_rules}} (join.txt, zero sorry, zero AI attribution)"
         case .crossFamilyJudge:
-            return "Packet-only Layer 4 cross-family lawyer-agent verification on done blocks"
+            return "Packet-only Layers 0–7 cross-family lawyer-agent verification on done blocks"
         case .claimAndEncode:
-            return "Claim issue, definition closure, goldens, rules_<block>.py draft, second reading, and PR"
+            return "Claim issue, statement hash, definition closure, goldens, rules_<block>.py draft, second reading & PR"
         case .activeClaim:
-            return "Resumes an existing open Claim issue to renew the 48h lease and finish the PR"
+            return "Resumes an open Claim issue to renew the 48h lease (14d max ceiling) and finish the PR"
         case .prFeedback:
-            return "Addresses Steward review comments and failing CI checks on open PRs"
+            return "Answers Steward PR feedback within 48h, runs tools/resolve_conflicts.py, and fixes CI"
         case .advisor:
             return "Escalated specialist prompt embedded in Worker + Advisor runs and Claude --agents"
         case .blindSecondReader:
             return "Blind Layer 3 verification seeing only draft data, statutory text, and rule-shape.md"
         case .flawFinding:
-            return "Checks published records against official XML and files validation packs"
+            return "Follows report.txt Steps 1–4 to split, self-verify, file Findings, and draft fixes"
         case .roadmapProposal:
-            return "Prepares one-page scope or machinery proposals under CONTRIBUTING.md"
+            return "Prepares one-page layout or machinery proposals under CONTRIBUTING.md"
+        case .findingDetermination:
+            return "Gate 3 cross-family reproducer review on open Findings and Gate 4 fix claims"
+        case .adversarialBilingual:
+            return "Layer 5 adversarial error-pattern audit, EN/FR bilingual Daoust parity, and adjudication"
+        case .provincialBuild:
+            return "Provincial structural build: licence gate first, repo-first Lean 4.23.0 + cross-ref proofs"
+        case .billLint:
+            return "Runs tools/lint_bill.py (L1/L2/L3 amendment checks) on pending federal bills"
+        case .showcaseSubmission:
+            return "Prepares a verified Showcase: <project name> issue per law.nshipyard.com/showcase.txt"
         }
     }
 }
@@ -453,19 +478,19 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         switch provider {
         case .claude:
             return ProviderConfig(
-                weeklyBudgetUnits: 20_000_000,
-                modelOverride: "sonnet",
+                weeklyBudgetUnits: 500_000_000,
+                modelOverride: "haiku",
                 strategy: .workerPlusAdvisor,
                 effort: .medium,
-                advisorModel: "opus",
+                advisorModel: "sonnet",
                 advisorEffort: .high,
-                roleOverrides: [.judging: RoleModelOverride(model: "opus", effort: .high)]
+                roleOverrides: [.judging: RoleModelOverride(model: "sonnet", effort: .high)]
             )
         case .gemini:
             return ProviderConfig(
                 weeklyBudgetUnits: 250.0,
-                modelOverride: "gemini-pro-orchestrator-neon",
-                strategy: .orchestrator,
+                modelOverride: "gemini-4-hydrogen-high",
+                strategy: .workerPlusAdvisor,
                 effort: .default,
                 advisorModel: "gemini-4-neon-high",
                 advisorEffort: .default,
@@ -474,12 +499,12 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         case .codex:
             return ProviderConfig(
                 weeklyBudgetUnits: 100.0,
-                modelOverride: "",
-                strategy: .direct,
+                modelOverride: "gpt-6-luna",
+                strategy: .workerPlusAdvisor,
                 effort: .medium,
                 advisorModel: "gpt-6.2-sol",
                 advisorEffort: .high,
-                roleOverrides: [.judging: RoleModelOverride(model: "", effort: .high)]
+                roleOverrides: [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .high)]
             )
         }
     }
@@ -488,13 +513,19 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
 public enum JurisdictionStatus: String, Codable, Sendable {
     case rulesActive
     case structuralDone
+    case inProgress
+    case claimed
     case notStarted
+    case skipped
 
     public var badgeText: String {
         switch self {
         case .rulesActive: return "Rules Active"
-        case .structuralDone: return "Structural Only"
+        case .structuralDone: return "Structural Done"
+        case .inProgress: return "In Progress"
+        case .claimed: return "Claimed"
         case .notStarted: return "Not Started"
+        case .skipped: return "Skipped"
         }
     }
 }
@@ -552,10 +583,33 @@ public enum JurisdictionID: String, CaseIterable, Codable, Identifiable, Sendabl
         }
     }
 
+    public var siteSlug: String {
+        switch self {
+        case .federal: return "federal"
+        case .ontario: return "ontario"
+        case .alberta: return "alberta"
+        case .britishColumbia: return "british-columbia"
+        case .manitoba: return "manitoba"
+        case .saskatchewan: return "saskatchewan"
+        case .novaScotia: return "nova-scotia"
+        case .newBrunswick: return "new-brunswick"
+        case .newfoundland: return "newfoundland-and-labrador"
+        case .pei: return "prince-edward-island"
+        case .yukon: return "yukon"
+        case .nwt: return "northwest-territories"
+        case .nunavut: return "nunavut"
+        }
+    }
+
+    public var siteURL: String {
+        "https://law.nshipyard.com/jurisdictions/\(siteSlug)/"
+    }
+
     public var status: JurisdictionStatus {
         switch self {
         case .federal: return .rulesActive
-        case .ontario, .alberta, .britishColumbia: return .structuralDone
+        case .ontario, .alberta, .britishColumbia, .manitoba: return .structuralDone
+        case .saskatchewan: return .claimed
         default: return .notStarted
         }
     }
@@ -565,14 +619,134 @@ public enum JurisdictionID: String, CaseIterable, Codable, Identifiable, Sendabl
         case .federal:
             return "50-block rules registry active (ITA, ETA, BIA, OAS, EI, CPP, CSFA, Criminal Code)"
         case .ontario:
-            return "Structural layer complete (Ontario Securities Act, OBCA); no rules registry yet"
+            return "Structural layer complete (Ontario statutes & regulations); findings & rules work open"
         case .alberta:
-            return "Structural layer complete (Alberta Securities Act, ABCA); no rules registry yet"
+            return "Structural layer complete (Alberta Acts & regulations); findings & rules work open"
         case .britishColumbia:
-            return "Structural layer complete (BC Securities Act, BCBCA); no rules registry yet"
+            return "Structural layer complete (BC CiviX XML); findings & rules work open"
+        case .manitoba:
+            return "Structural layer complete (Manitoba C.C.S.M. Acts & regulations, EN/FR)"
+        case .saskatchewan:
+            return "Claimed & in progress (Publications Saskatchewan Freelaw)"
         default:
-            return "Jurisdiction build not started yet (follows federal order)"
+            return "Jurisdiction build not started yet (claim in richardsondx/lean-canadian-law)"
         }
+    }
+}
+
+public struct JudgementQueueItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var kind: String
+    public var title: String
+    public var writer: String?
+    public var writerFamily: String?
+    public var sinceDate: String?
+    public var briefUrl: String?
+
+    public init(
+        id: String,
+        kind: String = "block",
+        title: String,
+        writer: String? = nil,
+        writerFamily: String? = nil,
+        sinceDate: String? = nil,
+        briefUrl: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.writer = writer
+        self.writerFamily = writerFamily
+        self.sinceDate = sinceDate
+        self.briefUrl = briefUrl
+    }
+}
+
+public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var claimText: String
+    public var repo: String
+    public var repoFullName: String
+    public var jurisdiction: String
+    public var reporterGithub: String?
+    public var reporterFamily: String?
+    public var status: String
+    public var issueNumber: Int?
+    public var issueUrl: String?
+    public var briefUrl: String?
+
+    public var uniqueKey: String { "\(repoFullName)#\(id)" }
+
+    public init(
+        id: String,
+        claimText: String,
+        repo: String = "lean-canadian-law",
+        repoFullName: String = "richardsondx/lean-canadian-law",
+        jurisdiction: String = "Federal",
+        reporterGithub: String? = nil,
+        reporterFamily: String? = nil,
+        status: String = "awaiting-validation",
+        issueNumber: Int? = nil,
+        issueUrl: String? = nil,
+        briefUrl: String? = nil
+    ) {
+        self.id = id
+        self.claimText = claimText
+        self.repo = repo
+        self.repoFullName = repoFullName
+        self.jurisdiction = jurisdiction
+        self.reporterGithub = reporterGithub
+        self.reporterFamily = reporterFamily
+        self.status = status
+        self.issueNumber = issueNumber
+        self.issueUrl = issueUrl
+        self.briefUrl = briefUrl
+    }
+}
+
+public struct SiteJurisdictionInfo: Codable, Equatable, Identifiable, Sendable {
+    public var slug: String
+    public var status: String
+    public var repoUrl: String?
+    public var claimedBy: String?
+    public var sectionsCount: Int?
+
+    public var id: String { slug }
+
+    public init(
+        slug: String,
+        status: String,
+        repoUrl: String? = nil,
+        claimedBy: String? = nil,
+        sectionsCount: Int? = nil
+    ) {
+        self.slug = slug
+        self.status = status
+        self.repoUrl = repoUrl
+        self.claimedBy = claimedBy
+        self.sectionsCount = sectionsCount
+    }
+}
+
+public struct SiteDataSnapshot: Equatable, Sendable {
+    public var generatedAt: String?
+    public var judgementQueue: [JudgementQueueItem]
+    public var findings: [SiteFindingItem]
+    public var jurisdictions: [SiteJurisdictionInfo]
+    public var blocks: [RulesBlock]
+
+    public init(
+        generatedAt: String? = nil,
+        judgementQueue: [JudgementQueueItem] = [],
+        findings: [SiteFindingItem] = [],
+        jurisdictions: [SiteJurisdictionInfo] = [],
+        blocks: [RulesBlock] = []
+    ) {
+        self.generatedAt = generatedAt
+        self.judgementQueue = judgementQueue
+        self.findings = findings
+        self.jurisdictions = jurisdictions
+        self.blocks = blocks
     }
 }
 
@@ -661,8 +835,12 @@ public enum AreaOfInterest: String, CaseIterable, Codable, Identifiable, Sendabl
 public enum WorkMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case prFeedbackAndClaims
     case crossFamilyJudging
+    case findingDetermination
     case claimAndEncode
+    case adversarialBilingual
     case flawFindings
+    case provincialBuilds
+    case billLinting
     case roadmapProposals
 
     public var id: String { rawValue }
@@ -670,25 +848,37 @@ public enum WorkMode: String, CaseIterable, Codable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .prFeedbackAndClaims: return "Protect Active Claims & PRs (48h Lease)"
-        case .crossFamilyJudging: return "Cross-Family Judging (Done Blocks)"
+        case .crossFamilyJudging: return "Judgement Queue & Cross-Family Judging"
+        case .findingDetermination: return "Finding Review & Fixes (Gates 3–4)"
         case .claimAndEncode: return "Claim & Encode Unclaimed Blocks"
-        case .flawFindings: return "Audit Published Outputs (Findings)"
-        case .roadmapProposals: return "Draft Scope / Machinery Proposals"
+        case .adversarialBilingual: return "Adversarial & Bilingual EN/FR Audits"
+        case .flawFindings: return "Audit Published Outputs (File Findings)"
+        case .provincialBuilds: return "Provincial & Territorial Structural Builds"
+        case .billLinting: return "Pending Bill Linting (L1–L3)"
+        case .roadmapProposals: return "Draft Scope & Machinery Proposals"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .prFeedbackAndClaims:
-            return "Highest priority: keep open claims renewed and respond to Steward PR reviews"
+            return "Highest priority: renew 48h claim leases and answer Steward reviews inside 48h"
         case .crossFamilyJudging:
-            return "No claim lease needed; judges done blocks with a different model family"
+            return "No claim needed; drains docs/judgement-queue.json and done blocks (Layers 0–7)"
+        case .findingDetermination:
+            return "Cross-family Gate 3 reproduction on open Findings and Gate 4 fix PRs"
         case .claimAndEncode:
-            return "Opens 1 Claim: <block-id> issue, encodes block, runs blind second reading, opens PR"
+            return "Opens Claim: <block-id>, drafts rules_<block>.py, blind 2nd reading, and PR"
+        case .adversarialBilingual:
+            return "Checks error-patterns (Layer 5), EN/FR Daoust parity, and disputing adjudications"
         case .flawFindings:
-            return "Checks published outputs and files verified findings with validation packs"
+            return "Samples federal or provincial outputs against official law & files validation packs"
+        case .provincialBuilds:
+            return "Claims unbuilt non-Quebec jurisdictions (licence gate first, Lean 4.23.0 structure)"
+        case .billLinting:
+            return "Runs tools/lint_bill.py checks on pending Parliament bills"
         case .roadmapProposals:
-            return "Prepares one-page proposals (e.g. CBCA or provincial Securities Acts)"
+            return "Prepares one-page layout or machinery proposals in CONTRIBUTING.md format"
         }
     }
 }
@@ -905,7 +1095,30 @@ public enum WorkBias: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+public enum SteeringPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case universal
+    case corporateTax
+    case personalBenefits
+    case criminalPublic
+    case provincialAudits
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .universal: return "Universal (All Project Work)"
+        case .corporateTax: return "Corporate & Tax"
+        case .personalBenefits: return "Personal & Benefits"
+        case .criminalPublic: return "Criminal & Public Law"
+        case .provincialAudits: return "Provincial & Audits"
+        case .custom: return "Custom"
+        }
+    }
+}
+
 public struct SteeringProfile: Codable, Equatable, Sendable {
+    public var steeringPreset: SteeringPreset
     public var workBias: WorkBias
     public var focusKeywords: [String]
     public var preferredActs: [String]
@@ -927,20 +1140,13 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         "Criminal Code (C-46)"
     ]
 
-    public static let defaultKeywords: [String] = [
-        "corporate", "dividend", "business", "securities", "insolvency", "capital"
-    ]
-
-    public static let defaultPreferredActs: [String] = [
-        "Income Tax Act (I-3.3)",
-        "Excise Tax Act (E-15)",
-        "Bankruptcy and Insolvency Act (B-3)"
-    ]
-
-    public static let defaultDirective = "Prioritize corporate tax, business/regulatory compliance, and commercial insolvency blocks. Note any intersections with CBCA or provincial Securities Acts in run summaries."
+    public static let defaultKeywords: [String] = []
+    public static let defaultPreferredActs: [String] = []
+    public static let defaultDirective = ""
     public static let defaultManagerRepoURL = "https://github.com/IntoTheDerk/lean-law-bar"
 
     enum CodingKeys: String, CodingKey {
+        case steeringPreset
         case workBias
         case focusKeywords
         case preferredActs
@@ -953,6 +1159,7 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
     }
 
     public init(
+        steeringPreset: SteeringPreset = .universal,
         workBias: WorkBias = .balanced,
         focusKeywords: [String] = SteeringProfile.defaultKeywords,
         preferredActs: [String] = SteeringProfile.defaultPreferredActs,
@@ -963,6 +1170,7 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         includeManagerLinkInIssuesAndPRs: Bool = true,
         managerRepoURL: String = SteeringProfile.defaultManagerRepoURL
     ) {
+        self.steeringPreset = steeringPreset
         self.workBias = workBias
         self.focusKeywords = focusKeywords
         self.preferredActs = preferredActs
@@ -976,6 +1184,7 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.steeringPreset = try c.decodeIfPresent(SteeringPreset.self, forKey: .steeringPreset) ?? .custom
         self.workBias = try c.decodeIfPresent(WorkBias.self, forKey: .workBias) ?? .balanced
         self.focusKeywords = try c.decodeIfPresent([String].self, forKey: .focusKeywords) ?? SteeringProfile.defaultKeywords
         self.preferredActs = try c.decodeIfPresent([String].self, forKey: .preferredActs) ?? SteeringProfile.defaultPreferredActs
@@ -985,6 +1194,69 @@ public struct SteeringProfile: Codable, Equatable, Sendable {
         self.openDraftPRsOnly = try c.decodeIfPresent(Bool.self, forKey: .openDraftPRsOnly) ?? false
         self.includeManagerLinkInIssuesAndPRs = try c.decodeIfPresent(Bool.self, forKey: .includeManagerLinkInIssuesAndPRs) ?? true
         self.managerRepoURL = try c.decodeIfPresent(String.self, forKey: .managerRepoURL) ?? SteeringProfile.defaultManagerRepoURL
+    }
+
+    public static func applyPreset(_ preset: SteeringPreset, to config: inout AppConfig) {
+        config.steeringProfile.steeringPreset = preset
+        switch preset {
+        case .universal:
+            config.selectedJurisdictions = [.federal]
+            config.areasOfInterest = AreaOfInterest.allCases
+            config.enabledWorkModes = [
+                .prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination,
+                .claimAndEncode, .adversarialBilingual
+            ]
+            config.steeringProfile.preferredActs = []
+            config.steeringProfile.focusKeywords = []
+            config.steeringProfile.steeringDirective = ""
+            config.steeringProfile.workBias = .balanced
+        case .corporateTax:
+            config.selectedJurisdictions = [.federal, .ontario, .alberta, .britishColumbia]
+            config.areasOfInterest = [.corporateBusinessTax, .securitiesCapitalMarkets, .gstHstExcise, .bankruptcyInsolvency]
+            config.enabledWorkModes = [
+                .prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination,
+                .claimAndEncode, .adversarialBilingual
+            ]
+            config.steeringProfile.preferredActs = [
+                "Income Tax Act (I-3.3)", "Excise Tax Act (E-15)", "Bankruptcy and Insolvency Act (B-3)"
+            ]
+            config.steeringProfile.focusKeywords = ["corporate", "dividend", "business", "securities", "insolvency", "capital"]
+            config.steeringProfile.steeringDirective = "Prioritize corporate tax, GST/HST, and commercial insolvency blocks."
+        case .personalBenefits:
+            config.selectedJurisdictions = [.federal]
+            config.areasOfInterest = [.personalTaxBenefits, .employmentInsurance, .cppOas, .studentLoans]
+            config.enabledWorkModes = [
+                .prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination, .claimAndEncode
+            ]
+            config.steeringProfile.preferredActs = [
+                "Income Tax Act (I-3.3)", "Employment Insurance Act (E-5.6)", "Old Age Security Act (O-9)",
+                "Canada Pension Plan (C-8)", "Canada Student Financial Assistance Act (S-22.7)"
+            ]
+            config.steeringProfile.focusKeywords = ["credit", "benefit", "pension", "allowance", "loan"]
+            config.steeringProfile.steeringDirective = ""
+        case .criminalPublic:
+            config.selectedJurisdictions = [.federal]
+            config.areasOfInterest = [.criminalCode]
+            config.enabledWorkModes = [
+                .prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination,
+                .claimAndEncode, .adversarialBilingual
+            ]
+            config.steeringProfile.preferredActs = ["Criminal Code (C-46)"]
+            config.steeringProfile.focusKeywords = ["offence", "defence", "sentencing", "procedure", "fault"]
+            config.steeringProfile.steeringDirective = ""
+        case .provincialAudits:
+            config.selectedJurisdictions = [.federal, .ontario, .alberta, .britishColumbia, .manitoba, .saskatchewan, .novaScotia]
+            config.areasOfInterest = AreaOfInterest.allCases
+            config.enabledWorkModes = [
+                .prFeedbackAndClaims, .findingDetermination, .crossFamilyJudging,
+                .provincialBuilds, .flawFindings
+            ]
+            config.steeringProfile.preferredActs = []
+            config.steeringProfile.focusKeywords = []
+            config.steeringProfile.steeringDirective = ""
+        case .custom:
+            break
+        }
     }
 }
 
@@ -1046,16 +1318,13 @@ public struct AppConfig: Codable, Equatable, Sendable {
             maxConcurrentProviders: 1,
             repoDirectory: defaultRepoDirectory(fileManager: fileManager),
             selectedJurisdictions: [.federal],
-            areasOfInterest: [
-                .corporateBusinessTax,
-                .securitiesCapitalMarkets,
-                .gstHstExcise,
-                .bankruptcyInsolvency
-            ],
+            areasOfInterest: AreaOfInterest.allCases,
             enabledWorkModes: [
                 .prFeedbackAndClaims,
                 .crossFamilyJudging,
-                .claimAndEncode
+                .findingDetermination,
+                .claimAndEncode,
+                .adversarialBilingual
             ],
             pinnedBlockID: nil,
             timezoneIdentifier: TimeZone.current.identifier,
@@ -1077,8 +1346,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         maxConcurrentProviders: Int = 1,
         repoDirectory: String = AppConfig.defaultRepoDirectory(),
         selectedJurisdictions: [JurisdictionID] = [.federal],
-        areasOfInterest: [AreaOfInterest] = [.corporateBusinessTax, .securitiesCapitalMarkets, .gstHstExcise, .bankruptcyInsolvency],
-        enabledWorkModes: [WorkMode] = [.prFeedbackAndClaims, .crossFamilyJudging, .claimAndEncode],
+        areasOfInterest: [AreaOfInterest] = AreaOfInterest.allCases,
+        enabledWorkModes: [WorkMode] = [.prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination, .claimAndEncode, .adversarialBilingual],
         pinnedBlockID: String? = nil,
         timezoneIdentifier: String = TimeZone.current.identifier,
         syncClaudeBurnDir: Bool = true,
@@ -1126,9 +1395,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         let rawJurisdictions = try c.decodeIfPresent([JurisdictionID].self, forKey: .selectedJurisdictions) ?? [.federal]
         self.selectedJurisdictions = rawJurisdictions.isEmpty ? [.federal] : rawJurisdictions
         self.areasOfInterest = try c.decodeIfPresent([AreaOfInterest].self, forKey: .areasOfInterest)
-            ?? [.corporateBusinessTax, .securitiesCapitalMarkets, .gstHstExcise, .bankruptcyInsolvency]
+            ?? AreaOfInterest.allCases
         self.enabledWorkModes = try c.decodeIfPresent([WorkMode].self, forKey: .enabledWorkModes)
-            ?? [.prFeedbackAndClaims, .crossFamilyJudging, .claimAndEncode]
+            ?? [.prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination, .claimAndEncode, .adversarialBilingual]
         self.pinnedBlockID = try c.decodeIfPresent(String.self, forKey: .pinnedBlockID)
         self.timezoneIdentifier = try c.decodeIfPresent(String.self, forKey: .timezoneIdentifier) ?? TimeZone.current.identifier
         self.syncClaudeBurnDir = try c.decodeIfPresent(Bool.self, forKey: .syncClaudeBurnDir) ?? true
@@ -1297,11 +1566,53 @@ public struct BlockVerification: Codable, Equatable, Sendable {
     public var who: String
     public var layer: String?
     public var date: String?
+    public var artifact: String?
+    public var notChecked: [String]
 
-    public init(who: String, layer: String? = nil, date: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case who
+        case layer
+        case date
+        case artifact
+        case notChecked
+        case notCheckedSnake = "not_checked"
+    }
+
+    public init(
+        who: String,
+        layer: String? = nil,
+        date: String? = nil,
+        artifact: String? = nil,
+        notChecked: [String] = []
+    ) {
         self.who = who
         self.layer = layer
         self.date = date
+        self.artifact = artifact
+        self.notChecked = notChecked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.who = try c.decodeIfPresent(String.self, forKey: .who) ?? ""
+        self.layer = try c.decodeIfPresent(String.self, forKey: .layer)
+        self.date = try c.decodeIfPresent(String.self, forKey: .date)
+        self.artifact = try c.decodeIfPresent(String.self, forKey: .artifact)
+        self.notChecked =
+            try c.decodeIfPresent([String].self, forKey: .notChecked)
+            ?? c.decodeIfPresent([String].self, forKey: .notCheckedSnake)
+            ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(who, forKey: .who)
+        try c.encodeIfPresent(layer, forKey: .layer)
+        try c.encodeIfPresent(date, forKey: .date)
+        try c.encodeIfPresent(artifact, forKey: .artifact)
+        if !notChecked.isEmpty {
+            try c.encode(notChecked, forKey: .notChecked)
+        }
     }
 }
 
@@ -1451,7 +1762,12 @@ public enum AssignmentKind: String, Codable, Sendable {
     case activeClaim
     case crossFamilyJudge
     case claimAndEncode
+    case findingDetermination
+    case findingFix
+    case adversarialBilingual
     case flawFinding
+    case provincialBuild
+    case billLint
     case roadmapProposal
 
     public var label: String {
@@ -1460,7 +1776,12 @@ public enum AssignmentKind: String, Codable, Sendable {
         case .activeClaim: return "Active Claim"
         case .crossFamilyJudge: return "Cross-Family Judge"
         case .claimAndEncode: return "Claim & Encode"
+        case .findingDetermination: return "Finding Review"
+        case .findingFix: return "Finding Fix"
+        case .adversarialBilingual: return "Adversarial EN/FR"
         case .flawFinding: return "Flaw Audit"
+        case .provincialBuild: return "Provincial Build"
+        case .billLint: return "Bill Lint"
         case .roadmapProposal: return "Proposal"
         }
     }
@@ -1475,6 +1796,11 @@ public struct WorkAssignment: Equatable, Sendable {
     public var claimIssueNumber: Int?
     public var prNumber: Int?
     public var existingHeadRef: String?
+    public var targetRepoSlug: String
+    public var briefURL: String?
+    public var findingIssueNumber: Int?
+    public var findingIssueURL: String?
+    public var statementHash: String?
 
     public init(
         kind: AssignmentKind,
@@ -1484,7 +1810,12 @@ public struct WorkAssignment: Equatable, Sendable {
         branchName: String,
         claimIssueNumber: Int? = nil,
         prNumber: Int? = nil,
-        existingHeadRef: String? = nil
+        existingHeadRef: String? = nil,
+        targetRepoSlug: String = "richardsondx/lean-canadian-law",
+        briefURL: String? = nil,
+        findingIssueNumber: Int? = nil,
+        findingIssueURL: String? = nil,
+        statementHash: String? = nil
     ) {
         self.kind = kind
         self.blockID = blockID
@@ -1494,6 +1825,11 @@ public struct WorkAssignment: Equatable, Sendable {
         self.claimIssueNumber = claimIssueNumber
         self.prNumber = prNumber
         self.existingHeadRef = existingHeadRef
+        self.targetRepoSlug = targetRepoSlug
+        self.briefURL = briefURL
+        self.findingIssueNumber = findingIssueNumber
+        self.findingIssueURL = findingIssueURL
+        self.statementHash = statementHash
     }
 }
 

@@ -12,6 +12,15 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
     private var cancellables: Set<AnyCancellable> = []
 
     static func main() {
+        let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--render-snapshots"), idx + 1 < args.count {
+            let outPath = args[idx + 1]
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            SnapshotRenderer.renderAll(to: URL(fileURLWithPath: outPath, isDirectory: true))
+            return
+        }
+
         let app = NSApplication.shared
         let delegate = LeanLawBarApp()
         app.delegate = delegate

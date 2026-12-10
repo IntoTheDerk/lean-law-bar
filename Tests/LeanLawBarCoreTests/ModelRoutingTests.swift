@@ -19,8 +19,10 @@ final class ModelRoutingTests: XCTestCase {
 
         ModelRouting.applyPreset(.quotaSaver, to: &cfg)
         XCTAssertEqual(cfg.efficiencyPreset, .quotaSaver)
-        XCTAssertEqual(cfg.providers[.gemini]?.modelOverride, "gemini-pro-orchestrator-argon")
+        XCTAssertEqual(cfg.providers[.gemini]?.modelOverride, "gemini-4-hydrogen-medium")
+        XCTAssertEqual(cfg.providers[.claude]?.modelOverride, "haiku")
         XCTAssertEqual(cfg.providers[.claude]?.effort, .low)
+        XCTAssertEqual(cfg.providers[.codex]?.modelOverride, "gpt-6-luna")
         XCTAssertEqual(cfg.providers[.codex]?.effort, .low)
 
         ModelRouting.applyPreset(.maxRigor, to: &cfg)
@@ -30,10 +32,29 @@ final class ModelRoutingTests: XCTestCase {
         XCTAssertEqual(cfg.providers[.codex]?.effort, .xhigh)
 
         ModelRouting.applyPreset(.balanced, to: &cfg)
-        XCTAssertEqual(cfg.providers[.gemini]?.strategy, .orchestrator)
+        XCTAssertEqual(cfg.providers[.gemini]?.strategy, .workerPlusAdvisor)
+        XCTAssertEqual(cfg.providers[.gemini]?.modelOverride, "gemini-4-hydrogen-high")
+        XCTAssertEqual(cfg.providers[.gemini]?.advisorModel, "gemini-4-neon-high")
         XCTAssertEqual(cfg.providers[.claude]?.strategy, .workerPlusAdvisor)
-        XCTAssertEqual(cfg.providers[.claude]?.modelOverride, "sonnet")
-        XCTAssertEqual(cfg.providers[.claude]?.advisorModel, "opus")
+        XCTAssertEqual(cfg.providers[.claude]?.modelOverride, "haiku")
+        XCTAssertEqual(cfg.providers[.claude]?.advisorModel, "sonnet")
+        XCTAssertEqual(cfg.providers[.codex]?.strategy, .workerPlusAdvisor)
+        XCTAssertEqual(cfg.providers[.codex]?.modelOverride, "gpt-6-luna")
+        XCTAssertEqual(cfg.providers[.codex]?.advisorModel, "gpt-6.2-sol")
+    }
+
+    func testParseCodexModelsCacheFiltersVisibleEntries() {
+        let json = """
+        {
+          "models": [
+            {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list"},
+            {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list"},
+            {"slug": "gpt-reserve", "display_name": "GPT-Reserve", "visibility": "hide"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let entries = ModelRouting.parseCodexModelsCache(json)
+        XCTAssertEqual(entries.map(\.id), ["", "gpt-6-luna", "gpt-6.2-sol"])
     }
 
     func testRoleOverrideAndClaudeAgentsJSONAndCrossFamilyAdvisor() {
@@ -55,15 +76,28 @@ final class ModelRoutingTests: XCTestCase {
             config: cfg,
             underPaceProviders: [.claude, .gemini]
         )
-        // Balanced preset sets judging override -> opus / high
-        XCTAssertEqual(claudePlan.primaryModel, "opus")
+        // Balanced preset sets judging override -> sonnet / high and haiku + sonnet advisor
+        XCTAssertEqual(claudePlan.primaryModel, "sonnet")
         XCTAssertEqual(claudePlan.primaryEffort, .high)
         XCTAssertEqual(claudePlan.secondReaderProvider, .gemini)
         XCTAssertNotNil(claudePlan.claudeAgentsJSON)
         let agentsData = claudePlan.claudeAgentsJSON!.data(using: .utf8)!
         let agentsObj = try! JSONSerialization.jsonObject(with: agentsData) as! [String: [String: String]]
-        XCTAssertEqual(agentsObj["legal-advisor"]?["model"], "opus")
-        XCTAssertEqual(agentsObj["blind-second-reader"]?["model"], "opus")
+        XCTAssertEqual(agentsObj["legal-advisor"]?["model"], "sonnet")
+        XCTAssertEqual(agentsObj["blind-second-reader"]?["model"], "sonnet")
+
+        let encodePlan = ModelRouting.resolveExecutionPlan(
+            for: .claude,
+            assignment: nil,
+            config: cfg
+        )
+        XCTAssertEqual(encodePlan.shortBadgeLabel, "Haiku · Sonnet advisor")
+
+        let geminiPlan = ModelRouting.resolveExecutionPlan(for: .gemini, assignment: nil, config: cfg)
+        XCTAssertEqual(geminiPlan.shortBadgeLabel, "Hydrogen · Neon advisor")
+
+        let codexPlan = ModelRouting.resolveExecutionPlan(for: .codex, assignment: nil, config: cfg)
+        XCTAssertEqual(codexPlan.shortBadgeLabel, "Luna · Sol advisor")
     }
 
     func testBackwardCompatibleV1ConfigDecoding() throws {

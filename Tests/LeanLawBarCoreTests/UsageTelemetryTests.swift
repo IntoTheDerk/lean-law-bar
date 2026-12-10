@@ -87,7 +87,8 @@ final class UsageTelemetryTests: XCTestCase {
         """
         try jsonl.write(to: proj.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
 
-        var cfg = ProviderConfig.defaultConfig(for: .claude) // 20M budget
+        var cfg = ProviderConfig.defaultConfig(for: .claude)
+        cfg.weeklyBudgetUnits = 20_000_000 // explicit 20M synthetic budget
         let snapUncal = UsageTelemetry.scanClaudeUsage(projectsDir: tmp, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: tmp.appendingPathComponent("missing-bridge.json"))
         XCTAssertEqual(snapUncal.burnPct, 10.0, accuracy: 0.05) // 2M / 20M = 10%
         XCTAssertEqual(snapUncal.source, .localTokenLog)
@@ -124,7 +125,8 @@ final class UsageTelemetryTests: XCTestCase {
         """
         try freshBridge.write(to: bridgeURL, atomically: true, encoding: .utf8)
 
-        let cfg = ProviderConfig.defaultConfig(for: .claude)
+        var cfg = ProviderConfig.defaultConfig(for: .claude)
+        cfg.weeklyBudgetUnits = 20_000_000
         let liveSnap = UsageTelemetry.scanClaudeUsage(projectsDir: proj, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: bridgeURL)
         XCTAssertEqual(liveSnap.source, .liveServerQuota)
         XCTAssertEqual(liveSnap.burnPct, 42.5, accuracy: 0.01)
@@ -142,5 +144,60 @@ final class UsageTelemetryTests: XCTestCase {
         let fallbackSnap = UsageTelemetry.scanClaudeUsage(projectsDir: proj, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: bridgeURL)
         XCTAssertEqual(fallbackSnap.source, .localTokenLog)
         XCTAssertEqual(fallbackSnap.burnPct, 10.0, accuracy: 0.05)
+    }
+
+    func testScanClaudeUsageExtractsLivePlanWindowsFromSessionJSONL() throws {
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let now = UsageTelemetry.parseISO8601("2026-12-10T17:00:00Z")!
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("claude-plan-jsonl-\(UUID().uuidString)")
+        let proj = tmp.appendingPathComponent("proj1", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let innerPayload = #"{"plan":{"status":"ok","plan":"Ultra","windows":[{"label":"Weekly · all models","percentUsed":30,"resetsAt":"2026-12-11T09:00:00.126Z"}]}}"#
+        let outerObj: [String: Any] = [
+            "timestamp": "2026-12-10T16:27:34.222Z",
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": [
+                    [
+                        "type": "tool_result",
+                        "content": [
+                            ["type": "text", "text": innerPayload]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let lineData = try JSONSerialization.data(withJSONObject: outerObj)
+        var fileData = lineData
+        fileData.append(Data("\n".utf8))
+        try fileData.write(to: proj.appendingPathComponent("session.jsonl"))
+
+        let cfg = ProviderConfig.defaultConfig(for: .claude)
+        let snap = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmp,
+            providerConfig: cfg,
+            timeZone: tz,
+            now: now,
+            bridgeURL: tmp.appendingPathComponent("missing-bridge.json")
+        )
+        XCTAssertEqual(snap.source, .liveServerQuota)
+        XCTAssertEqual(snap.burnPct, 30.0, accuracy: 0.05)
+        XCTAssertGreaterThan(snap.elapsedPct, 85.0)
+        XCTAssertTrue(snap.detailLine.contains("Claude Ultra"))
+
+        // Expired reset window resets to 0.0%
+        let afterReset = UsageTelemetry.parseISO8601("2026-12-11T10:00:00Z")!
+        let resetSnap = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmp,
+            providerConfig: cfg,
+            timeZone: tz,
+            now: afterReset,
+            bridgeURL: tmp.appendingPathComponent("missing-bridge.json")
+        )
+        XCTAssertEqual(resetSnap.source, .liveServerQuota)
+        XCTAssertEqual(resetSnap.burnPct, 0.0, accuracy: 0.01)
     }
 }
