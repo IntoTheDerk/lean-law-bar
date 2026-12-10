@@ -8,6 +8,8 @@ public final class ConfigStore {
     public let worktreesDirectory: URL
     public let adoptedWIPDirectory: URL
     public let promptsDirectory: URL
+    public let shimsDirectory: URL
+    public let locksDirectory: URL
     public let claudeUsageBridgeURL: URL
     private let fileManager: FileManager
 
@@ -22,6 +24,8 @@ public final class ConfigStore {
         self.worktreesDirectory = baseDirectory.appendingPathComponent("worktrees", isDirectory: true)
         self.adoptedWIPDirectory = baseDirectory.appendingPathComponent("adopted-wip", isDirectory: true)
         self.promptsDirectory = baseDirectory.appendingPathComponent("prompts", isDirectory: true)
+        self.shimsDirectory = baseDirectory.appendingPathComponent("bin", isDirectory: true)
+        self.locksDirectory = baseDirectory.appendingPathComponent("locks", isDirectory: true)
         self.claudeUsageBridgeURL = baseDirectory.appendingPathComponent("claude-usage-bridge.json", isDirectory: false)
         self.fileManager = fileManager
     }
@@ -33,7 +37,7 @@ public final class ConfigStore {
     }
 
     public func ensureDirectories() throws {
-        for dir in [baseDirectory, logsDirectory, worktreesDirectory, adoptedWIPDirectory, promptsDirectory] {
+        for dir in [baseDirectory, logsDirectory, worktreesDirectory, adoptedWIPDirectory, promptsDirectory, shimsDirectory, locksDirectory] {
             if !fileManager.fileExists(atPath: dir.path) {
                 try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
             }

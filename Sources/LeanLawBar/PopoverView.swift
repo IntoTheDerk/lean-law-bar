@@ -252,6 +252,9 @@ struct PopoverView: View {
     private var headerSubtitle: String {
         if !controller.activeRuns.isEmpty {
             let summary = controller.activeRunSummaryText
+            if controller.concurrencyPlan.isDraining {
+                return "Running \(controller.activeRuns.count) (draining → \(controller.concurrencyPlan.effectiveGlobalTarget)): \(summary)"
+            }
             return controller.activeRuns.count > 1
                 ? "Running \(controller.activeRuns.count): \(summary)"
                 : "Running: \(summary)"
@@ -892,6 +895,12 @@ private struct AutoDragAndActivityCard: View {
                     .fill(BrandTheme.line)
                     .frame(height: 1)
 
+                liveConcurrencyRow
+
+                Rectangle()
+                    .fill(BrandTheme.line)
+                    .frame(height: 1)
+
                 Button(action: onOpenActivity) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
@@ -925,6 +934,130 @@ private struct AutoDragAndActivityCard: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(metricsText). Open Activity tab.")
             }
+        }
+    }
+
+    private var liveConcurrencyRow: some View {
+        let plan = controller.concurrencyPlan
+        let active = controller.activeRuns.count
+        let configured = controller.config.maxConcurrentProviders
+        let autoScale = controller.config.autoScaleConcurrency
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+                workersStepperCluster(active: active, configured: configured, plan: plan)
+                autoScaleToggleButton(autoScale: autoScale)
+                Spacer(minLength: 4)
+                concurrencyStatusTail(plan: plan)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    workersStepperCluster(active: active, configured: configured, plan: plan)
+                    autoScaleToggleButton(autoScale: autoScale)
+                    Spacer()
+                }
+                concurrencyStatusTail(plan: plan)
+            }
+        }
+    }
+
+    private func workersStepperCluster(active: Int, configured: Int, plan: ConcurrencyPlan) -> some View {
+        let ts = BrandTheme.typeScale(dynamicTypeSize)
+        return HStack(spacing: 4) {
+            Text("Workers")
+                .font(.system(size: 10.5 * ts, weight: .semibold))
+                .foregroundStyle(BrandTheme.ink)
+
+            Button {
+                controller.setGlobalMaxConcurrency(configured - 1)
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(BrandTheme.surfaceStrong, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .disabled(configured <= 1)
+            .help("Scale down max concurrent workers (excess active runs drain gracefully)")
+
+            Text("\(active)/\(configured)")
+                .font(.system(size: 10.5 * ts, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(plan.isDraining ? BrandTheme.amberText : BrandTheme.ink)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(BrandTheme.line, lineWidth: 1))
+
+            Button {
+                controller.setGlobalMaxConcurrency(configured + 1)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(BrandTheme.surfaceStrong, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .disabled(configured >= 12)
+            .help("Scale up max concurrent workers immediately")
+        }
+    }
+
+    private func autoScaleToggleButton(autoScale: Bool) -> some View {
+        Button {
+            controller.toggleAutoScaleConcurrency()
+        } label: {
+            Text(autoScale ? "Auto ✓" : "Manual")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(autoScale ? BrandTheme.emeraldText : BrandTheme.inkSoft)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    autoScale ? BrandTheme.emeraldFill.opacity(0.14) : BrandTheme.surfaceStrong,
+                    in: RoundedRectangle(cornerRadius: 4)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(autoScale ? BrandTheme.emeraldFill.opacity(0.32) : BrandTheme.line, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(autoScale
+            ? "Auto-scaling ON: ramps workers up on spare quota and tapers before 5h/weekly limits"
+            : "Manual concurrency: always runs up to configured worker caps when under pace")
+    }
+
+    @ViewBuilder
+    private func concurrencyStatusTail(plan: ConcurrencyPlan) -> some View {
+        if plan.isDraining {
+            HStack(spacing: 4) {
+                BrandPill(
+                    text: "Draining → \(plan.effectiveGlobalTarget)",
+                    foreground: BrandTheme.amberText,
+                    background: BrandTheme.amberBg,
+                    border: BrandTheme.amberFill.opacity(0.32)
+                )
+                Button("Trim") {
+                    controller.checkpointAndTrimDrainingRuns()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Checkpoint worktrees & stop excess draining runs now")
+            }
+        } else if plan.hostThrottled {
+            BrandPill(
+                text: "CPU Guard",
+                foreground: BrandTheme.amberText,
+                background: BrandTheme.amberBg,
+                border: BrandTheme.amberFill.opacity(0.32)
+            )
+            .help(plan.hostLoadReason ?? "Host CPU load high — pausing new spawns until load drops")
+        } else if controller.config.autoScaleConcurrency && plan.effectiveGlobalTarget < controller.config.maxConcurrentProviders && controller.config.masterEnabled {
+            Text("Target \(plan.effectiveGlobalTarget)")
+                .font(.system(size: 9.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(BrandTheme.inkSoft)
         }
     }
 
@@ -1094,6 +1227,7 @@ private struct ProviderCardView: View {
 
             // Active Run Bars (shown whenever one or more workers are executing on this provider)
             ForEach(providerRuns) { activeRun in
+                let isDraining = controller.isRunDraining(activeRun.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         ProgressView()
@@ -1102,7 +1236,23 @@ private struct ProviderCardView: View {
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(BrandTheme.ink)
                             .lineLimit(1)
+                        if isDraining {
+                            BrandPill(
+                                text: "Draining",
+                                foreground: BrandTheme.amberText,
+                                background: BrandTheme.amberBg,
+                                border: BrandTheme.amberFill.opacity(0.32)
+                            )
+                        }
                         Spacer(minLength: 4)
+                        if isDraining {
+                            Button("Save & Stop") {
+                                controller.checkpointAndStopRun(id: activeRun.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Save .leanlawbar-handoff.md checkpoint & stop this excess worker")
+                        }
                         Button("Log") {
                             controller.openLogFile(path: activeRun.logFilePath)
                         }
@@ -1164,14 +1314,51 @@ private struct ProviderCardView: View {
                         }
                     }
 
-                    if pcfg.maxConcurrentRuns > 1 || !providerRuns.isEmpty {
-                        HStack(spacing: 6) {
-                            Text("Slots: \(providerRuns.count)/\(pcfg.maxConcurrentRuns) active")
-                                .font(.system(size: 10, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(BrandTheme.inkSoft)
-                            Spacer()
+                    let pTarget = controller.concurrencyPlan.providerTargets[provider]
+                    HStack(spacing: 6) {
+                        Text("Workers: \(providerRuns.count)/\(pcfg.maxConcurrentRuns)")
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(BrandTheme.inkSoft)
+
+                        Button {
+                            controller.setProviderMaxConcurrency(provider, pcfg.maxConcurrentRuns - 1)
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .frame(width: 16, height: 16)
+                                .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 4))
                         }
+                        .buttonStyle(.plain)
+                        .disabled(pcfg.maxConcurrentRuns <= 1)
+
+                        Button {
+                            controller.setProviderMaxConcurrency(provider, pcfg.maxConcurrentRuns + 1)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .frame(width: 16, height: 16)
+                                .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(pcfg.maxConcurrentRuns >= 8)
+
+                        if let pTarget {
+                            if controller.config.autoScaleConcurrency && controller.config.masterEnabled && pTarget.effectiveTarget != pcfg.maxConcurrentRuns {
+                                Text("· \(pTarget.reason)")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                    .lineLimit(1)
+                            }
+                            if pTarget.drainingCount > 0 {
+                                Button("Trim \(pTarget.drainingCount)") {
+                                    controller.checkpointAndTrimDrainingRuns(provider: provider)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        Spacer()
                     }
 
                     if showCalibrateInline {

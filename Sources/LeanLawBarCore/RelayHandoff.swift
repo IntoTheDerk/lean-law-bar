@@ -5,6 +5,7 @@ public enum RelayTriggerReason: String, Codable, Equatable, Sendable {
     case timedOut
     case quotaCapReached
     case partialProgressError
+    case pausedScaleDown
 
     public var label: String {
         switch self {
@@ -12,6 +13,7 @@ public enum RelayTriggerReason: String, Codable, Equatable, Sendable {
         case .timedOut: return "Watchdog timeout"
         case .quotaCapReached: return "Quota reserve / 5h ceiling hit"
         case .partialProgressError: return "Interrupted after partial progress"
+        case .pausedScaleDown: return "Paused (concurrency scale-down / checkpoint)"
         }
     }
 }
@@ -254,6 +256,61 @@ public enum RelayHandoff {
         ```text
         \(tailBlock)
         ```
+        """
+    }
+
+    /// Renders a local checkpoint briefing when a run is paused or trimmed during scale-down.
+    public static func renderPauseCheckpointMarkdown(
+        provider: ProviderID,
+        modelLabel: String,
+        assignment: WorkAssignment,
+        worktreePath: String,
+        statusShort: String,
+        diffStat: String,
+        aheadCommits: String,
+        recentLogLines: [String],
+        reason: String
+    ) -> String {
+        let statusBlock = statusShort.isEmpty ? "(clean working tree)" : statusShort
+        let diffBlock = diffStat.isEmpty ? "(no unstaged diffstat)" : diffStat
+        let aheadBlock = aheadCommits.isEmpty ? "(no local commits ahead yet)" : aheadCommits
+        let tailBlock = recentLogLines.isEmpty
+            ? "(no terminal output captured)"
+            : recentLogLines.suffix(15).joined(separator: "\n")
+
+        return """
+        # LeanLawBar Paused Run Checkpoint
+
+        - Assignment: \(assignment.kind.label) (`\(assignment.blockID)`) — \(assignment.blockTitle)
+        - Target repo: `\(assignment.targetRepoSlug)`
+        - Branch: `\(assignment.branchName)`
+        - Worktree: `\(worktreePath)`
+        - Previous worker: \(provider.displayName) (\(modelLabel))
+        - Paused reason: \(reason)
+
+        ## Existing Local Commits Ahead of Base
+        ```text
+        \(aheadBlock)
+        ```
+
+        ## Working Tree Status
+        ```text
+        \(statusBlock)
+        ```
+
+        ## Diff Stat
+        ```text
+        \(diffBlock)
+        ```
+
+        ## Recent Tail Output
+        ```text
+        \(tailBlock)
+        ```
+
+        ## Resume Instructions
+        - Inspect `git status`, `git diff`, and commits ahead before redoing completed work.
+        - Delete `\(handoffFileName)` once caught up and finish the remaining verification & PR steps cleanly.
         """
     }
 

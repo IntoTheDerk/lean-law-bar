@@ -84,6 +84,7 @@ public final class PromptStore {
             - Work ONLY inside this isolated git worktree on branch `{{branch_name}}` (repo `{{target_repo}}`). Never modify `main`, never force-push, and never edit `lean-toolchain` or generated files under `Gen/`, `CaLaw/Index.lean`, or `CaLaw/Acts|Regs/`.
             - Never use `sorry` or `native_decide` anywhere in `CaLaw/` or `Rules/`. Never weaken any check to make it pass.
             - Ensure `$HOME/.elan/bin` is on `PATH` when invoking `lake` or `lean`.
+            - Build hygiene: `.lake` is pre-seeded via copy-on-write; prefer targeted `lake env lean <file>` checks while iterating and run full `lake build CaLaw` only once before finalizing/PR.
             - NEVER add AI model/agent attribution (`Co-Authored-By:` or `Generated with ...`) to git commits or PR trailers; record model family/version only inside `docs/rules-blocks.json`, `verifications/`, or issue/PR bodies as required by the project.
             - Verdicts and fixes MUST travel in separate pull requests.
             - Efficiency rule: run deterministic checks (`check_golden.py`, `check_counts.py`, `accounting.py`, `comparators.py`, `boundary.py`, `lake`) before escalating ambiguity.

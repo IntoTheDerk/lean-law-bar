@@ -134,8 +134,37 @@ struct ActivityTabView: View {
                         .padding(.vertical, 2)
                 }
 
+                if controller.concurrencyPlan.isDraining {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.right.circle.fill")
+                            .foregroundStyle(BrandTheme.amberFill)
+                            .font(.system(size: 11.5))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Draining \(controller.concurrencyPlan.excessCount) excess worker(s) → target \(controller.concurrencyPlan.effectiveGlobalTarget)")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+                            Text("Active turns finish gracefully without wasted tokens, or save a checkpoint now.")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                        }
+                        Spacer()
+                        Button("Trim Now") {
+                            controller.checkpointAndTrimDrainingRuns()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(7)
+                    .background(BrandTheme.amberBg, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                            .stroke(BrandTheme.amberFill.opacity(0.32), lineWidth: 1)
+                    )
+                }
+
                 // 1. Live running agent sessions
                 ForEach(controller.activeRunsList) { run in
+                    let isDraining = controller.isRunDraining(run.id)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             ProgressView()
@@ -144,6 +173,14 @@ struct ActivityTabView: View {
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(1)
+                            if isDraining {
+                                BrandPill(
+                                    text: "Draining",
+                                    foreground: BrandTheme.amberText,
+                                    background: BrandTheme.amberBg,
+                                    border: BrandTheme.amberFill.opacity(0.32)
+                                )
+                            }
                             Spacer()
                             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                                 Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
@@ -151,6 +188,12 @@ struct ActivityTabView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(BrandTheme.inkSoft)
                             }
+                            Button("Save") {
+                                controller.checkpointAndStopRun(id: run.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Write .leanlawbar-handoff.md checkpoint & stop gracefully")
                             Button("Log") {
                                 controller.openLogFile(path: run.logFilePath)
                             }

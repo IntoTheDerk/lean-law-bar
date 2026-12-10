@@ -243,12 +243,55 @@ struct SettingsTabView: View {
                                 "\(controller.config.maxConcurrentProviders)",
                                 value: Binding(
                                     get: { controller.config.maxConcurrentProviders },
-                                    set: { val in controller.updateConfig { $0.maxConcurrentProviders = val } }
+                                    set: { val in controller.setGlobalMaxConcurrency(val) }
                                 ),
                                 in: 1...12,
                                 step: 1
                             )
                             .font(.system(size: 11))
+                            .monospacedDigit()
+                        }
+
+                        Toggle("Auto-scale workers to maximize spare quota", isOn: Binding(
+                            get: { controller.config.autoScaleConcurrency },
+                            set: { _ in controller.toggleAutoScaleConcurrency() }
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
+
+                        Toggle("Host CPU load guard (pause new spawns under heavy load)", isOn: Binding(
+                            get: { controller.config.hostLoadGuardEnabled },
+                            set: { val in controller.updateConfig { $0.hostLoadGuardEnabled = val } }
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(BrandTheme.ink)
+
+                        Text(String(
+                            format: "Host: %d cores · %.0f GB RAM · load %.1f / %.1f soft cap",
+                            controller.hostMetrics.logicalCores,
+                            controller.hostMetrics.physicalMemoryGB,
+                            controller.hostMetrics.loadAvg1m,
+                            controller.hostMetrics.softLoadLimit
+                        ))
+                        .font(.system(size: 9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(controller.concurrencyPlan.hostThrottled ? BrandTheme.amberText : BrandTheme.inkSoft)
+
+                        HStack {
+                            Text("Max parallel Lean builds")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Stepper(
+                                "\(controller.config.maxConcurrentLakeBuilds)",
+                                value: Binding(
+                                    get: { controller.config.maxConcurrentLakeBuilds },
+                                    set: { val in controller.updateConfig { $0.maxConcurrentLakeBuilds = val } }
+                                ),
+                                in: 1...4,
+                                step: 1
+                            )
+                            .font(.system(size: 10.5))
                             .monospacedDigit()
                         }
 
@@ -451,15 +494,9 @@ struct SettingsTabView: View {
                                         "\(pcfg.maxConcurrentRuns)",
                                         value: Binding(
                                             get: { pcfg.maxConcurrentRuns },
-                                            set: { val in
-                                                controller.updateConfig { cfg in
-                                                    var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
-                                                    p.maxConcurrentRuns = val
-                                                    cfg.providers[provider] = p
-                                                }
-                                            }
+                                            set: { val in controller.setProviderMaxConcurrency(provider, val) }
                                         ),
-                                        in: 1...6,
+                                        in: 1...8,
                                         step: 1
                                     )
                                     .font(.system(size: 10.5))

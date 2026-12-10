@@ -56,18 +56,116 @@ final class ActiveProcessHandle: @unchecked Sendable {
         }
     }
 
-    func terminateNow() {
+    func terminateNow(waitSync: Bool = false) {
         lock.lock()
         cancelled = true
         let proc = process
         lock.unlock()
         guard let proc, proc.isRunning else { return }
-        proc.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-            if proc.isRunning {
-                kill(proc.processIdentifier, SIGKILL)
+        Self.terminateProcessTree(rootPID: proc.processIdentifier, waitSync: waitSync)
+    }
+
+    static func descendantPIDs(of rootPID: pid_t) -> [pid_t] {
+        let psRes = ShellHelper.runSync(
+            executable: "/bin/ps",
+            arguments: ["-axo", "pid=,ppid="],
+            timeoutSeconds: 3
+        )
+        guard psRes.succeeded else { return [] }
+
+        var childrenByParent: [pid_t: [pid_t]] = [:]
+        for line in psRes.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2,
+                  let pidVal = Int32(parts[0]),
+                  let ppidVal = Int32(parts[1]) else {
+                continue
+            }
+            childrenByParent[ppidVal, default: []].append(pidVal)
+        }
+
+        // BFS then reverse so child leaves are signaled before parents
+        var ordered: [pid_t] = []
+        var visited: Set<pid_t> = [rootPID]
+        var queue: [pid_t] = childrenByParent[rootPID] ?? []
+        var idx = 0
+        while idx < queue.count {
+            let pid = queue[idx]
+            idx += 1
+            guard visited.insert(pid).inserted else { continue }
+            ordered.append(pid)
+            if let next = childrenByParent[pid] {
+                queue.append(contentsOf: next)
             }
         }
+        return ordered.reversed()
+    }
+
+    static func terminateProcessTree(rootPID: pid_t, waitSync: Bool = false) {
+        guard rootPID > 1 else { return }
+        let descendants = descendantPIDs(of: rootPID)
+        for pid in descendants {
+            Darwin.kill(pid, SIGTERM)
+        }
+        Darwin.kill(rootPID, SIGTERM)
+
+        let killSurvivors = {
+            let remaining = descendantPIDs(of: rootPID)
+            for pid in remaining {
+                Darwin.kill(pid, SIGKILL)
+            }
+            if Darwin.kill(rootPID, 0) == 0 {
+                Darwin.kill(rootPID, SIGKILL)
+            }
+        }
+
+        if waitSync {
+            Thread.sleep(forTimeInterval: 0.6)
+            killSurvivors()
+        } else {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6) {
+                killSurvivors()
+            }
+        }
+    }
+}
+
+private actor RepoPreparationCoordinator {
+    static let shared = RepoPreparationCoordinator()
+    private var activeRepos: Set<String> = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var lastUpstreamFetchByRepo: [String: Date] = [:]
+
+    func acquire(repoKey: String) async {
+        while activeRepos.contains(repoKey) {
+            await withCheckedContinuation { cont in
+                waiters[repoKey, default: []].append(cont)
+            }
+        }
+        activeRepos.insert(repoKey)
+    }
+
+    func release(repoKey: String) {
+        activeRepos.remove(repoKey)
+        if var list = waiters[repoKey], !list.isEmpty {
+            let next = list.removeFirst()
+            if list.isEmpty {
+                waiters.removeValue(forKey: repoKey)
+            } else {
+                waiters[repoKey] = list
+            }
+            next.resume()
+        }
+    }
+
+    func shouldFetchUpstream(repoKey: String, force: Bool) -> Bool {
+        if force { return true }
+        guard let last = lastUpstreamFetchByRepo[repoKey] else { return true }
+        return Date().timeIntervalSince(last) >= 30.0
+    }
+
+    func markUpstreamFetched(repoKey: String) {
+        lastUpstreamFetchByRepo[repoKey] = Date()
     }
 }
 
@@ -88,6 +186,12 @@ enum AgentRunner {
             } catch {
                 return .failure(error as NSError)
             }
+        }
+
+        let repoLockKey = URL(fileURLWithPath: repoDirectory, isDirectory: true).standardizedFileURL.path
+        await RepoPreparationCoordinator.shared.acquire(repoKey: repoLockKey)
+        defer {
+            Task { await RepoPreparationCoordinator.shared.release(repoKey: repoLockKey) }
         }
 
         // Route non-federal targets (e.g. lean-ontario-law, lean-alberta-law) into a clean sibling clone
@@ -121,11 +225,21 @@ enum AgentRunner {
             effectiveRepoDir = siblingDir.path
         }
 
-        let fetchRes = await ShellHelper.run(
-            executable: "git",
-            arguments: ["-C", effectiveRepoDir, "fetch", "upstream"],
-            timeoutSeconds: 60
-        )
+        let fetchKey = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).standardizedFileURL.path
+        let forceFetch = (assignment.kind == .prFeedback)
+        let fetchRes: ShellResult
+        if await RepoPreparationCoordinator.shared.shouldFetchUpstream(repoKey: fetchKey, force: forceFetch) {
+            fetchRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "fetch", "upstream"],
+                timeoutSeconds: 60
+            )
+            if fetchRes.succeeded {
+                await RepoPreparationCoordinator.shared.markUpstreamFetched(repoKey: fetchKey)
+            }
+        } else {
+            fetchRes = ShellResult(exitCode: 0, stdout: "", stderr: "", timedOut: false)
+        }
         if !fetchRes.succeeded || assignment.kind == .prFeedback {
             _ = await ShellHelper.run(
                 executable: "git",
@@ -171,6 +285,10 @@ enum AgentRunner {
            fm.fileExists(atPath: reusablePath) {
             await linkSrcDataIfNeeded(
                 repoSlug: repoSlug,
+                effectiveRepoDir: effectiveRepoDir,
+                worktreePath: reusablePath
+            )
+            await seedLakeCacheIfNeeded(
                 effectiveRepoDir: effectiveRepoDir,
                 worktreePath: reusablePath
             )
@@ -229,6 +347,10 @@ enum AgentRunner {
             if checkRes.succeeded {
                 await linkSrcDataIfNeeded(
                     repoSlug: repoSlug,
+                    effectiveRepoDir: effectiveRepoDir,
+                    worktreePath: worktreeURL.path
+                )
+                await seedLakeCacheIfNeeded(
                     effectiveRepoDir: effectiveRepoDir,
                     worktreePath: worktreeURL.path
                 )
@@ -340,9 +462,13 @@ enum AgentRunner {
             ))
         }
 
-        // Link gitignored src-data into federal worktree so XML & cache.json are immediately available without re-downloading 340 MB
+        // Link gitignored src-data and clone CoW .lake cache into worktree so builds stay incremental
         await linkSrcDataIfNeeded(
             repoSlug: repoSlug,
+            effectiveRepoDir: effectiveRepoDir,
+            worktreePath: worktreeURL.path
+        )
+        await seedLakeCacheIfNeeded(
             effectiveRepoDir: effectiveRepoDir,
             worktreePath: worktreeURL.path
         )
@@ -872,6 +998,118 @@ enum AgentRunner {
         }
     }
 
+    static func lakeShimScript(shimsDirPath: String) -> String {
+        """
+        #!/bin/sh
+        # LeanLawBar host-safe lake build gate (prevents concurrent OOM/load stampedes)
+        SHIM_DIR="\(shimsDirPath)"
+        REAL_LAKE=""
+        if [ -x "$HOME/.elan/bin/lake" ]; then
+          REAL_LAKE="$HOME/.elan/bin/lake"
+        else
+          OLD_IFS="$IFS"
+          IFS=:
+          for d in $PATH; do
+            [ -z "$d" ] && continue
+            [ "$d" = "$SHIM_DIR" ] && continue
+            if [ -x "$d/lake" ]; then
+              REAL_LAKE="$d/lake"
+              break
+            fi
+          done
+          IFS="$OLD_IFS"
+        fi
+        if [ -z "$REAL_LAKE" ]; then
+          echo "LeanLawBar lake shim: real lake binary not found" >&2
+          exit 127
+        fi
+
+        case "${1:-}" in
+          --version|--help|-h|check-build|check-test|check-lint|scripts|translate-config)
+            exec "$REAL_LAKE" "$@"
+            ;;
+        esac
+
+        LOCK_BASE="${LEANLAWBAR_LAKE_LOCK_DIR:-$HOME/Library/Application Support/LeanLawBar/locks}/lake"
+        mkdir -p "$LOCK_BASE" 2>/dev/null || true
+        MAX_SLOTS="${LEANLAWBAR_MAX_LAKE_BUILDS:-1}"
+        case "$MAX_SLOTS" in
+          ''|*[!0-9]*) MAX_SLOTS=1 ;;
+        esac
+        [ "$MAX_SLOTS" -lt 1 ] && MAX_SLOTS=1
+        [ "$MAX_SLOTS" -gt 4 ] && MAX_SLOTS=4
+
+        acquired=""
+        child_pid=""
+        cleanup() {
+          if [ -n "$child_pid" ]; then
+            kill -TERM "$child_pid" 2>/dev/null || true
+          fi
+          if [ -n "$acquired" ]; then
+            rm -rf "$acquired" 2>/dev/null || true
+            acquired=""
+          fi
+        }
+        trap 'cleanup; exit 143' INT TERM HUP
+        trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
+
+        while [ -z "$acquired" ]; do
+          i=0
+          while [ "$i" -lt "$MAX_SLOTS" ]; do
+            slot="$LOCK_BASE/slot-$i"
+            if mkdir "$slot" 2>/dev/null; then
+              echo "$$" > "$slot/pid"
+              acquired="$slot"
+              break
+            fi
+            if [ -f "$slot/pid" ]; then
+              owner_pid=$(cat "$slot/pid" 2>/dev/null)
+              if [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                rm -rf "$slot" 2>/dev/null || true
+                if mkdir "$slot" 2>/dev/null; then
+                  echo "$$" > "$slot/pid"
+                  acquired="$slot"
+                  break
+                fi
+              fi
+            fi
+            i=$((i + 1))
+          done
+          [ -z "$acquired" ] && sleep 1
+        done
+
+        if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
+          /usr/sbin/taskpolicy -c utility /usr/bin/nice -n 10 "$REAL_LAKE" "$@" &
+        else
+          "$REAL_LAKE" "$@" &
+        fi
+        child_pid=$!
+        wait "$child_pid"
+        rc=$?
+        child_pid=""
+        exit "$rc"
+        """
+    }
+
+    @discardableResult
+    static func ensureHostShims(shimsDirectory: URL, locksDirectory: URL) -> Bool {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: shimsDirectory, withIntermediateDirectories: true)
+            try fm.createDirectory(at: locksDirectory.appendingPathComponent("lake", isDirectory: true), withIntermediateDirectories: true)
+            let lakeURL = shimsDirectory.appendingPathComponent("lake", isDirectory: false)
+            let desired = lakeShimScript(shimsDirPath: shimsDirectory.path)
+            let existing = try? String(contentsOf: lakeURL, encoding: .utf8)
+            if existing != desired {
+                try desired.write(to: lakeURL, atomically: true, encoding: .utf8)
+            }
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lakeURL.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     static func executeHeadless(
         provider: ProviderID,
         providerConfig: ProviderConfig,
@@ -880,6 +1118,9 @@ enum AgentRunner {
         prompt: String,
         logURL: URL,
         maxRunMinutes: Int = 45,
+        shimsDirectory: URL? = nil,
+        locksDirectory: URL? = nil,
+        maxConcurrentLakeBuilds: Int = 1,
         handle: ActiveProcessHandle,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> HeadlessExecutionResult {
@@ -905,6 +1146,18 @@ enum AgentRunner {
             worktreePath: worktreePath
         )
 
+        var workerEnv = ShellHelper.enrichedEnvironment()
+        if let shimsDirectory {
+            let effectiveLocks = locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
+            if ensureHostShims(shimsDirectory: shimsDirectory, locksDirectory: effectiveLocks) {
+                let currentPath = workerEnv["PATH"] ?? ""
+                workerEnv["PATH"] = shimsDirectory.path + (currentPath.isEmpty ? "" : ":\(currentPath)")
+                workerEnv["LEANLAWBAR_LAKE_LOCK_DIR"] = effectiveLocks.path
+                workerEnv["LEANLAWBAR_MAX_LAKE_BUILDS"] = String(min(4, max(1, maxConcurrentLakeBuilds)))
+            }
+        }
+        let capturedEnv = workerEnv
+
         return await Task.detached(priority: .utility) {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             let logHandle = try? FileHandle(forWritingTo: logURL)
@@ -916,10 +1169,17 @@ enum AgentRunner {
             }
 
             let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: exePath)
-            proc.arguments = args
+            let fm = FileManager.default
+            if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
+                proc.arguments = ["-c", "utility", "/usr/bin/nice", "-n", "10", exePath] + args
+            } else {
+                proc.executableURL = URL(fileURLWithPath: exePath)
+                proc.arguments = args
+            }
+            proc.qualityOfService = .utility
             proc.currentDirectoryURL = URL(fileURLWithPath: worktreePath, isDirectory: true)
-            proc.environment = ShellHelper.enrichedEnvironment()
+            proc.environment = capturedEnv
             proc.standardInput = FileHandle.nullDevice
 
             let outPipe = Pipe()
@@ -1011,11 +1271,7 @@ enum AgentRunner {
                 while proc.isRunning {
                     if Date() >= deadline {
                         timeoutState.markTimedOut()
-                        proc.terminate()
-                        Thread.sleep(forTimeInterval: 0.5)
-                        if proc.isRunning {
-                            kill(proc.processIdentifier, SIGKILL)
-                        }
+                        ActiveProcessHandle.terminateProcessTree(rootPID: proc.processIdentifier, waitSync: true)
                         break
                     }
                     Thread.sleep(forTimeInterval: 1.0)
@@ -1125,6 +1381,35 @@ enum AgentRunner {
         await ensureLocalGitExclude(entry: "src-data", inWorktree: worktreePath)
     }
 
+    static func seedLakeCacheIfNeeded(effectiveRepoDir: String, worktreePath: String) async {
+        let fm = FileManager.default
+        let srcLake = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
+        let srcBuild = srcLake.appendingPathComponent("build", isDirectory: true)
+        guard fm.fileExists(atPath: srcBuild.path) else { return }
+
+        let wtLake = URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
+        let wtBuild = wtLake.appendingPathComponent("build", isDirectory: true)
+        if !fm.fileExists(atPath: wtBuild.path) {
+            if fm.fileExists(atPath: wtLake.path) {
+                try? fm.removeItem(at: wtLake)
+            }
+            let cowRes = await ShellHelper.run(
+                executable: "/bin/cp",
+                arguments: ["-cR", srcLake.path, wtLake.path],
+                timeoutSeconds: 30
+            )
+            if !cowRes.succeeded {
+                try? fm.removeItem(at: wtLake)
+                _ = await ShellHelper.run(
+                    executable: "/bin/cp",
+                    arguments: ["-R", srcLake.path, wtLake.path],
+                    timeoutSeconds: 60
+                )
+            }
+        }
+        await ensureLocalGitExclude(entry: ".lake", inWorktree: worktreePath)
+    }
+
     static func ensureLocalGitExclude(entry: String, inWorktree worktreePath: String) async {
         let excludeRes = await ShellHelper.run(
             executable: "git",
@@ -1184,15 +1469,53 @@ enum AgentRunner {
             arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
             timeoutSeconds: 10
         )
+        var updatedHead = false
         if statusRes.succeeded,
            statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            branchRes.succeeded,
            branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
+            let beforeRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                timeoutSeconds: 5
+            )
             _ = await ShellHelper.run(
                 executable: "git",
                 arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
                 timeoutSeconds: 20
             )
+            let afterRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                timeoutSeconds: 5
+            )
+            if beforeRes.succeeded, afterRes.succeeded, beforeRes.stdout != afterRes.stdout {
+                updatedHead = true
+            }
+        }
+
+        // Keep main repo .lake cache warm when idle so fresh worktrees copy precompiled artifacts via APFS CoW
+        let oleanPath = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+            .appendingPathComponent(".lake/build/lib/lean/CaLaw.olean", isDirectory: false)
+            .path
+        if activeWorktreePaths.isEmpty && (updatedHead || !fm.fileExists(atPath: oleanPath)) {
+            if let realLake = ShellHelper.resolveExecutable(named: "lake") {
+                if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
+                    _ = await ShellHelper.run(
+                        executable: "/usr/sbin/taskpolicy",
+                        arguments: ["-c", "utility", "/usr/bin/nice", "-n", "10", realLake, "build", "CaLaw"],
+                        workingDirectory: repoDirectory,
+                        timeoutSeconds: 300
+                    )
+                } else {
+                    _ = await ShellHelper.run(
+                        executable: realLake,
+                        arguments: ["build", "CaLaw"],
+                        workingDirectory: repoDirectory,
+                        timeoutSeconds: 300
+                    )
+                }
+            }
         }
 
         // Remove stale inactive worktrees older than 24h

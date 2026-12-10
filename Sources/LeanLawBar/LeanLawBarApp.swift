@@ -91,9 +91,13 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
         if !controller.activeRuns.isEmpty {
             iconState = .running
             let summary = controller.activeRunSummaryText
-            toolTip = controller.activeRuns.count > 1
-                ? "LeanLawBar — Running \(controller.activeRuns.count): \(summary)"
-                : "LeanLawBar — Running: \(summary)"
+            if controller.concurrencyPlan.isDraining {
+                toolTip = "LeanLawBar — Running \(controller.activeRuns.count) (draining → \(controller.concurrencyPlan.effectiveGlobalTarget)): \(summary)"
+            } else {
+                toolTip = controller.activeRuns.count > 1
+                    ? "LeanLawBar — Running \(controller.activeRuns.count): \(summary)"
+                    : "LeanLawBar — Running: \(summary)"
+            }
         } else if !controller.hubAudit.isUnifiedHub {
             iconState = controller.config.masterEnabled ? .armed : .paused
             toolTip = "LeanLawBar — External runner conflict detected (open popover to review)"

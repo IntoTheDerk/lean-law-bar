@@ -34,6 +34,16 @@ final class AppController: ObservableObject {
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
     @Published var discoveredCodexModels: [ModelCatalogEntry] = []
     @Published var onACPower: Bool = PowerMonitor.isOnACPower()
+    @Published var hostMetrics: HostLoadSnapshot = HostMonitor.snapshot()
+    @Published var concurrencyPlan: ConcurrencyPlan = ConcurrencyPlan(
+        configuredGlobalMax: 1,
+        effectiveGlobalTarget: 0,
+        activeCount: 0,
+        hostThrottled: false,
+        hostLoadReason: nil,
+        providerTargets: [:],
+        drainingRunIDs: []
+    )
     @Published var hubAudit: HubAuditReport = HubAuditReport(items: [], burnHasWorkToAdopt: false, claudeBridgeFresh: false)
     @Published var installedBuild: InstalledBuildInfo
     @Published var updateState: AppUpdateState = .idle
@@ -47,10 +57,13 @@ final class AppController: ObservableObject {
     private var activeWorktreePathsByRun: [UUID: String] = [:]
     private var inFlightReservedBlockIDs: Set<String> = []
     private var inFlightClaimRunIDs: Set<UUID> = []
+    private var checkpointRequestedRunIDs: Set<UUID> = []
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
     private var consecutiveFailures: [ProviderID: Int] = [:]
     private var failureBackoffUntil: [ProviderID: Date] = [:]
     private var lastRepoMaintenanceAt: Date?
+    private var lastGitHubRefreshAt: Date?
+    private var activeGitHubRefreshTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date?
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
@@ -88,6 +101,7 @@ final class AppController: ObservableObject {
             usageSnapshots[provider] = snap
             paceDecisions[provider] = PaceEngine.evaluate(masterEnabled: config.masterEnabled, providerConfig: pcfg, usage: snap)
         }
+        recomputeConcurrencyPlan()
 
         if !skipBackgroundRefresh {
             self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
@@ -177,7 +191,7 @@ final class AppController: ObservableObject {
         telemetryTimer?.invalidate()
         githubTimer?.invalidate()
         for handle in processHandles.values {
-            handle.terminateNow()
+            handle.terminateNow(waitSync: true)
         }
     }
 
@@ -293,7 +307,25 @@ final class AppController: ObservableObject {
         }
     }
 
+    func refreshGitHubIfStale(maxAgeSeconds: TimeInterval = 15) async {
+        if let last = lastGitHubRefreshAt, Date().timeIntervalSince(last) < maxAgeSeconds {
+            return
+        }
+        if let existing = activeGitHubRefreshTask {
+            await existing.value
+            return
+        }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshGitHub()
+        }
+        activeGitHubRefreshTask = task
+        await task.value
+        activeGitHubRefreshTask = nil
+    }
+
     func refreshGitHub() async {
+        defer { lastGitHubRefreshAt = Date() }
         async let ghTask = GitHubClient.fetchSnapshot()
         async let siteTask = GitHubClient.fetchSiteData()
         let gh = await ghTask
@@ -498,9 +530,29 @@ final class AppController: ObservableObject {
                 inFailureBackoff: inBackoff
             )
         }
+        recomputeConcurrencyPlan()
     }
 
-    // MARK: - Controls
+    func recomputeConcurrencyPlan() {
+        let host = HostMonitor.snapshot()
+        self.hostMetrics = host
+        let descriptors = activeRuns.values.map {
+            ActiveRunDescriptor(id: $0.id, provider: $0.provider, startedAt: $0.startedAt)
+        }
+        self.concurrencyPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: usageSnapshots,
+            paceDecisions: paceDecisions,
+            hostMetrics: host,
+            activeRuns: descriptors
+        )
+    }
+
+    // MARK: - Controls & Live Concurrency
+
+    func isRunDraining(_ runID: UUID) -> Bool {
+        concurrencyPlan.drainingRunIDs.contains(runID)
+    }
 
     func updateConfig(_ mutate: (inout AppConfig) -> Void) {
         var copy = config
@@ -508,6 +560,60 @@ final class AppController: ObservableObject {
         config = copy.normalized()
         try? configStore.saveConfig(config)
         recomputePaceDecisions()
+    }
+
+    func setGlobalMaxConcurrency(_ newValue: Int) {
+        let clamped = min(12, max(1, newValue))
+        let previous = config.maxConcurrentProviders
+        updateConfig { $0.maxConcurrentProviders = clamped }
+        if clamped > previous && config.masterEnabled {
+            Task { @MainActor [weak self] in
+                await self?.evaluateScheduleIfEnabled(bypassCooldown: true)
+            }
+        }
+    }
+
+    func setProviderMaxConcurrency(_ provider: ProviderID, _ newValue: Int) {
+        let clamped = min(8, max(1, newValue))
+        let previous = config.providers[provider]?.maxConcurrentRuns ?? 1
+        updateConfig { cfg in
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            p.maxConcurrentRuns = clamped
+            cfg.providers[provider] = p
+            if clamped > cfg.maxConcurrentProviders {
+                cfg.maxConcurrentProviders = min(12, clamped)
+            }
+        }
+        if clamped > previous && config.masterEnabled {
+            Task { @MainActor [weak self] in
+                await self?.evaluateScheduleIfEnabled(bypassCooldown: true)
+            }
+        }
+    }
+
+    func toggleAutoScaleConcurrency() {
+        updateConfig { $0.autoScaleConcurrency.toggle() }
+        if config.masterEnabled {
+            Task { @MainActor [weak self] in
+                await self?.evaluateScheduleIfEnabled(bypassCooldown: true)
+            }
+        }
+    }
+
+    func checkpointAndStopRun(id: UUID) {
+        checkpointRequestedRunIDs.insert(id)
+        activeRuns[id]?.lastOutputLine = "Saving checkpoint & stopping..."
+        processHandles[id]?.terminateNow()
+    }
+
+    func checkpointAndTrimDrainingRuns(provider: ProviderID? = nil) {
+        let candidates = activeRunsList.filter { run in
+            concurrencyPlan.drainingRunIDs.contains(run.id)
+                && (provider == nil || run.provider == provider)
+        }
+        for run in candidates {
+            checkpointAndStopRun(id: run.id)
+        }
     }
 
     func toggleMaster() {
@@ -1045,44 +1151,49 @@ final class AppController: ObservableObject {
         )
     }
 
-    func evaluateScheduleIfEnabled() async {
+    func evaluateScheduleIfEnabled(bypassCooldown: Bool = false) async {
+        recomputeConcurrencyPlan()
         guard config.masterEnabled else { return }
         if case .installing = updateState { return }
-        guard totalBusyRuns < config.maxConcurrentProviders else { return }
+        guard !concurrencyPlan.hostThrottled else { return }
+        guard totalBusyRuns < concurrencyPlan.effectiveGlobalTarget else { return }
 
         let cooldownSeconds = TimeInterval(min(config.runIntervalMinutes, config.autoDragPolicy.chainDelayMinutes) * 60)
         let now = Date()
-        var currentBusy = totalBusyRuns
-        var plannedCounts: [ProviderID: Int] = [:]
-        var madeProgress = true
-
-        // Round-robin across under-pace providers up to both per-provider and global concurrency limits
-        while currentBusy < config.maxConcurrentProviders && madeProgress {
-            madeProgress = false
-            for provider in ProviderID.allCases {
-                guard currentBusy < config.maxConcurrentProviders else { break }
-                let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
-                guard paceDecisions[provider]?.canRun == true else { continue }
-                let occupied = runningCount(for: provider) + (plannedCounts[provider] ?? 0)
-                guard occupied < pcfg.maxConcurrentRuns else { continue }
-                if occupied == 0,
-                   let last = lastAutoRunAttempt[provider],
-                   now.timeIntervalSince(last) < cooldownSeconds {
-                    continue
+        var cooldownReady: Set<ProviderID> = []
+        for provider in ProviderID.allCases {
+            if bypassCooldown {
+                cooldownReady.insert(provider)
+            } else if let last = lastAutoRunAttempt[provider] {
+                if now.timeIntervalSince(last) >= cooldownSeconds {
+                    cooldownReady.insert(provider)
                 }
-                plannedCounts[provider, default: 0] += 1
-                currentBusy += 1
-                madeProgress = true
+            } else {
+                cooldownReady.insert(provider)
             }
         }
 
+        let plannedCounts = ConcurrencyGovernor.planLaunches(
+            plan: concurrencyPlan,
+            pendingStartsByProvider: pendingStartsByProvider,
+            cooldownReadyProviders: cooldownReady
+        )
+        guard !plannedCounts.isEmpty else { return }
+
+        let totalPlanned = plannedCounts.values.reduce(0, +)
+        var launchIndex = 0
         for provider in ProviderID.allCases {
             let count = plannedCounts[provider] ?? 0
             guard count > 0 else { continue }
             lastAutoRunAttempt[provider] = now
             for _ in 0..<count {
+                let staggerIdx = launchIndex
+                launchIndex += 1
                 pendingStartsByProvider[provider, default: 0] += 1
                 Task { @MainActor [weak self] in
+                    if totalPlanned > 1 && staggerIdx > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(staggerIdx) * 1_200_000_000)
+                    }
                     await self?.startRun(for: provider)
                 }
             }
@@ -1111,14 +1222,18 @@ final class AppController: ObservableObject {
     }
 
     private func startRun(for provider: ProviderID, manualTrigger: Bool = false) async {
-        defer {
-            let current = pendingStartsByProvider[provider] ?? 0
+        var pendingSlotReleased = false
+        let releasePendingSlot = { [self] in
+            guard !pendingSlotReleased else { return }
+            pendingSlotReleased = true
+            let current = self.pendingStartsByProvider[provider] ?? 0
             if current <= 1 {
-                pendingStartsByProvider.removeValue(forKey: provider)
+                self.pendingStartsByProvider.removeValue(forKey: provider)
             } else {
-                pendingStartsByProvider[provider] = current - 1
+                self.pendingStartsByProvider[provider] = current - 1
             }
         }
+        defer { releasePendingSlot() }
 
         let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
         let activeForProvider = activeRuns.values.count { $0.provider == provider }
@@ -1142,7 +1257,7 @@ final class AppController: ObservableObject {
             }
         }
 
-        await refreshGitHub()
+        await refreshGitHubIfStale(maxAgeSeconds: manualTrigger ? 0 : 15)
         self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
 
         let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
@@ -1267,6 +1382,7 @@ final class AppController: ObservableObject {
                 logFilePath: logURL.path,
                 lastOutputLine: initialStatusLine
             )
+            recomputeConcurrencyPlan()
 
             let result = await AgentRunner.executeHeadless(
                 provider: currentProvider,
@@ -1276,6 +1392,9 @@ final class AppController: ObservableObject {
                 prompt: prompt,
                 logURL: logURL,
                 maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
+                shimsDirectory: configStore.shimsDirectory,
+                locksDirectory: configStore.locksDirectory,
+                maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
                 handle: handle
             ) { [weak self] line in
                 Task { @MainActor [weak self] in
@@ -1286,6 +1405,7 @@ final class AppController: ObservableObject {
             activeRuns.removeValue(forKey: stepRunID)
             processHandles.removeValue(forKey: stepRunID)
             activeWorktreePathsByRun.removeValue(forKey: stepRunID)
+            recomputeConcurrencyPlan()
 
             if result.succeeded {
                 consecutiveFailures[currentProvider] = 0
@@ -1310,6 +1430,46 @@ final class AppController: ObservableObject {
                 break
             }
 
+            if result.cancelledByUser {
+                let wasCheckpoint = checkpointRequestedRunIDs.remove(stepRunID) != nil
+                let wtCheckpoint = await AgentRunner.inspectWorktreeCheckpoint(worktreePath: worktreePath)
+                let pauseReason = wasCheckpoint ? "Scaled down / checkpointed by user" : "Stopped by user"
+                if wasCheckpoint || wtCheckpoint.hasProgress {
+                    let md = RelayHandoff.renderPauseCheckpointMarkdown(
+                        provider: currentProvider,
+                        modelLabel: plan.shortBadgeLabel,
+                        assignment: assignment,
+                        worktreePath: worktreePath,
+                        statusShort: wtCheckpoint.statusShort,
+                        diffStat: wtCheckpoint.diffStat,
+                        aheadCommits: wtCheckpoint.aheadCommits,
+                        recentLogLines: result.recentLines,
+                        reason: pauseReason
+                    )
+                    await AgentRunner.writeHandoffFile(markdown: md, inWorktree: worktreePath)
+                }
+
+                let cancelSummary = (wasCheckpoint || wtCheckpoint.hasProgress)
+                    ? "Paused & checkpointed (worktree preserved for resume)"
+                    : "Stopped by user"
+                let entry = RunLogEntry(
+                    timestamp: startedAt,
+                    provider: currentProvider,
+                    assignmentKind: assignment.kind,
+                    blockID: assignment.blockID,
+                    succeeded: false,
+                    durationSeconds: Date().timeIntervalSince(startedAt),
+                    summary: cancelSummary,
+                    logFilePath: logURL.path
+                )
+                runHistory.insert(entry, at: 0)
+                if runHistory.count > 100 {
+                    runHistory = Array(runHistory.prefix(100))
+                }
+                try? configStore.saveHistory(runHistory)
+                break
+            }
+
             let count = (consecutiveFailures[currentProvider] ?? 0) + 1
             consecutiveFailures[currentProvider] = count
             if count >= config.autoDragPolicy.maxConsecutiveFailures {
@@ -1320,7 +1480,10 @@ final class AppController: ObservableObject {
             var nextTarget: ProviderID? = nil
             var nextCheckpoint: RelayCheckpoint? = nil
 
-            if config.autoRelayOnFailure && relayHop < maxRelays && !result.cancelledByUser {
+            recomputeConcurrencyPlan()
+            let withinConcurrencyCap = !config.masterEnabled || (totalBusyRuns <= concurrencyPlan.effectiveGlobalTarget)
+
+            if config.autoRelayOnFailure && withinConcurrencyCap && relayHop < maxRelays && !result.cancelledByUser {
                 let wtCheckpoint = await AgentRunner.inspectWorktreeCheckpoint(worktreePath: worktreePath)
                 let trigger = RelayHandoff.classifyTrigger(
                     succeeded: result.succeeded,
@@ -1404,13 +1567,17 @@ final class AppController: ObservableObject {
         inFlightReservedBlockIDs.remove(assignment.blockID)
         inFlightClaimRunIDs.remove(masterRunID)
 
-        // Optional Stage 2 blind second-reader pass for encoding runs
+        // Optional Stage 2 blind second-reader pass for encoding runs (respects scale-down caps)
+        recomputeConcurrencyPlan()
         if finalSucceeded,
            config.autoSecondReaderPass,
            (assignment.kind == .claimAndEncode || assignment.kind == .activeClaim),
            let readerProvider = finalPlan.secondReaderProvider {
             var readerCfg = config.providers[readerProvider] ?? ProviderConfig.defaultConfig(for: readerProvider)
-            if runningCount(for: readerProvider) < readerCfg.maxConcurrentRuns {
+            let readerCap = concurrencyPlan.providerTargets[readerProvider]?.effectiveTarget ?? readerCfg.maxConcurrentRuns
+            let globalOK = !config.masterEnabled || (totalBusyRuns <= concurrencyPlan.effectiveGlobalTarget)
+            let readerActive = activeRuns.values.count { $0.provider == readerProvider }
+            if globalOK && readerActive < readerCap {
                 if let readerModel = finalPlan.secondReaderModel, !readerModel.isEmpty {
                     readerCfg.modelOverride = readerModel
                 }
@@ -1449,6 +1616,7 @@ final class AppController: ObservableObject {
                     logFilePath: readerLogURL.path,
                     lastOutputLine: "Blind second reading on \(assignment.blockID)..."
                 )
+                recomputeConcurrencyPlan()
 
                 let readerRes = await AgentRunner.executeHeadless(
                     provider: readerProvider,
@@ -1458,6 +1626,9 @@ final class AppController: ObservableObject {
                     prompt: readerPrompt,
                     logURL: readerLogURL,
                     maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
+                    shimsDirectory: configStore.shimsDirectory,
+                    locksDirectory: configStore.locksDirectory,
+                    maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
                     handle: readerHandle
                 ) { [weak self] line in
                     Task { @MainActor [weak self] in
@@ -1468,6 +1639,7 @@ final class AppController: ObservableObject {
                 activeRuns.removeValue(forKey: readerRunID)
                 processHandles.removeValue(forKey: readerRunID)
                 activeWorktreePathsByRun.removeValue(forKey: readerRunID)
+                recomputeConcurrencyPlan()
 
                 let readerEntry = RunLogEntry(
                     timestamp: readerStart,
@@ -1487,9 +1659,12 @@ final class AppController: ObservableObject {
             }
         }
 
+        releasePendingSlot()
         await refreshAll()
         if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
+        } else if config.masterEnabled {
+            await evaluateScheduleIfEnabled()
         }
     }
 

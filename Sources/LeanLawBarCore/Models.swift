@@ -442,7 +442,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.advisorEffort = advisorEffort
         self.fallbackModel = fallbackModel
         self.roleOverrides = roleOverrides
-        self.maxConcurrentRuns = min(6, max(1, maxConcurrentRuns))
+        self.maxConcurrentRuns = min(8, max(1, maxConcurrentRuns))
         self.allowFreePlan = allowFreePlan
     }
 
@@ -481,7 +481,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
             self.roleOverrides = (try? c.decodeIfPresent([TaskRole: RoleModelOverride].self, forKey: .roleOverrides)) ?? [:]
         }
         let rawRuns = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentRuns) ?? 1
-        self.maxConcurrentRuns = min(6, max(1, rawRuns))
+        self.maxConcurrentRuns = min(8, max(1, rawRuns))
         self.allowFreePlan = try c.decodeIfPresent(Bool.self, forKey: .allowFreePlan) ?? false
     }
 
@@ -1278,6 +1278,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var masterEnabled: Bool
     public var runIntervalMinutes: Int
     public var maxConcurrentProviders: Int
+    public var autoScaleConcurrency: Bool
+    public var hostLoadGuardEnabled: Bool
+    public var maxConcurrentLakeBuilds: Int
     public var repoDirectory: String
     public var selectedJurisdictions: [JurisdictionID]
     public var areasOfInterest: [AreaOfInterest]
@@ -1300,6 +1303,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case masterEnabled
         case runIntervalMinutes
         case maxConcurrentProviders
+        case autoScaleConcurrency
+        case hostLoadGuardEnabled
+        case maxConcurrentLakeBuilds
         case repoDirectory
         case selectedJurisdictions
         case areasOfInterest
@@ -1334,6 +1340,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             masterEnabled: false,
             runIntervalMinutes: 30,
             maxConcurrentProviders: 1,
+            autoScaleConcurrency: true,
+            hostLoadGuardEnabled: true,
+            maxConcurrentLakeBuilds: 1,
             repoDirectory: defaultRepoDirectory(fileManager: fileManager),
             selectedJurisdictions: [.federal],
             areasOfInterest: AreaOfInterest.allCases,
@@ -1364,6 +1373,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         masterEnabled: Bool = false,
         runIntervalMinutes: Int = 30,
         maxConcurrentProviders: Int = 1,
+        autoScaleConcurrency: Bool = true,
+        hostLoadGuardEnabled: Bool = true,
+        maxConcurrentLakeBuilds: Int = 1,
         repoDirectory: String = AppConfig.defaultRepoDirectory(),
         selectedJurisdictions: [JurisdictionID] = [.federal],
         areasOfInterest: [AreaOfInterest] = AreaOfInterest.allCases,
@@ -1385,6 +1397,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.masterEnabled = masterEnabled
         self.runIntervalMinutes = min(240, max(5, runIntervalMinutes))
         self.maxConcurrentProviders = min(12, max(1, maxConcurrentProviders))
+        self.autoScaleConcurrency = autoScaleConcurrency
+        self.hostLoadGuardEnabled = hostLoadGuardEnabled
+        self.maxConcurrentLakeBuilds = min(4, max(1, maxConcurrentLakeBuilds))
         self.repoDirectory = repoDirectory
         self.selectedJurisdictions = selectedJurisdictions.isEmpty ? [.federal] : selectedJurisdictions
         self.areasOfInterest = areasOfInterest
@@ -1415,6 +1430,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.runIntervalMinutes = min(240, max(5, rawInterval))
         let rawConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentProviders) ?? 1
         self.maxConcurrentProviders = min(12, max(1, rawConcurrent))
+        self.autoScaleConcurrency = try c.decodeIfPresent(Bool.self, forKey: .autoScaleConcurrency) ?? true
+        self.hostLoadGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .hostLoadGuardEnabled) ?? true
+        let rawLake = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentLakeBuilds) ?? 1
+        self.maxConcurrentLakeBuilds = min(4, max(1, rawLake))
         self.repoDirectory = try c.decodeIfPresent(String.self, forKey: .repoDirectory) ?? AppConfig.defaultRepoDirectory()
         let rawJurisdictions = try c.decodeIfPresent([JurisdictionID].self, forKey: .selectedJurisdictions) ?? [.federal]
         self.selectedJurisdictions = rawJurisdictions.isEmpty ? [.federal] : rawJurisdictions
@@ -1454,6 +1473,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         var copy = self
         copy.runIntervalMinutes = min(240, max(5, copy.runIntervalMinutes))
         copy.maxConcurrentProviders = min(12, max(1, copy.maxConcurrentProviders))
+        copy.maxConcurrentLakeBuilds = min(4, max(1, copy.maxConcurrentLakeBuilds))
         if copy.selectedJurisdictions.isEmpty {
             copy.selectedJurisdictions = [.federal]
         }
@@ -1468,7 +1488,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             pc.weeklyBudgetUnits = max(1.0, pc.weeklyBudgetUnits)
             pc.reserveHeadroomPct = min(90.0, max(0.0, pc.reserveHeadroomPct))
             pc.paceSlackPct = min(50.0, max(-25.0, pc.paceSlackPct))
-            pc.maxConcurrentRuns = min(6, max(1, pc.maxConcurrentRuns))
+            pc.maxConcurrentRuns = min(8, max(1, pc.maxConcurrentRuns))
             copy.providers[p] = pc
         }
         return copy

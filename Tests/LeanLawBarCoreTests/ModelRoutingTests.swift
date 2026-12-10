@@ -120,7 +120,7 @@ final class ModelRoutingTests: XCTestCase {
         cfg.providers[.codex]?.maxConcurrentRuns = 4
         let normalized = cfg.normalized()
         XCTAssertEqual(normalized.maxConcurrentProviders, 12)
-        XCTAssertEqual(normalized.providers[.claude]?.maxConcurrentRuns, 6)
+        XCTAssertEqual(normalized.providers[.claude]?.maxConcurrentRuns, 8)
         XCTAssertEqual(normalized.providers[.gemini]?.maxConcurrentRuns, 1)
         XCTAssertEqual(normalized.providers[.codex]?.maxConcurrentRuns, 4)
 
