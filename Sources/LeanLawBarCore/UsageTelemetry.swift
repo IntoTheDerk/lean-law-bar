@@ -1,0 +1,485 @@
+import Foundation
+
+public struct ClaudeBurnStatus: Equatable, Sendable {
+    public var mode: String
+    public var currentSummary: String
+    public var claimURL: String?
+
+    public init(mode: String, currentSummary: String, claimURL: String? = nil) {
+        self.mode = mode
+        self.currentSummary = currentSummary
+        self.claimURL = claimURL
+    }
+}
+
+public enum UsageTelemetry {
+    public static func defaultClaudeProjectsDir(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+    }
+
+    public static func defaultClaudeBurnDir(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude/burn", isDirectory: true)
+    }
+
+    public static func defaultCodexSessionsDir(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions", isDirectory: true)
+    }
+
+    public static func defaultAntigravityBrainDir(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
+    }
+
+    // MARK: - Antigravity CLI (`agy usage --json`)
+
+    private struct AgyUsageEnvelope: Decodable {
+        let status: String?
+        let command: AgyCommand?
+    }
+
+    private struct AgyCommand: Decodable {
+        let name: String?
+        let data: AgyUsageData?
+    }
+
+    private struct AgyUsageData: Decodable {
+        let groups: [AgyGroup]?
+    }
+
+    private struct AgyGroup: Decodable {
+        let name: String
+        let buckets: [AgyBucket]
+    }
+
+    private struct AgyBucket: Decodable {
+        let id: String?
+        let name: String?
+        let window: String?
+        let remaining_fraction: Double?
+        let reset_time: String?
+    }
+
+    public static func parseAgyUsageJSON(_ data: Data, now: Date = Date()) -> UsageSnapshot? {
+        guard let envelope = try? JSONDecoder().decode(AgyUsageEnvelope.self, from: data),
+              let groups = envelope.command?.data?.groups,
+              !groups.isEmpty else {
+            return nil
+        }
+
+        let targetGroup = groups.first(where: { $0.name.localizedCaseInsensitiveContains("gemini") }) ?? groups[0]
+        let weeklyBucket = targetGroup.buckets.first(where: { $0.window == "weekly" || ($0.id?.contains("weekly") ?? false) })
+        let fiveHourBucket = targetGroup.buckets.first(where: { $0.window == "5h" || ($0.id?.contains("5h") ?? false) })
+
+        guard let weekly = weeklyBucket, let remaining = weekly.remaining_fraction else {
+            return nil
+        }
+
+        let burnPct = round2(min(100.0, max(0.0, (1.0 - remaining) * 100.0)))
+        let resetsAt = parseISO8601(weekly.reset_time)
+        let elapsedPct: Double
+        if let resetsAt {
+            elapsedPct = PaceEngine.elapsedPercent(resetsAt: resetsAt, windowSeconds: PaceEngine.weekSeconds, now: now)
+        } else {
+            elapsedPct = 50.0
+        }
+
+        var fiveHourBurn: Double?
+        var fiveHourReset: Date?
+        if let fh = fiveHourBucket, let fhRem = fh.remaining_fraction {
+            fiveHourBurn = round2(min(100.0, max(0.0, (1.0 - fhRem) * 100.0)))
+            fiveHourReset = parseISO8601(fh.reset_time)
+        }
+
+        let fiveHourNote = fiveHourBurn.map { String(format: " · 5h %.0f%%", $0) } ?? ""
+        let detail = String(format: "%@: %.1f%% weekly used%@", targetGroup.name, burnPct, fiveHourNote)
+
+        return UsageSnapshot(
+            provider: .gemini,
+            burnPct: burnPct,
+            elapsedPct: elapsedPct,
+            resetsAt: resetsAt,
+            fiveHourBurnPct: fiveHourBurn,
+            fiveHourResetsAt: fiveHourReset,
+            source: .liveServerQuota,
+            rawUnitsThisWeek: burnPct,
+            detailLine: detail,
+            measuredAt: now
+        )
+    }
+
+    public static func scanAntigravityTranscriptMB(
+        brainDir: URL = defaultAntigravityBrainDir(),
+        providerConfig: ProviderConfig,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> UsageSnapshot {
+        let window = PaceEngine.weekWindow(
+            resetWeekday: providerConfig.resetWeekday,
+            resetHour: providerConfig.resetHour,
+            timeZone: timeZone,
+            now: now
+        )
+        let fm = FileManager.default
+        var totalBytes: UInt64 = 0
+        var convCount = 0
+
+        if let convDirs = try? fm.contentsOfDirectory(
+            at: brainDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for convDir in convDirs {
+                let logFile = convDir
+                    .appendingPathComponent(".system_generated/logs/transcript_full.jsonl", isDirectory: false)
+                guard let attrs = try? fm.attributesOfItem(atPath: logFile.path),
+                      let mtime = attrs[.modificationDate] as? Date,
+                      mtime >= window.weekStart,
+                      let size = attrs[.size] as? NSNumber else {
+                    continue
+                }
+                totalBytes += size.uint64Value
+                convCount += 1
+            }
+        }
+
+        let mb = round2(Double(totalBytes) / (1024.0 * 1024.0))
+        let budget = max(1.0, providerConfig.weeklyBudgetUnits)
+        let (burnPct, source): (Double, UsageSource) = computeLocalBurn(
+            rawUnits: mb,
+            budget: budget,
+            weekID: window.weekID,
+            reported: providerConfig.reportedUsage
+        )
+
+        return UsageSnapshot(
+            provider: .gemini,
+            burnPct: burnPct,
+            elapsedPct: window.elapsedPct,
+            resetsAt: window.weekEnd,
+            source: source,
+            rawUnitsThisWeek: mb,
+            detailLine: String(format: "%.1f MiB transcripts (%d convs)", mb, convCount),
+            measuredAt: now
+        )
+    }
+
+    // MARK: - Codex Sessions (`~/.codex/sessions/**/*.jsonl`)
+
+    public struct CodexRateLimitParsed: Equatable, Sendable {
+        public var timestamp: Date
+        public var usedPercent: Double
+        public var windowMinutes: Double
+        public var resetsAt: Date
+    }
+
+    private struct CodexLineEnvelope: Decodable {
+        let timestamp: String?
+        let payload: CodexPayload?
+    }
+
+    private struct CodexPayload: Decodable {
+        let type: String?
+        let rate_limits: CodexRateLimits?
+    }
+
+    private struct CodexRateLimits: Decodable {
+        let primary: CodexWindow?
+    }
+
+    private struct CodexWindow: Decodable {
+        let used_percent: Double?
+        let window_minutes: Double?
+        let resets_at: Double?
+    }
+
+    public static func parseCodexRateLimits(fromJSONLData data: Data, fallbackTimestamp: Date = Date()) -> CodexRateLimitParsed? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        var latest: CodexRateLimitParsed?
+        let decoder = JSONDecoder()
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("token_count"),
+                  let lineData = line.data(using: .utf8),
+                  let env = try? decoder.decode(CodexLineEnvelope.self, from: lineData),
+                  env.payload?.type == "token_count",
+                  let primary = env.payload?.rate_limits?.primary,
+                  let used = primary.used_percent,
+                  let resetsEpoch = primary.resets_at else {
+                continue
+            }
+            let ts = parseISO8601(env.timestamp) ?? fallbackTimestamp
+            let windowMinutes = primary.window_minutes ?? 10080.0
+            let parsed = CodexRateLimitParsed(
+                timestamp: ts,
+                usedPercent: used,
+                windowMinutes: windowMinutes,
+                resetsAt: Date(timeIntervalSince1970: resetsEpoch)
+            )
+            if let existing = latest {
+                if parsed.timestamp >= existing.timestamp {
+                    latest = parsed
+                }
+            } else {
+                latest = parsed
+            }
+        }
+        return latest
+    }
+
+    public static func scanCodexSessions(
+        sessionsDir: URL = defaultCodexSessionsDir(),
+        providerConfig: ProviderConfig,
+        timeZone: TimeZone,
+        now: Date = Date(),
+        maxFilesToInspect: Int = 20
+    ) -> UsageSnapshot {
+        let fm = FileManager.default
+        let fallbackWindow = PaceEngine.weekWindow(
+            resetWeekday: providerConfig.resetWeekday,
+            resetHour: providerConfig.resetHour,
+            timeZone: timeZone,
+            now: now
+        )
+
+        var filesWithDates: [(url: URL, mtime: Date)] = []
+        if let enumerator = fm.enumerator(
+            at: sessionsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension == "jsonl" else { continue }
+                if let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                   vals.isRegularFile == true {
+                    filesWithDates.append((fileURL, vals.contentModificationDate ?? .distantPast))
+                }
+            }
+        }
+
+        filesWithDates.sort { $0.mtime > $1.mtime }
+        var newestRateLimit: CodexRateLimitParsed?
+
+        for entry in filesWithDates.prefix(maxFilesToInspect) {
+            guard let data = try? Data(contentsOf: entry.url),
+                  let parsed = parseCodexRateLimits(fromJSONLData: data, fallbackTimestamp: entry.mtime) else {
+                continue
+            }
+            if let existing = newestRateLimit {
+                if parsed.timestamp > existing.timestamp {
+                    newestRateLimit = parsed
+                }
+            } else {
+                newestRateLimit = parsed
+            }
+        }
+
+        guard let rl = newestRateLimit else {
+            return UsageSnapshot(
+                provider: .codex,
+                burnPct: 0.0,
+                elapsedPct: fallbackWindow.elapsedPct,
+                resetsAt: fallbackWindow.weekEnd,
+                source: .unavailable,
+                rawUnitsThisWeek: 0.0,
+                detailLine: "No Codex token_count rate_limits found",
+                measuredAt: now
+            )
+        }
+
+        if rl.resetsAt <= now {
+            return UsageSnapshot(
+                provider: .codex,
+                burnPct: 0.0,
+                elapsedPct: 0.0,
+                resetsAt: rl.resetsAt.addingTimeInterval(rl.windowMinutes * 60.0),
+                source: .liveServerQuota,
+                rawUnitsThisWeek: 0.0,
+                detailLine: "Codex window reset (0.0% used)",
+                measuredAt: now
+            )
+        }
+
+        let elapsed = PaceEngine.elapsedPercent(
+            resetsAt: rl.resetsAt,
+            windowSeconds: max(60.0, rl.windowMinutes * 60.0),
+            now: now
+        )
+        let burn = round2(min(100.0, max(0.0, rl.usedPercent)))
+        return UsageSnapshot(
+            provider: .codex,
+            burnPct: burn,
+            elapsedPct: elapsed,
+            resetsAt: rl.resetsAt,
+            source: .liveServerQuota,
+            rawUnitsThisWeek: burn,
+            detailLine: String(format: "Codex server limit: %.1f%% used (%.0fd window)", burn, rl.windowMinutes / 1440.0),
+            measuredAt: now
+        )
+    }
+
+    // MARK: - Claude Projects (`~/.claude/projects/*/*.jsonl`)
+
+    private struct ClaudeLineEnvelope: Decodable {
+        let timestamp: String?
+        let message: ClaudeMessage?
+    }
+
+    private struct ClaudeMessage: Decodable {
+        let usage: ClaudeUsage?
+    }
+
+    private struct ClaudeUsage: Decodable {
+        let input_tokens: Double?
+        let output_tokens: Double?
+        let cache_creation_input_tokens: Double?
+        let cache_read_input_tokens: Double?
+    }
+
+    public static func parseClaudeWeightedTokens(fromJSONLData data: Data, weekStart: Date) -> (weightedTokens: Double, records: Int) {
+        guard let text = String(data: data, encoding: .utf8) else { return (0, 0) }
+        let decoder = JSONDecoder()
+        var weighted = 0.0
+        var count = 0
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("\"usage\""),
+                  let lineData = line.data(using: .utf8),
+                  let env = try? decoder.decode(ClaudeLineEnvelope.self, from: lineData),
+                  let usage = env.message?.usage else {
+                continue
+            }
+            if let ts = parseISO8601(env.timestamp), ts < weekStart {
+                continue
+            }
+            let input = usage.input_tokens ?? 0
+            let output = usage.output_tokens ?? 0
+            let cacheCreate = usage.cache_creation_input_tokens ?? 0
+            let cacheRead = usage.cache_read_input_tokens ?? 0
+            weighted += input + (output * 5.0) + (cacheCreate * 1.25) + (cacheRead * 0.1)
+            count += 1
+        }
+        return (weighted, count)
+    }
+
+    public static func scanClaudeUsage(
+        projectsDir: URL = defaultClaudeProjectsDir(),
+        providerConfig: ProviderConfig,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> UsageSnapshot {
+        let window = PaceEngine.weekWindow(
+            resetWeekday: providerConfig.resetWeekday,
+            resetHour: providerConfig.resetHour,
+            timeZone: timeZone,
+            now: now
+        )
+        let fm = FileManager.default
+        var weightedTokens = 0.0
+        var sessionFiles = 0
+
+        if let enumerator = fm.enumerator(
+            at: projectsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension == "jsonl" else { continue }
+                guard let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                      vals.isRegularFile == true,
+                      let mtime = vals.contentModificationDate,
+                      mtime >= window.weekStart else {
+                    continue
+                }
+                if let data = try? Data(contentsOf: fileURL) {
+                    let parsed = parseClaudeWeightedTokens(fromJSONLData: data, weekStart: window.weekStart)
+                    if parsed.records > 0 {
+                        weightedTokens += parsed.weightedTokens
+                        sessionFiles += 1
+                    }
+                }
+            }
+        }
+
+        let budget = max(1.0, providerConfig.weeklyBudgetUnits)
+        let (burnPct, source) = computeLocalBurn(
+            rawUnits: weightedTokens,
+            budget: budget,
+            weekID: window.weekID,
+            reported: providerConfig.reportedUsage
+        )
+
+        let millions = weightedTokens / 1_000_000.0
+        let suffix = source == .calibratedLocal ? " · calibrated" : " · uncalibrated"
+        return UsageSnapshot(
+            provider: .claude,
+            burnPct: burnPct,
+            elapsedPct: window.elapsedPct,
+            resetsAt: window.weekEnd,
+            source: sessionFiles == 0 && providerConfig.reportedUsage?.weekID != window.weekID ? .localTokenLog : source,
+            rawUnitsThisWeek: weightedTokens,
+            detailLine: String(format: "%.2fM weighted tok (%d files%@)", millions, sessionFiles, suffix),
+            measuredAt: now
+        )
+    }
+
+    public static func readClaudeBurnSummary(burnDir: URL = defaultClaudeBurnDir()) -> ClaudeBurnStatus? {
+        let currentURL = burnDir.appendingPathComponent("current.md", isDirectory: false)
+        let stateURL = burnDir.appendingPathComponent("state.json", isDirectory: false)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: currentURL.path) || fm.fileExists(atPath: stateURL.path) else {
+            return nil
+        }
+
+        var mode = "unknown"
+        if let stateData = try? Data(contentsOf: stateURL),
+           let obj = try? JSONSerialization.jsonObject(with: stateData) as? [String: Any],
+           let m = obj["mode"] as? String {
+            mode = m
+        }
+
+        let currentText = (try? String(contentsOf: currentURL, encoding: .utf8)) ?? ""
+        let firstLine = currentText
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first
+            .map(String.init) ?? "No active current.md"
+
+        var claimURL: String?
+        if let range = currentText.range(of: #"https://github\.com/[^\s)]+"#, options: .regularExpression) {
+            claimURL = String(currentText[range])
+        }
+
+        return ClaudeBurnStatus(mode: mode, currentSummary: firstLine, claimURL: claimURL)
+    }
+
+    // MARK: - Helpers
+
+    private static func computeLocalBurn(
+        rawUnits: Double,
+        budget: Double,
+        weekID: String,
+        reported: ReportedUsageSnapshot?
+    ) -> (Double, UsageSource) {
+        if let reported, reported.weekID == weekID {
+            let delta = max(0.0, rawUnits - reported.baselineRawUnits)
+            let est = reported.pct + (delta / budget) * 100.0
+            return (round2(min(100.0, max(0.0, est))), .calibratedLocal)
+        }
+        let est = (rawUnits / budget) * 100.0
+        return (round2(min(100.0, max(0.0, est))), .localTokenLog)
+    }
+
+    public static func parseISO8601(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let dt = fractional.date(from: value) {
+            return dt
+        }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: value)
+    }
+
+    private static func round2(_ v: Double) -> Double {
+        (v * 100.0).rounded() / 100.0
+    }
+}

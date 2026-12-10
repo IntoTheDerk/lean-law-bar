@@ -1,0 +1,66 @@
+# LeanLawBar
+
+A lightweight, native macOS menu bar control plane for contributing spare AI compute across **Claude Code**, **Gemini (Antigravity CLI `agy`)**, and **Codex** to [`richardsondx/lean-canadian-law`](https://github.com/richardsondx/lean-canadian-law) and the provincial Lean Canadian Law repositories.
+
+LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resume participation anytime, compare live **burn vs. weekly pace** for each provider, guard your remaining quota, and direct work toward the jurisdictions, legal domains, and contribution modes you care about.
+
+---
+
+## Features
+
+- **Unified Control for Claude, Gemini (`agy`), and Codex**
+  - Detects local installations, authentication status, GitHub CLI (`gh`), Lean 4 (`elan` / `lake`), and your local `lean-canadian-law` fork/clone in one **Setup** tab.
+  - Offers one-click setup actions: install `agy`, open Terminal sign-in flows, or fork/clone, fetch Justice Canada XML, parse `src-data/cache.json`, and run `lake build CaLaw`.
+  - Runs each provider headlessly inside an isolated git worktree (`~/Library/Application Support/LeanLawBar/worktrees/...`) so `main` stays clean and providers never collide.
+
+- **Burn vs. Weekly Pace Guard (`Run only when under pace`)**
+  - **Gemini (`agy`)**: Reads live quota and reset windows directly from `agy usage --json` (with metadata-only local transcript size fallback when offline or API-key billed).
+  - **Codex**: Reads the latest server `rate_limits` (`used_percent`, `window_minutes`, `resets_at`) emitted in `~/.codex/sessions/`.
+  - **Claude**: Computes weighted weekly token burn from `~/.claude/projects/*/*.jsonl` and supports 1-click percentage calibration (`baseline + delta`) plus read-only `~/.claude/burn/` status display.
+  - Each provider shows a visual burn bar against the current **Week Elapsed %** marker and a configurable reserve cap (default `85%`, preserving `15%` headroom for interactive work).
+  - Per-provider toggles let you enforce **Run only under pace**, grant timed (`2h`, `6h`, `24h`) or permanent overrides, or trigger **Run Now** manually.
+
+- **Work Scope, Areas of Interest & Jurisdictions**
+  - **Jurisdictions**: Target Federal (`lean-canadian-law`) and track status across Ontario, Alberta, British Columbia, and remaining provinces/territories (noting LegisQuebec's statutory restriction).
+  - **Areas of Interest**: Prioritize Corporate & Business Tax, Securities & Capital Markets, GST/HST & Excise, Bankruptcy & Insolvency, Personal Tax & Benefits, EI, CPP/OAS, Student Loans, or Criminal Code.
+  - **Cross-Family Judging & Claim Protection**:
+    - Automatically enforces the project's **48-hour claim lease** and **48-hour PR feedback** rules first so active claims and open PRs never lapse.
+    - Routes **cross-family judging** (`done` blocks) only to model families that have not yet verified that block (`Anthropic Claude`, `Google Gemini`, `OpenAI Codex`), with no claim lease required.
+    - Never holds more than one active `Claim: <block-id>` per contributor at a time when encoding unclaimed blocks.
+
+- **Native & Zero-Dependency**
+  - Pure Swift + AppKit + SwiftUI (`LSUIElement` menu bar app, macOS 13.0+).
+  - Starts **paused** (`masterEnabled = false`) on first install so zero tokens are spent until you turn it on.
+
+---
+
+## Requirements
+
+- macOS 13.0 (Ventura) or later
+- Xcode Command Line Tools / Swift 5.10+
+- GitHub CLI (`gh`), `git`, `python3`, and `elan` / Lean `4.23.0` (one-click repo setup included in the app)
+- One or more supported agent CLIs: `claude`, `agy`, `codex`
+
+---
+
+## Install
+
+```bash
+git clone https://github.com/IntoTheDerk/lean-law-bar.git
+cd lean-law-bar
+./scripts/install.sh
+```
+
+This builds a release `LeanLawBar.app` bundle, copies it to `~/Applications/LeanLawBar.app`, installs a `LaunchAgent` at `~/Library/LaunchAgents/com.intothederk.leanlawbar.plist`, and starts it in the menu bar.
+
+Configuration and run logs live under:
+
+- `~/Library/Application Support/LeanLawBar/config.json`
+- `~/Library/Application Support/LeanLawBar/history.json`
+- `~/Library/Application Support/LeanLawBar/logs/`
+
+To uninstall:
+
+```bash
+./scripts/uninstall.sh
+```

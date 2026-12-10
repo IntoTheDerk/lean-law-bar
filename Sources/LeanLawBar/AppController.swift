@@ -1,0 +1,651 @@
+import AppKit
+import Foundation
+import LeanLawBarCore
+import SwiftUI
+
+@MainActor
+final class AppController: ObservableObject {
+    @Published var config: AppConfig
+    @Published var usageSnapshots: [ProviderID: UsageSnapshot] = [:]
+    @Published var paceDecisions: [ProviderID: PaceDecision] = [:]
+    @Published var setupChecks: [SetupCheckItem] = []
+    @Published var claudeBurnStatus: ClaudeBurnStatus?
+    @Published var blocks: [RulesBlock] = []
+    @Published var openClaims: [GitHubClaimInfo] = []
+    @Published var openPRs: [GitHubPRInfo] = []
+    @Published var githubLogin: String?
+    @Published var hasFork: Bool = false
+    @Published var githubError: String?
+    @Published var activeRuns: [ProviderID: ActiveRunState] = [:]
+    @Published var runHistory: [RunLogEntry] = []
+    @Published var launchAtLogin: Bool = false
+    @Published var isRefreshing: Bool = false
+    @Published var isSettingUpRepo: Bool = false
+    @Published var setupProgressMessage: String?
+    @Published var lastErrorMessage: String?
+    @Published var lastRefreshAt: Date?
+
+    private let configStore: ConfigStore
+    private let launchAgentManager: LaunchAgentManager
+    private var processHandles: [ProviderID: ActiveProcessHandle] = [:]
+    private var lastAutoRunAttempt: [ProviderID: Date] = [:]
+    private var telemetryTimer: Timer?
+    private var githubTimer: Timer?
+
+    init(
+        configStore: ConfigStore = ConfigStore(),
+        launchAgentManager: LaunchAgentManager = LaunchAgentManager()
+    ) {
+        self.configStore = configStore
+        self.launchAgentManager = launchAgentManager
+        self.config = (try? configStore.loadConfig()) ?? AppConfig.default()
+        self.runHistory = (try? configStore.loadHistory()) ?? []
+        self.launchAtLogin = launchAgentManager.isInstalled()
+
+        // Seed placeholder telemetry immediately so UI never flashes empty
+        let tz = TimeZone(identifier: config.timezoneIdentifier) ?? .current
+        for provider in ProviderID.allCases {
+            let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            let win = PaceEngine.weekWindow(resetWeekday: pcfg.resetWeekday, resetHour: pcfg.resetHour, timeZone: tz)
+            let snap = UsageSnapshot(
+                provider: provider,
+                burnPct: 0,
+                elapsedPct: win.elapsedPct,
+                resetsAt: win.weekEnd,
+                source: .unavailable,
+                detailLine: "Checking...",
+                measuredAt: Date()
+            )
+            usageSnapshots[provider] = snap
+            paceDecisions[provider] = PaceEngine.evaluate(masterEnabled: config.masterEnabled, providerConfig: pcfg, usage: snap)
+        }
+
+        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+
+        startTimers()
+        Task {
+            await refreshAll()
+        }
+    }
+
+    var menuBarBadgeText: String? {
+        if !activeRuns.isEmpty {
+            return "\(activeRuns.count) RUN"
+        }
+        if config.masterEnabled {
+            let ready = ProviderID.allCases.filter { paceDecisions[$0]?.canRun == true }.count
+            return ready > 0 ? "ON" : "WAIT"
+        }
+        return nil
+    }
+
+    var myOpenClaims: [GitHubClaimInfo] {
+        guard let login = githubLogin?.lowercased() else { return [] }
+        return openClaims.filter { $0.authorLogin.lowercased() == login }
+    }
+
+    var myOpenPRs: [GitHubPRInfo] {
+        guard let login = githubLogin?.lowercased() else { return [] }
+        return openPRs.filter { $0.authorLogin.lowercased() == login }
+    }
+
+    func shutdown() {
+        telemetryTimer?.invalidate()
+        githubTimer?.invalidate()
+        for handle in processHandles.values {
+            handle.terminateNow()
+        }
+    }
+
+    private func startTimers() {
+        telemetryTimer?.invalidate()
+        githubTimer?.invalidate()
+
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshTelemetryAndSetup()
+                await self?.evaluateScheduleIfEnabled()
+            }
+        }
+
+        githubTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshGitHub()
+            }
+        }
+    }
+
+    // MARK: - Refresh
+
+    func refreshAll() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer {
+            isRefreshing = false
+            lastRefreshAt = Date()
+        }
+        await refreshTelemetryAndSetup()
+        await refreshGitHub()
+    }
+
+    func refreshTelemetryAndSetup() async {
+        let currentConfig = config
+        let tz = TimeZone(identifier: currentConfig.timezoneIdentifier) ?? .current
+
+        async let geminiSnapTask = fetchGeminiUsage(config: currentConfig, timeZone: tz)
+        async let codexSnapTask = Task.detached(priority: .utility) {
+            UsageTelemetry.scanCodexSessions(
+                providerConfig: currentConfig.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex),
+                timeZone: tz
+            )
+        }.value
+        async let claudeSnapTask = Task.detached(priority: .utility) {
+            UsageTelemetry.scanClaudeUsage(
+                providerConfig: currentConfig.providers[.claude] ?? ProviderConfig.defaultConfig(for: .claude),
+                timeZone: tz
+            )
+        }.value
+        async let claudeBurnTask = Task.detached(priority: .utility) {
+            UsageTelemetry.readClaudeBurnSummary()
+        }.value
+        async let setupTask = computeSetupChecks(config: currentConfig)
+
+        let geminiSnap = await geminiSnapTask
+        let codexSnap = await codexSnapTask
+        let claudeSnap = await claudeSnapTask
+        self.claudeBurnStatus = await claudeBurnTask
+        self.setupChecks = await setupTask
+
+        usageSnapshots[.gemini] = geminiSnap
+        usageSnapshots[.codex] = codexSnap
+        usageSnapshots[.claude] = claudeSnap
+
+        recomputePaceDecisions()
+        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: currentConfig.repoDirectory)
+    }
+
+    func refreshGitHub() async {
+        let gh = await GitHubClient.fetchSnapshot()
+        self.githubLogin = gh.login
+        self.hasFork = gh.hasFork
+        self.openClaims = gh.openClaims
+        self.openPRs = gh.openPRs
+        self.githubError = gh.error
+        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+    }
+
+    private func fetchGeminiUsage(config: AppConfig, timeZone: TimeZone) async -> UsageSnapshot {
+        let pcfg = config.providers[.gemini] ?? ProviderConfig.defaultConfig(for: .gemini)
+        if let agyPath = ShellHelper.resolveExecutable(named: "agy", overridePath: pcfg.cliPathOverride) {
+            let res = await ShellHelper.run(executable: agyPath, arguments: ["usage", "--json"], timeoutSeconds: 12)
+            if res.succeeded, let data = res.stdout.data(using: .utf8),
+               let parsed = UsageTelemetry.parseAgyUsageJSON(data, now: Date()) {
+                return parsed
+            }
+        }
+        return await Task.detached(priority: .utility) {
+            UsageTelemetry.scanAntigravityTranscriptMB(providerConfig: pcfg, timeZone: timeZone)
+        }.value
+    }
+
+    private func computeSetupChecks(config: AppConfig) async -> [SetupCheckItem] {
+        var items: [SetupCheckItem] = []
+
+        for provider in ProviderID.allCases {
+            let overridePath = config.providers[provider]?.cliPathOverride ?? ""
+            let path = ShellHelper.resolveExecutable(named: provider.defaultExecutableName, overridePath: overridePath)
+            var detail = path ?? "Not found on PATH"
+            if let path {
+                let ver = await ShellHelper.run(executable: path, arguments: ["--version"], timeoutSeconds: 5)
+                if ver.succeeded {
+                    let first = ver.stdout.split(separator: "\n").first.map(String.init) ?? ""
+                    detail = "\(first) (\(path))"
+                }
+            }
+            items.append(SetupCheckItem(
+                id: "cli-\(provider.rawValue)",
+                title: provider.displayName,
+                ready: path != nil,
+                detail: detail,
+                executablePath: path
+            ))
+        }
+
+        let ghPath = ShellHelper.resolveExecutable(named: "gh")
+        let ghReady = ghPath != nil && githubLogin != nil
+        let ghDetail: String
+        if let login = githubLogin {
+            ghDetail = "Signed in as @\(login)" + (hasFork ? " · fork ready" : " · no fork yet")
+        } else if let ghPath {
+            ghDetail = "Installed (\(ghPath)), sign-in needed"
+        } else {
+            ghDetail = "GitHub CLI (gh) not found"
+        }
+        items.append(SetupCheckItem(id: "gh", title: "GitHub CLI", ready: ghReady, detail: ghDetail, executablePath: ghPath))
+
+        let lakePath = ShellHelper.resolveExecutable(named: "lake")
+        var lakeReady = false
+        var lakeDetail = "elan / lake not installed"
+        if let lakePath {
+            let ver = await ShellHelper.run(executable: lakePath, arguments: ["--version"], workingDirectory: FileManager.default.fileExists(atPath: config.repoDirectory) ? config.repoDirectory : nil, timeoutSeconds: 8)
+            if ver.succeeded {
+                lakeReady = true
+                lakeDetail = ver.stdout.split(separator: "\n").first.map(String.init) ?? lakePath
+            } else {
+                lakeDetail = "Found at \(lakePath), check toolchain"
+            }
+        }
+        items.append(SetupCheckItem(id: "lean", title: "Lean 4 / Lake", ready: lakeReady, detail: lakeDetail, executablePath: lakePath))
+
+        let fm = FileManager.default
+        let repoURL = URL(fileURLWithPath: config.repoDirectory, isDirectory: true)
+        let registryExists = fm.fileExists(atPath: repoURL.appendingPathComponent("docs/rules-blocks.json").path)
+        let cacheExists = fm.fileExists(atPath: repoURL.appendingPathComponent("src-data/cache.json").path)
+        let buildExists = fm.fileExists(atPath: repoURL.appendingPathComponent(".lake/build/lib/lean/CaLaw.olean").path)
+        let repoReady = registryExists && cacheExists && buildExists
+        let repoDetail: String
+        if !registryExists {
+            repoDetail = "Repo not cloned at \(config.repoDirectory)"
+        } else if !cacheExists {
+            repoDetail = "XML cache missing (`fetch-source.sh` + `generate.py parse`)"
+        } else if !buildExists {
+            repoDetail = "XML cached; run `lake build CaLaw`"
+        } else {
+            repoDetail = "Cloned, XML parsed, CaLaw built"
+        }
+        items.append(SetupCheckItem(id: "repo", title: "lean-canadian-law Repo", ready: repoReady, detail: repoDetail, executablePath: config.repoDirectory))
+
+        return items
+    }
+
+    private func recomputePaceDecisions() {
+        for provider in ProviderID.allCases {
+            let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            guard let snap = usageSnapshots[provider] else { continue }
+            paceDecisions[provider] = PaceEngine.evaluate(
+                masterEnabled: config.masterEnabled,
+                providerConfig: pcfg,
+                usage: snap
+            )
+        }
+    }
+
+    // MARK: - Controls
+
+    func updateConfig(_ mutate: (inout AppConfig) -> Void) {
+        var copy = config
+        mutate(&copy)
+        config = copy.normalized()
+        try? configStore.saveConfig(config)
+        recomputePaceDecisions()
+    }
+
+    func toggleMaster() {
+        updateConfig { $0.masterEnabled.toggle() }
+        if config.masterEnabled {
+            Task {
+                await refreshAll()
+                await evaluateScheduleIfEnabled()
+            }
+        }
+    }
+
+    func toggleProviderEnabled(_ provider: ProviderID) {
+        updateConfig { cfg in
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            p.enabled.toggle()
+            cfg.providers[provider] = p
+        }
+    }
+
+    func toggleRunOnlyUnderPace(_ provider: ProviderID) {
+        updateConfig { cfg in
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            p.runOnlyWhenUnderPace.toggle()
+            cfg.providers[provider] = p
+        }
+    }
+
+    func setOverride(provider: ProviderID, state: OverrideState) {
+        updateConfig { cfg in
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            p.overrideState = state
+            cfg.providers[provider] = p
+        }
+    }
+
+    func calibrateUsage(provider: ProviderID, percent: Double) {
+        let clamped = min(100.0, max(0.0, percent))
+        let tz = TimeZone(identifier: config.timezoneIdentifier) ?? .current
+        let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        let window = PaceEngine.weekWindow(resetWeekday: pcfg.resetWeekday, resetHour: pcfg.resetHour, timeZone: tz)
+        let rawNow = usageSnapshots[provider]?.rawUnitsThisWeek ?? 0
+
+        updateConfig { cfg in
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            p.reportedUsage = ReportedUsageSnapshot(
+                pct: clamped,
+                recordedAt: Date(),
+                weekID: window.weekID,
+                baselineRawUnits: rawNow
+            )
+            cfg.providers[provider] = p
+        }
+        Task {
+            await refreshTelemetryAndSetup()
+        }
+    }
+
+    func toggleArea(_ area: AreaOfInterest) {
+        updateConfig { cfg in
+            if let idx = cfg.areasOfInterest.firstIndex(of: area) {
+                cfg.areasOfInterest.remove(at: idx)
+            } else {
+                cfg.areasOfInterest.append(area)
+            }
+        }
+    }
+
+    func toggleWorkMode(_ mode: WorkMode) {
+        updateConfig { cfg in
+            if let idx = cfg.enabledWorkModes.firstIndex(of: mode) {
+                cfg.enabledWorkModes.remove(at: idx)
+            } else {
+                cfg.enabledWorkModes.append(mode)
+            }
+        }
+    }
+
+    func toggleJurisdiction(_ jurisdiction: JurisdictionID) {
+        updateConfig { cfg in
+            if let idx = cfg.selectedJurisdictions.firstIndex(of: jurisdiction) {
+                if cfg.selectedJurisdictions.count > 1 {
+                    cfg.selectedJurisdictions.remove(at: idx)
+                }
+            } else {
+                cfg.selectedJurisdictions.append(jurisdiction)
+            }
+        }
+    }
+
+    func pinBlock(_ blockID: String?) {
+        updateConfig { cfg in
+            cfg.pinnedBlockID = (blockID?.isEmpty == true) ? nil : blockID
+        }
+    }
+
+    // MARK: - Scheduling & Execution
+
+    func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
+        let reserved = Set(activeRuns.values.map(\.assignment.blockID))
+        return BlockSelector.selectNextAssignment(
+            for: provider,
+            config: config,
+            blocks: blocks,
+            openClaims: openClaims,
+            openPRs: openPRs,
+            githubUser: githubLogin,
+            reservedBlockIDs: reserved
+        )
+    }
+
+    func suggestedQueue() -> [RulesBlock] {
+        BlockSelector.suggestedBlocks(
+            config: config,
+            blocks: blocks,
+            openClaims: openClaims,
+            openPRs: openPRs,
+            limit: 8
+        )
+    }
+
+    func evaluateScheduleIfEnabled() async {
+        guard config.masterEnabled else { return }
+        guard activeRuns.count < config.maxConcurrentProviders else { return }
+
+        let interval = TimeInterval(config.runIntervalMinutes * 60)
+        let now = Date()
+
+        for provider in ProviderID.allCases {
+            guard activeRuns.count < config.maxConcurrentProviders else { break }
+            guard activeRuns[provider] == nil else { continue }
+            guard paceDecisions[provider]?.canRun == true else { continue }
+            if let last = lastAutoRunAttempt[provider], now.timeIntervalSince(last) < interval {
+                continue
+            }
+            lastAutoRunAttempt[provider] = now
+            await startRun(for: provider)
+        }
+    }
+
+    func triggerRunNow(for provider: ProviderID) {
+        guard activeRuns[provider] == nil else { return }
+        Task {
+            await startRun(for: provider, manualTrigger: true)
+        }
+    }
+
+    func stopRun(for provider: ProviderID) {
+        processHandles[provider]?.terminateNow()
+    }
+
+    private func startRun(for provider: ProviderID, manualTrigger: Bool = false) async {
+        guard activeRuns[provider] == nil else { return }
+        let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+
+        if !manualTrigger && paceDecisions[provider]?.canRun != true {
+            return
+        }
+        if manualTrigger, let snap = usageSnapshots[provider] {
+            let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
+            if snap.burnPct >= reserveCap && !pcfg.overrideState.isActive() {
+                lastErrorMessage = "\(provider.displayName) is at \(Int(snap.burnPct))% (>= \(Int(reserveCap))% reserve cap). Grant an Override to force run."
+                return
+            }
+        }
+
+        await refreshGitHub()
+        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+
+        let reserved = Set(activeRuns.values.map(\.assignment.blockID))
+        guard let assignment = BlockSelector.selectNextAssignment(
+            for: provider,
+            config: config,
+            blocks: blocks,
+            openClaims: openClaims,
+            openPRs: openPRs,
+            githubUser: githubLogin,
+            reservedBlockIDs: reserved
+        ) else {
+            lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work settings."
+            return
+        }
+
+        if config.pinnedBlockID == assignment.blockID {
+            pinBlock(nil)
+        }
+
+        try? configStore.ensureDirectories()
+        let stamp = Int(Date().timeIntervalSince1970)
+        let logURL = configStore.logsDirectory.appendingPathComponent("\(provider.rawValue)-\(assignment.blockID)-\(stamp).log")
+
+        let wtResult = await AgentRunner.prepareWorktree(
+            repoDirectory: config.repoDirectory,
+            worktreesDirectory: configStore.worktreesDirectory,
+            assignment: assignment,
+            provider: provider
+        )
+
+        let worktreePath: String
+        switch wtResult {
+        case .success(let path):
+            worktreePath = path
+        case .failure(let err):
+            lastErrorMessage = "Worktree error: \(err.localizedDescription)"
+            return
+        }
+
+        let prompt = PromptBuilder.buildPrompt(for: assignment, provider: provider, config: config)
+        let handle = ActiveProcessHandle()
+        processHandles[provider] = handle
+        let startedAt = Date()
+
+        activeRuns[provider] = ActiveRunState(
+            provider: provider,
+            assignment: assignment,
+            startedAt: startedAt,
+            logFilePath: logURL.path,
+            lastOutputLine: "Starting \(provider.displayName) on \(assignment.blockID)..."
+        )
+
+        let result = await AgentRunner.executeHeadless(
+            provider: provider,
+            providerConfig: pcfg,
+            worktreePath: worktreePath,
+            prompt: prompt,
+            logURL: logURL,
+            handle: handle
+        ) { [weak self] line in
+            Task { @MainActor [weak self] in
+                self?.activeRuns[provider]?.lastOutputLine = line
+            }
+        }
+
+        activeRuns.removeValue(forKey: provider)
+        processHandles.removeValue(forKey: provider)
+
+        let entry = RunLogEntry(
+            timestamp: startedAt,
+            provider: provider,
+            assignmentKind: assignment.kind,
+            blockID: assignment.blockID,
+            succeeded: result.succeeded,
+            durationSeconds: Date().timeIntervalSince(startedAt),
+            summary: result.summary,
+            logFilePath: logURL.path
+        )
+        runHistory.insert(entry, at: 0)
+        if runHistory.count > 100 {
+            runHistory = Array(runHistory.prefix(100))
+        }
+        try? configStore.saveHistory(runHistory)
+
+        await refreshAll()
+    }
+
+    // MARK: - Setup & Utility Actions
+
+    func installAgyCLI() {
+        guard !isSettingUpRepo else { return }
+        isSettingUpRepo = true
+        setupProgressMessage = "Installing Antigravity CLI (agy)..."
+        Task {
+            let res = await ShellHelper.run(
+                executable: "/bin/bash",
+                arguments: ["-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+                timeoutSeconds: 120
+            )
+            setupProgressMessage = res.succeeded ? "Antigravity CLI installed." : "agy install failed: \(res.stderr.prefix(120))"
+            isSettingUpRepo = false
+            await refreshTelemetryAndSetup()
+        }
+    }
+
+    func setupRepoAndXML() {
+        guard !isSettingUpRepo else { return }
+        isSettingUpRepo = true
+        let repoDir = config.repoDirectory
+        Task {
+            defer { isSettingUpRepo = false }
+            let fm = FileManager.default
+
+            if !fm.fileExists(atPath: repoDir) {
+                setupProgressMessage = "Forking & cloning richardsondx/lean-canadian-law..."
+                _ = await ShellHelper.run(executable: "gh", arguments: ["repo", "fork", "richardsondx/lean-canadian-law", "--clone=false"], timeoutSeconds: 45)
+                let parent = URL(fileURLWithPath: repoDir).deletingLastPathComponent().path
+                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+                let slug = githubLogin.map { "\($0)/lean-canadian-law" } ?? "richardsondx/lean-canadian-law"
+                let cloneRes = await ShellHelper.run(executable: "gh", arguments: ["repo", "clone", slug, repoDir], timeoutSeconds: 180)
+                if !cloneRes.succeeded {
+                    setupProgressMessage = "Clone failed: \(cloneRes.stderr.prefix(120))"
+                    return
+                }
+                _ = await ShellHelper.run(executable: "git", arguments: ["-C", repoDir, "remote", "add", "upstream", "https://github.com/richardsondx/lean-canadian-law.git"], timeoutSeconds: 10)
+            }
+
+            setupProgressMessage = "Fetching official Justice Canada XML..."
+            let fetchRes = await ShellHelper.run(executable: "/bin/sh", arguments: ["tools/fetch-source.sh"], workingDirectory: repoDir, timeoutSeconds: 300)
+            if !fetchRes.succeeded {
+                setupProgressMessage = "XML fetch failed: \(fetchRes.stderr.prefix(120))"
+                return
+            }
+
+            setupProgressMessage = "Parsing XML into src-data/cache.json..."
+            let parseRes = await ShellHelper.run(executable: "python3", arguments: ["tools/generate.py", "parse"], workingDirectory: repoDir, timeoutSeconds: 180)
+            if !parseRes.succeeded {
+                setupProgressMessage = "Parse failed: \(parseRes.stderr.prefix(120))"
+                return
+            }
+
+            setupProgressMessage = "Building CaLaw in Lean 4..."
+            let buildRes = await ShellHelper.run(executable: "lake", arguments: ["build", "CaLaw"], workingDirectory: repoDir, timeoutSeconds: 300)
+            setupProgressMessage = buildRes.succeeded ? "Repo, XML cache, and CaLaw build ready." : "lake build failed: \(buildRes.stderr.prefix(120))"
+            await refreshAll()
+        }
+    }
+
+    func openAuthTerminal(for id: String) {
+        switch id {
+        case "cli-claude":
+            ShellHelper.openTerminalWithCommand("claude")
+        case "cli-gemini":
+            ShellHelper.openTerminalWithCommand("agy login")
+        case "cli-codex":
+            ShellHelper.openTerminalWithCommand("codex login")
+        case "gh":
+            ShellHelper.openTerminalWithCommand("gh auth login")
+        case "lean":
+            ShellHelper.openTerminalWithCommand("curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none")
+        default:
+            break
+        }
+    }
+
+    func toggleLaunchAtLogin() {
+        do {
+            if launchAtLogin {
+                try launchAgentManager.uninstall()
+                launchAtLogin = false
+            } else {
+                try launchAgentManager.install()
+                launchAtLogin = true
+            }
+        } catch {
+            lastErrorMessage = "LaunchAgent error: \(error.localizedDescription)"
+        }
+    }
+
+    func openConfigFolder() {
+        try? configStore.ensureDirectories()
+        NSWorkspace.shared.open(configStore.baseDirectory)
+    }
+
+    func openRepoFolder() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: config.repoDirectory, isDirectory: true))
+    }
+
+    func openLogFile(path: String? = nil) {
+        let target = path.map { URL(fileURLWithPath: $0) } ?? launchAgentManager.logURL
+        if FileManager.default.fileExists(atPath: target.path) {
+            NSWorkspace.shared.open(target)
+        } else {
+            openConfigFolder()
+        }
+    }
+
+    func openURL(_ urlString: String) {
+        if let url = URL(string: urlString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

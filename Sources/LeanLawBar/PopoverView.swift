@@ -1,0 +1,444 @@
+import AppKit
+import LeanLawBarCore
+import SwiftUI
+
+struct PopoverView: View {
+    @ObservedObject var controller: AppController
+    @State private var selectedTab: PopoverTab = .overview
+
+    enum PopoverTab: String, CaseIterable {
+        case overview = "Overview"
+        case work = "Work"
+        case setup = "Setup"
+        case settings = "Settings"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            statusBannerSection
+
+            Picker("", selection: $selectedTab) {
+                ForEach(PopoverTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+
+            Group {
+                switch selectedTab {
+                case .overview:
+                    OverviewTabView(controller: controller)
+                case .work:
+                    WorkTabView(controller: controller)
+                case .setup:
+                    SetupTabView(controller: controller)
+                case .settings:
+                    SettingsTabView(controller: controller)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 440, height: 640)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "scale.3d")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(controller.config.masterEnabled ? Color.accentColor : Color.secondary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("LeanLawBar")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(headerSubtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                Task { await controller.refreshAll() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(controller.isRefreshing)
+            .help("Refresh quotas, claims, and repo state")
+
+            Button {
+                controller.toggleMaster()
+            } label: {
+                Label(
+                    controller.config.masterEnabled ? "Pause" : "Start",
+                    systemImage: controller.config.masterEnabled ? "pause.fill" : "play.fill"
+                )
+                .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(controller.config.masterEnabled ? .orange : .green)
+            .controlSize(.small)
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Quit LeanLawBar")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var headerSubtitle: String {
+        if !controller.activeRuns.isEmpty {
+            let names = controller.activeRuns.keys.map(\.displayName).sorted().joined(separator: ", ")
+            return "Running: \(names)"
+        }
+        if controller.config.masterEnabled {
+            return "Auto-running under pace every \(controller.config.runIntervalMinutes)m"
+        }
+        return "Paused (0 token burn)"
+    }
+
+    @ViewBuilder
+    private var statusBannerSection: some View {
+        VStack(spacing: 6) {
+            if let err = controller.lastErrorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 12))
+                    Text(err)
+                        .font(.system(size: 11))
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Dismiss") {
+                        controller.lastErrorMessage = nil
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10.5))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            ForEach(controller.myOpenClaims) { claim in
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.badge.exclamationmark")
+                        .foregroundStyle(.blue)
+                        .font(.system(size: 12))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Active Claim #\(claim.number): \(claim.blockID ?? claim.title)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                        Text("48h inactivity lease — prioritized automatically before new claims")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !claim.url.isEmpty {
+                        Button("Open") { controller.openURL(claim.url) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if !controller.myOpenPRs.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.pull")
+                        .foregroundStyle(.purple)
+                        .font(.system(size: 12))
+                    Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    if let url = controller.myOpenPRs.first?.url, !url.isEmpty {
+                        Button("View") { controller.openURL(url) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.purple.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, (controller.lastErrorMessage != nil || !controller.myOpenClaims.isEmpty || !controller.myOpenPRs.isEmpty) ? 8 : 0)
+    }
+}
+
+private struct OverviewTabView: View {
+    @ObservedObject var controller: AppController
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(ProviderID.allCases) { provider in
+                    ProviderCardView(controller: controller, provider: provider)
+                }
+
+                GroupBox("Next Up Queue (Priority Areas)") {
+                    let suggestions = controller.suggestedQueue()
+                    if suggestions.isEmpty {
+                        Text("No blocks loaded yet. Check Setup tab to sync lean-canadian-law.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                    } else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(suggestions.prefix(5)) { block in
+                                HStack(spacing: 8) {
+                                    Text(block.status == "done" ? "JUDGE" : "ENCODE")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            (block.status == "done" ? Color.blue : Color.green).opacity(0.15),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(block.status == "done" ? .blue : .green)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(block.id)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(block.title)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button(controller.config.pinnedBlockID == block.id ? "Pinned" : "Pin") {
+                                        controller.pinBlock(controller.config.pinnedBlockID == block.id ? nil : block.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+        }
+    }
+}
+
+private struct ProviderCardView: View {
+    @ObservedObject var controller: AppController
+    let provider: ProviderID
+
+    @State private var showCalibratePopover = false
+    @State private var calibratePctText = ""
+
+    var body: some View {
+        let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        let snap = controller.usageSnapshots[provider] ?? UsageSnapshot(
+            provider: provider,
+            burnPct: 0,
+            elapsedPct: 0,
+            source: .unavailable,
+            detailLine: "No data"
+        )
+        let decision = controller.paceDecisions[provider]
+        let activeRun = controller.activeRuns[provider]
+        let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
+        let assignment = controller.previewNextAssignment(for: provider)
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: provider.symbolName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pcfg.enabled ? Color.accentColor : .secondary)
+
+                Text(provider.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+
+                Text(snap.source.badgeText)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+
+                if let fh = snap.fiveHourBurnPct {
+                    Text(String(format: "5h %.0f%%", fh))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background((fh >= 92 ? Color.red : Color.teal).opacity(0.15), in: Capsule())
+                        .foregroundStyle(fh >= 92 ? .red : .teal)
+                }
+
+                Spacer()
+
+                Toggle("", isOn: Binding(
+                    get: { pcfg.enabled },
+                    set: { _ in controller.toggleProviderEnabled(provider) }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+
+            BurnBarView(
+                burnPct: snap.burnPct,
+                elapsedPct: snap.elapsedPct,
+                reserveCapPct: reserveCap,
+                overrideActive: pcfg.overrideState.isActive()
+            )
+
+            HStack {
+                Text(String(format: "Burn %.1f%% vs Week %.1f%%", snap.burnPct, snap.elapsedPct))
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                Spacer()
+                Text(decisionText(decision))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(decisionColor(decision))
+            }
+
+            Text(snap.detailLine)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if let activeRun {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("\(activeRun.assignment.kind.label): \(activeRun.assignment.blockID)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Log") {
+                        controller.openLogFile(path: activeRun.logFilePath)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button("Stop") {
+                        controller.stopRun(for: provider)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.mini)
+                }
+                Text(activeRun.lastOutputLine)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                HStack(spacing: 6) {
+                    Toggle("Under pace only", isOn: Binding(
+                        get: { pcfg.runOnlyWhenUnderPace },
+                        set: { _ in controller.toggleRunOnlyUnderPace(provider) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 10.5))
+
+                    Spacer()
+
+                    Menu {
+                        Button("Off") { controller.setOverride(provider: provider, state: .none) }
+                        Button("2 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(2 * 3600))) }
+                        Button("6 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(6 * 3600))) }
+                        Button("24 Hours") { controller.setOverride(provider: provider, state: .until(Date().addingTimeInterval(24 * 3600))) }
+                        Button("Always") { controller.setOverride(provider: provider, state: .permanent) }
+                    } label: {
+                        Text(pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override")
+                            .font(.system(size: 10.5))
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.mini)
+
+                    if snap.source == .localTokenLog || snap.source == .calibratedLocal || snap.source == .localTranscriptProxy {
+                        Button("Calibrate") {
+                            calibratePctText = String(format: "%.0f", snap.burnPct)
+                            showCalibratePopover = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .popover(isPresented: $showCalibratePopover) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Set current \(provider.displayName) weekly %")
+                                    .font(.system(size: 12, weight: .semibold))
+                                HStack {
+                                    TextField("0-100", text: $calibratePctText)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 72)
+                                    Button("Save") {
+                                        if let val = Double(calibratePctText) {
+                                            controller.calibrateUsage(provider: provider, percent: val)
+                                        }
+                                        showCalibratePopover = false
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(12)
+                            .frame(width: 220)
+                        }
+                    }
+
+                    Button("Run Now") {
+                        controller.triggerRunNow(for: provider)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!pcfg.enabled)
+                }
+
+                if let assignment {
+                    Text("Next: \(assignment.kind.label) → \(assignment.blockID)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func decisionText(_ decision: PaceDecision?) -> String {
+        guard let decision else { return "..." }
+        return decision.reason.displayLabel
+    }
+
+    private func decisionColor(_ decision: PaceDecision?) -> Color {
+        guard let decision else { return .secondary }
+        if decision.canRun {
+            return decision.overrideActive ? .blue : .green
+        }
+        switch decision.reason {
+        case .reserveCapReached, .fiveHourWindowHot:
+            return .red
+        case .aheadOfWeeklyPace:
+            return .orange
+        default:
+            return .secondary
+        }
+    }
+}
