@@ -88,20 +88,6 @@ final class AppController: ObservableObject {
         }
     }
 
-    var menuBarBadgeText: String? {
-        if !activeRuns.isEmpty {
-            return "\(activeRuns.count) RUN"
-        }
-        if !hubAudit.isUnifiedHub {
-            return "HUB!"
-        }
-        if config.masterEnabled {
-            let ready = ProviderID.allCases.filter { paceDecisions[$0]?.canRun == true }.count
-            return ready > 0 ? "ON" : "WAIT"
-        }
-        return nil
-    }
-
     var myOpenClaims: [GitHubClaimInfo] {
         guard let login = githubLogin?.lowercased() else { return [] }
         return openClaims.filter { $0.authorLogin.lowercased() == login }

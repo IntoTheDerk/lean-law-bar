@@ -200,4 +200,162 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(resetSnap.source, .liveServerQuota)
         XCTAssertEqual(resetSnap.burnPct, 0.0, accuracy: 0.01)
     }
+
+    func testScanClaudeUsageIgnoresSubagentFloodingAndApiRequestBlobReplays() throws {
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let now = UsageTelemetry.parseISO8601("2026-12-10T17:40:00Z")!
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("claude-subagent-flood-\(UUID().uuidString)")
+        let proj = tmp.appendingPathComponent("proj1", isDirectory: true)
+        let subWf = proj.appendingPathComponent("session-oldest/subagents/workflows/wf_1", isDirectory: true)
+        try FileManager.default.createDirectory(at: subWf, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let oldUserLine = try JSONSerialization.data(withJSONObject: [
+            "timestamp": "2026-12-10T17:19:00.000Z",
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": [[
+                    "type": "tool_result",
+                    "content": [["type": "text", "text": #"{"plan":{"status":"ok","plan":"Ultra","windows":[{"label":"Weekly · all models","percentUsed":38,"resetsAt":"2026-12-11T09:00:00.399Z"}]}}"#]]
+                ]]
+            ]
+        ])
+        let replayBlobLine = try JSONSerialization.data(withJSONObject: [
+            "type": "api-request-blob",
+            "sessionId": "session-old",
+            "message": [
+                "role": "user",
+                "content": [[
+                    "type": "tool_result",
+                    "content": [["type": "text", "text": #"{"plan":{"status":"ok","plan":"Ultra","windows":[{"label":"Weekly · all models","percentUsed":38,"resetsAt":"2026-12-11T09:00:00.399Z"}]}}"#]]
+                ]]
+            ]
+        ])
+        var oldSessionData = oldUserLine
+        oldSessionData.append(Data("\n".utf8))
+        oldSessionData.append(replayBlobLine)
+        oldSessionData.append(Data("\n".utf8))
+        let oldSessionURL = proj.appendingPathComponent("session-old-replay.jsonl")
+        try oldSessionData.write(to: oldSessionURL)
+
+        let newestSessionURL = proj.appendingPathComponent("session-newest.jsonl")
+        let newestUserLine = try JSONSerialization.data(withJSONObject: [
+            "timestamp": "2026-12-10T17:31:55.205Z",
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": [[
+                    "type": "tool_result",
+                    "content": [["type": "text", "text": #"{"plan":{"status":"ok","plan":"Ultra","windows":[{"label":"Weekly · all models","percentUsed":39,"resetsAt":"2026-12-11T09:00:00.125Z"}]}}"#]]
+                ]]
+            ]
+        ])
+        var newestSessionData = newestUserLine
+        newestSessionData.append(Data("\n".utf8))
+        try newestSessionData.write(to: newestSessionURL)
+
+        // Make the older replay file have a slightly newer mtime than the newest session file
+        let fm = FileManager.default
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: newestSessionURL.path)
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-10)], ofItemAtPath: oldSessionURL.path)
+
+        // Create 40 newer subagent files that would overflow prefix(30) if not skipped
+        let dummySub = Data(#"{"timestamp":"2026-12-10T17:39:00Z","message":{"usage":{"input_tokens":50000,"output_tokens":5000}}}"#.utf8) + Data("\n".utf8)
+        for i in 1...40 {
+            let subFile = subWf.appendingPathComponent(String(format: "agent-%02d.jsonl", i))
+            try dummySub.write(to: subFile)
+            try fm.setAttributes([.modificationDate: now], ofItemAtPath: subFile.path)
+        }
+
+        let cfg = ProviderConfig.defaultConfig(for: .claude)
+        let snap = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmp,
+            providerConfig: cfg,
+            timeZone: tz,
+            now: now,
+            bridgeURL: tmp.appendingPathComponent("missing-bridge.json")
+        )
+        XCTAssertEqual(snap.source, .liveServerQuota)
+        XCTAssertEqual(snap.burnPct, 39.0, accuracy: 0.1)
+    }
+
+    func testParseAndMergeClaudeCachedUsageUtilization() throws {
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let now = UsageTelemetry.parseISO8601("2026-12-10T18:00:00Z")!
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("claude-cached-util-\(UUID().uuidString)")
+        let proj = tmp.appendingPathComponent("proj1", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let activeCfgURL = tmp.appendingPathComponent("claude-active.json")
+        let activeJSON = """
+        {
+          "cachedUsageUtilization": {
+            "fetchedAtMs": 1796925000000,
+            "utilization": {
+              "five_hour": {
+                "utilization": 22,
+                "resets_at": "2026-12-10T21:00:00.000000+00:00"
+              },
+              "seven_day": {
+                "utilization": 41,
+                "resets_at": "2026-12-11T09:00:00.460081+00:00"
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        try activeJSON.write(to: activeCfgURL)
+
+        let parsed = UsageTelemetry.parseClaudeCachedUsageUtilization(activeJSON)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.weeklyPercent ?? -1, 41.0, accuracy: 0.01)
+        XCTAssertEqual(parsed?.fiveHourPercent ?? -1, 22.0, accuracy: 0.01)
+
+        var cfg = ProviderConfig.defaultConfig(for: .claude)
+        cfg.weeklyBudgetUnits = 20_000_000
+        let snapActive = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmp,
+            providerConfig: cfg,
+            timeZone: tz,
+            now: now,
+            bridgeURL: tmp.appendingPathComponent("missing-bridge.json"),
+            claudeConfigURL: activeCfgURL
+        )
+        XCTAssertEqual(snapActive.source, .liveServerQuota)
+        XCTAssertEqual(snapActive.burnPct, 41.0, accuracy: 0.05)
+        XCTAssertEqual(snapActive.fiveHourBurnPct ?? -1, 22.0, accuracy: 0.05)
+
+        // Old (>7d expired) cachedUsageUtilization must be ignored rather than forcing a 0% reset
+        let staleCfgURL = tmp.appendingPathComponent("claude-stale.json")
+        let staleJSON = """
+        {
+          "cachedUsageUtilization": {
+            "fetchedAtMs": 1795552899540,
+            "utilization": {
+              "seven_day": {
+                "utilization": 5,
+                "resets_at": "2026-11-27T09:00:00.460081+00:00"
+              }
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        try staleJSON.write(to: staleCfgURL)
+
+        let sessionTokens = Data(#"{"timestamp":"2026-12-09T12:00:00Z","message":{"usage":{"input_tokens":1000000,"output_tokens":200000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#.utf8) + Data("\n".utf8)
+        try sessionTokens.write(to: proj.appendingPathComponent("session.jsonl"))
+
+        let snapStale = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmp,
+            providerConfig: cfg,
+            timeZone: tz,
+            now: now,
+            bridgeURL: tmp.appendingPathComponent("missing-bridge.json"),
+            claudeConfigURL: staleCfgURL
+        )
+        XCTAssertEqual(snapStale.source, .localTokenLog)
+        XCTAssertEqual(snapStale.burnPct, 10.0, accuracy: 0.05)
+    }
 }

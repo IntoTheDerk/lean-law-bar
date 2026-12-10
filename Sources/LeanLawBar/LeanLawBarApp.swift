@@ -40,13 +40,13 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
         let appController = AppController()
         self.controller = appController
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.statusItem = item
 
         if let button = item.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
-            button.imagePosition = .imageLeading
+            button.imagePosition = .imageOnly
         }
 
         let pop = NSPopover()
@@ -85,8 +85,8 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
             let names = controller.activeRuns.keys.map(\.displayName).sorted().joined(separator: ", ")
             toolTip = "LeanLawBar — Running: \(names)"
         } else if !controller.hubAudit.isUnifiedHub {
-            iconState = .conflict
-            toolTip = "LeanLawBar — External runner conflict detected"
+            iconState = controller.config.masterEnabled ? .armed : .paused
+            toolTip = "LeanLawBar — External runner conflict detected (open popover to review)"
         } else if controller.config.masterEnabled {
             iconState = .armed
             toolTip = "LeanLawBar — Hub active (every \(controller.config.runIntervalMinutes)m)"
@@ -97,12 +97,7 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
 
         button.image = MenuBarIcon.statusBarImage(state: iconState)
         button.toolTip = toolTip
-
-        if let badge = controller.menuBarBadgeText {
-            button.title = " \(badge)"
-        } else {
-            button.title = ""
-        }
+        button.title = ""
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
