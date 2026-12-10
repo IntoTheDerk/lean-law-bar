@@ -1,73 +1,22 @@
 # LeanLawBar
 
-A lightweight, native macOS menu bar control plane for contributing spare AI compute across **Claude Code**, **Gemini (Antigravity CLI `agy`)**, and **Codex** to [`richardsondx/lean-canadian-law`](https://github.com/richardsondx/lean-canadian-law) and the provincial Lean Canadian Law repositories.
+A lightweight, native macOS menu bar control plane for contributing spare AI compute across **Claude Code**, **Gemini (Antigravity CLI `agy`)**, and **Codex** to [`richardsondx/lean-canadian-law`](https://github.com/richardsondx/lean-canadian-law) and the [`law.nshipyard.com`](https://law.nshipyard.com/) ecosystem.
 
-LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resume participation anytime, compare live **burn vs. weekly pace** for each provider, guard your remaining quota, and direct work toward the jurisdictions, legal domains, and contribution modes you care about.
-
----
-
-## Features
-
-- **Unified Control for Claude, Gemini (`agy`), and Codex**
-  - Detects local installations, authentication status, GitHub CLI (`gh`), Lean 4 (`elan` / `lake`), and your local `lean-canadian-law` fork/clone in one **Setup** tab.
-  - Offers one-click setup actions: install `agy`, open Terminal sign-in flows, or fork/clone, fetch Justice Canada XML, parse `src-data/cache.json`, and run `lake build CaLaw`.
-  - Runs each provider headlessly inside an isolated git worktree (`~/Library/Application Support/LeanLawBar/worktrees/...`) so `main` stays clean and providers never collide.
-
-- **Burn vs. Weekly Pace Guard (`Run only when under pace`)**
-  - **Gemini (`agy`)**: Reads live quota and reset windows directly from `agy usage --json` (with metadata-only local transcript size fallback when offline or API-key billed).
-  - **Codex**: Reads the latest server `rate_limits` (`used_percent`, `window_minutes`, `resets_at`) emitted in `~/.codex/sessions/`.
-  - **Claude**: Computes weighted weekly token burn from `~/.claude/projects/*/*.jsonl`, supports 1-click percentage calibration (`baseline + delta`), and accepts live quota sync via `claude-usage-bridge.json`.
-- **Single-Hub Control & Conflict Guard**
-  - Detects and parks standalone runners targeting `lean-canadian-law` so multiple agents never collide on claims or worktrees: `~/.claude/burn/state.json`, standalone `~/.claude/skills/burn/SKILL.md`, active `lean-canadian-law` Antigravity sidecars, Codex automations, and competing LaunchAgents.
-  - One-click **Take Over as Hub** (also automatic on **Start** when enabled) parks `~/.claude/burn/state.json`, converts `/burn` into a passive usage bridge back to `LeanLawBar`, disables competing `lean-canadian-law` Gemini sidecars while leaving unrelated tasks untouched, and adopts in-progress drafts/branches safely.
-- **Native Gavel Menu Bar Icon & System Startup**
-  - Custom template vector gavel + sounding block icon in the macOS menu bar (with distinct paused, armed, active strike, and conflict indicators) plus a matching `AppIcon.icns`.
-  - Runs automatically on login via `~/Library/LaunchAgents/com.intothederk.leanlawbar.plist` (`RunAtLoad = true`).
-  - Each provider shows a visual burn bar against the current **Week Elapsed %** marker and a configurable reserve cap (default `85%`, preserving `15%` headroom for interactive work).
-  - Per-provider toggles let you enforce **Run only under pace**, grant timed (`2h`, `6h`, `24h`) or permanent overrides, or trigger **Run Now** manually.
-
-- **Work Scope, Areas of Interest & Jurisdictions**
-  - **Jurisdictions**: Target Federal (`lean-canadian-law`) and track status across Ontario, Alberta, British Columbia, and remaining provinces/territories (noting LegisQuebec's statutory restriction).
-  - **Areas of Interest**: Prioritize Corporate & Business Tax, Securities & Capital Markets, GST/HST & Excise, Bankruptcy & Insolvency, Personal Tax & Benefits, EI, CPP/OAS, Student Loans, or Criminal Code.
-  - **Cross-Family Judging & Claim Protection**:
-    - Automatically enforces the project's **48-hour claim lease** and **48-hour PR feedback** rules first so active claims and open PRs never lapse.
-    - Routes **cross-family judging** (`done` blocks) only to model families that have not yet verified that block (`Anthropic Claude`, `Google Gemini`, `OpenAI Codex`), with no claim lease required.
-    - Never holds more than one active `Claim: <block-id>` per contributor at a time when encoding unclaimed blocks.
-
-- **Passive End-to-End Autopilot & Auto-Drag Presets**
-  - Switch between **Steady Pace**, **End-of-Week Sweep** (soaks up expiring weekly quota in the final 24h), **Night Owl** (`22:00–08:00` & weekends), **Continuous Drain**, or **Custom** rules.
-  - Built-in passive safety guards: configurable 5-hour burst ceiling, per-run watchdog timeout, failure backoff cooldown, optional AC-power requirement, parallel multi-provider dispatch, and hourly `upstream/main` sync + stale worktree cleanup.
-
-- **Steering & Settings of Interest (`Work` tab)**
-  - Set **Work Bias** (`Balanced`, `Judging First`, `Encoding First`, `Maintenance Only`), **Preferred Acts**, comma-separated **Focus Keywords**, block exclusions, draft-PR / auto-claim toggles, and a custom **Steering Directive** injected into every run.
-
-- **In-Progress & Completed Activity Tracking (`Activity` tab)**
-  - Unified scorecard showing active runs (with live timers and log tails), open claims (`48h` lease countdown), open PRs (review & CI status), dirty/ahead local worktrees, merged PRs, closed claims, registry-credited `done` blocks, and local run logs.
-
-- **Model Preferences, Orchestrators & Advisors (`Models` tab)**
-  - Choose one-click **Efficiency Presets** (**Balanced**, **Quota Saver**, **Max Rigor**, or **Custom**).
-  - Select live models from `agy models` (including `gemini-pro-orchestrator-neon` / `argon`), Claude aliases/models (`sonnet`, `opus`, `haiku`), and Codex models + reasoning effort (`low`–`max`).
-  - Configure **Direct**, **Orchestrator**, or **Worker + Advisor** strategies, per-role overrides (`Drafting`, `Judging`, `PR Maintenance`), Claude `--agents` (`legal-advisor` & `blind-second-reader`), and optional cross-family Stage-2 blind second-reader runs.
-
-- **Editable Prompt Library (`Prompts` tab)**
-  - Inspect, customize, preview rendered templates, or reset built-in prompts (`Shared Rules`, `Cross-Family Judge`, `Claim & Encode`, `Active Claim`, `PR Follow-up`, `Legal Advisor`, `Blind Second Reader`, `Flaw Audit`, `Proposal`), stored as plain `.md` files under `~/Library/Application Support/LeanLawBar/prompts/`.
-
-- **Native & Zero-Dependency**
-  - Pure Swift + AppKit + SwiftUI (`LSUIElement` menu bar app, macOS 13.0+).
-  - Starts **paused** (`masterEnabled = false`) on first install so zero tokens are spent until you turn it on.
+LeanLawBar sits quietly as a clean gavel icon in your macOS menu bar, starts paused (`0 token burn`), compares live **burn vs. weekly pace** per provider, enforces claim/PR/finding rules, and keeps itself up to date over pure Git.
 
 ---
 
-## Requirements
+## Quick Install (1-Line, Pure Git)
 
-- macOS 13.0 (Ventura) or later
-- Xcode Command Line Tools / Swift 5.10+
-- GitHub CLI (`gh`), `git`, `python3`, and `elan` / Lean `4.23.0` (one-click repo setup included in the app)
-- One or more supported agent CLIs: `claude`, `agy`, `codex`
+Install directly without manually cloning a repo into your workspace:
 
----
+```bash
+curl -fsSL https://raw.githubusercontent.com/IntoTheDerk/lean-law-bar/main/scripts/bootstrap.sh | bash
+```
 
-## Install
+This syncs a shallow checkout into `~/Library/Caches/LeanLawBar/updater/src`, compiles a stamped release `LeanLawBar.app` directly on your Mac (no Gatekeeper quarantine), installs it to `~/Applications/LeanLawBar.app`, enables login startup (`LaunchAgent`), and warms the incremental cache for seamless in-app updates.
+
+Or clone and install manually:
 
 ```bash
 git clone https://github.com/IntoTheDerk/lean-law-bar.git
@@ -75,16 +24,65 @@ cd lean-law-bar
 ./scripts/install.sh
 ```
 
-This builds a release `LeanLawBar.app` bundle, copies it to `~/Applications/LeanLawBar.app`, installs a `LaunchAgent` at `~/Library/LaunchAgents/com.intothederk.leanlawbar.plist`, and starts it in the menu bar.
-
-Configuration and run logs live under:
-
-- `~/Library/Application Support/LeanLawBar/config.json`
-- `~/Library/Application Support/LeanLawBar/history.json`
-- `~/Library/Application Support/LeanLawBar/logs/`
-
-To uninstall:
+One-line uninstall (stops the menu bar app + LaunchAgent and removes `~/Library/Caches/LeanLawBar`, preserving your config/logs in `~/Library/Application Support/LeanLawBar`):
 
 ```bash
-./scripts/uninstall.sh
+curl -fsSL https://raw.githubusercontent.com/IntoTheDerk/lean-law-bar/main/scripts/uninstall.sh | bash
 ```
+
+---
+
+## Seamless Pure-Git Updates
+
+LeanLawBar includes an end-to-end self-updater built strictly on `git` and GitHub — zero third-party update servers or Sparkle/binary downloads needed:
+
+- **Version Stamping:** Every `LeanLawBar.app` build embeds `LeanLawBarGitSHA`, `LeanLawBarGitShortSHA`, branch, tag, and build timestamp into `Info.plist` (verified via `--version`).
+- **Low-Cost Remote Checks:** Uses `git ls-remote` (`Main branch (latest)` or `Release tags (v*)` channels) on a configurable interval or via **Settings → App Updates (Git) → Check Now**.
+- **Isolated Background Builds:** Fetches shallow updates into `~/Library/Caches/LeanLawBar/updater/src` (keeping SwiftPM `.build` warm for fast incremental compiles without ever touching your developer checkouts) and runs `--version` pre-swap verification.
+- **Idle-Gated Swap & Crash Rollback:** Waits if any AI agent run is active (`waitingForIdle`), swaps the `.app` bundle via a transient LaunchAgent (`com.intothederk.leanlawbar.updater`), kickstarts the app cleanly, verifies the new PID stays healthy, and automatically rolls back to `.bak` if startup fails.
+- **Opt-In Hands-Free Mode:** Enable **Auto-build & install updates when idle** in **Settings** if you want updates applied passively between runs.
+
+---
+
+## Features
+
+- **Unified Control for Claude, Gemini (`agy`), and Codex**
+  - Detects local CLI installs, auth status, GitHub CLI (`gh`), Lean 4 (`elan` / `lake`), and `lean-canadian-law` setup in the **Setup** tab, with one-click setup actions (install `agy`, sign in, fork/clone, fetch Justice Canada XML, parse `src-data/cache.json`, build `CaLaw`).
+  - Runs each provider headlessly inside an isolated git worktree (`~/Library/Application Support/LeanLawBar/worktrees/...`) and supports sibling provincial repositories + PR head checkouts.
+
+- **Live Quota & Weekly Pace Guard (`Run only when under pace`)**
+  - **Claude:** Reads live weekly quota directly from top-level `~/.claude/projects/*/*.jsonl` (`get_usage` snapshots, ignoring subagent floods and `api-request-blob` replays), `claude-usage-bridge.json`, and `~/.claude.json` `cachedUsageUtilization`, with weighted token fallback and calibration.
+  - **Gemini (`agy`):** Reads live weekly & 5h quota directly from `agy usage --json` (with metadata-only transcript fallback).
+  - **Codex:** Reads live server `rate_limits` (`used_percent`, `window_minutes`, `resets_at`) from `~/.codex/sessions/`.
+  - Keeps a configurable reserve cap (default `85%`, preserving `15%` headroom), supports timed overrides (`2h`, `6h`, `24h`, permanent), and shows a crisp burn bar with weekly elapsed needle.
+
+- **Full [`law.nshipyard.com`](https://law.nshipyard.com/) Contribution Parity**
+  - Ingests live `site-data.json` and local `docs/judgement-queue.json` (blocks, judgement queue, findings, and 14 jurisdictions).
+  - Supports **9 Work Modes** & **14 Editable Prompt Templates**: Claim & Encode (`48h` lease / `14d` ceiling / `statement_hash`), Judgement Queue cross-family verification (Layers `0–7` + `5`-item `notChecked`), PR feedback (`48h` Steward window), Finding Protocol Gates `1–4` (`report.txt`, cross-family determination, confirmed fix + `error-patterns.md`), Layer `5` Adversarial & EN/FR Bilingual `Daoust` checks, 13 non-Quebec provincial structural builds with mandatory Licence Gate, `F5` pending bill linting (`tools/lint_bill.py`), scope proposals, and Civic Showcase templates.
+  - Universal Open-Source defaults cover all legal areas and neutral steering, alongside one-click **Focus Presets** in the **Work** tab.
+
+- **Worker + Advisor Defaults & Model Routing (`Models` tab)**
+  - Balanced defaults pair **Haiku + Sonnet advisor** (Claude), **Hydrogen + Neon advisor** (Gemini AGY), and **Luna + Sol advisor** (Codex), plus **Quota Saver**, **Max Rigor**, per-role overrides, and optional Stage-2 blind second-reader runs.
+
+- **Single-Hub Control & Passive Auto-Drag Presets**
+  - Audits and parks standalone `lean-canadian-law` runners (`~/.claude/burn/state.json`, standalone `/burn` skill, matching Gemini sidecars, Codex automations, competing LaunchAgents).
+  - Auto-Drag presets (**Steady Pace**, **End-of-Week Sweep**, **Night Owl**, **Continuous Drain**, **Custom**) with 5h burst guard, watchdog timeouts, failure backoff, optional AC-power guard, and hourly `upstream/main` maintenance.
+
+---
+
+## Requirements
+
+- macOS 13.0 (Ventura) or later
+- Xcode Command Line Tools (`xcode-select --install` provides `git` + `swift`)
+- GitHub CLI (`gh`), `python3`, and `elan` / Lean `4.23.0` (one-click setup helpers included in the **Setup** tab)
+- One or more agent CLIs: `claude`, `agy`, `codex`
+
+---
+
+## Configuration & Logs
+
+- Config: `~/Library/Application Support/LeanLawBar/config.json`
+- Run history: `~/Library/Application Support/LeanLawBar/history.json`
+- Prompt overrides: `~/Library/Application Support/LeanLawBar/prompts/`
+- App, run, & updater logs: `~/Library/Logs/LeanLawBar.log` and `~/Library/Application Support/LeanLawBar/logs/`
+- Updater build cache: `~/Library/Caches/LeanLawBar/updater/`
