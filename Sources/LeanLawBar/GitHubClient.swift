@@ -6,6 +6,8 @@ struct GitHubSnapshot: Sendable {
     let hasFork: Bool
     let openClaims: [GitHubClaimInfo]
     let openPRs: [GitHubPRInfo]
+    let openClaimsLoaded: Bool
+    let openPRsLoaded: Bool
     let openFindings: [SiteFindingItem]
     let myMergedPRs: [CompletedPRInfo]
     let myClosedClaims: [CompletedClaimInfo]
@@ -60,12 +62,16 @@ enum GitHubClient {
         let mergeable: String?
         let mergeStateStatus: String?
         let statusCheckRollup: [GHRollupItem]?
-        let comments: [GHCommentItem]?
-        let reviews: [GHReviewItem]?
-        let commits: [GHCommitItem]?
         let updatedAt: String?
         let mergedAt: String?
         let url: String?
+    }
+
+    private struct GHPRDetailItem: Decodable {
+        let number: Int
+        let comments: [GHCommentItem]?
+        let reviews: [GHReviewItem]?
+        let commits: [GHCommitItem]?
     }
 
     static func fetchSnapshot(repoSlug: String = "richardsondx/lean-canadian-law") async -> GitHubSnapshot {
@@ -75,6 +81,8 @@ enum GitHubClient {
                 hasFork: false,
                 openClaims: [],
                 openPRs: [],
+                openClaimsLoaded: false,
+                openPRsLoaded: false,
                 openFindings: [],
                 myMergedPRs: [],
                 myClosedClaims: [],
@@ -115,10 +123,28 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews,commits,updatedAt,url"
+                "--json", "number,title,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,updatedAt,url"
             ],
-            timeoutSeconds: 20
+            timeoutSeconds: 15
         )
+
+        async let myPRDetailsTask: [Int: GHPRDetailItem] = {
+            guard let login, !login.isEmpty else { return [:] }
+            let res = await ShellHelper.run(
+                executable: "gh",
+                arguments: [
+                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "20",
+                    "--json", "number,comments,reviews,commits"
+                ],
+                timeoutSeconds: 15
+            )
+            guard res.succeeded,
+                  let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([GHPRDetailItem].self, from: data) else {
+                return [:]
+            }
+            return Dictionary(uniqueKeysWithValues: decoded.map { ($0.number, $0) })
+        }()
 
         async let mergedPRsTask: [CompletedPRInfo] = {
             guard let login, !login.isEmpty else { return [] }
@@ -176,13 +202,16 @@ enum GitHubClient {
         let hasFork = await forkTask
         let issuesRes = await openIssuesTask
         let prsRes = await openPRsTask
+        let myPRDetails = await myPRDetailsTask
         let mergedPRs = await mergedPRsTask
         let closedClaims = await closedClaimsTask
 
         var claims: [GitHubClaimInfo] = []
         var findings: [SiteFindingItem] = []
+        var openClaimsLoaded = false
         if issuesRes.succeeded, let data = issuesRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) {
+            openClaimsLoaded = true
             claims = decoded
                 .filter { $0.title.hasPrefix("Claim:") }
                 .map {
@@ -215,8 +244,10 @@ enum GitHubClient {
         }
 
         var prs: [GitHubPRInfo] = []
+        var openPRsLoaded = false
         if prsRes.succeeded, let data = prsRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHPRItem].self, from: data) {
+            openPRsLoaded = true
             prs = decoded.map { item in
                 let failing = (item.statusCheckRollup ?? []).contains { check in
                     let c = (check.conclusion ?? check.state ?? "").uppercased()
@@ -225,30 +256,35 @@ enum GitHubClient {
                 let hasConflicts = (item.mergeable?.uppercased() == "CONFLICTING")
                     || (item.mergeStateStatus?.uppercased() == "DIRTY")
                 let authorLogin = item.author?.login ?? ""
-                let commentEvents = (item.comments ?? []).map { comment in
-                    PRFeedbackEvent(
-                        authorLogin: comment.author?.login ?? "",
-                        body: comment.body ?? "",
-                        date: UsageTelemetry.parseISO8601(comment.createdAt)
+                let hasFeedback: Bool
+                if let detail = myPRDetails[item.number] {
+                    let commentEvents = (detail.comments ?? []).map { comment in
+                        PRFeedbackEvent(
+                            authorLogin: comment.author?.login ?? "",
+                            body: comment.body ?? "",
+                            date: UsageTelemetry.parseISO8601(comment.createdAt)
+                        )
+                    }
+                    let reviewEvents = (detail.reviews ?? []).map { review in
+                        PRFeedbackEvent(
+                            authorLogin: review.author?.login ?? "",
+                            body: review.body ?? "",
+                            date: UsageTelemetry.parseISO8601(review.submittedAt ?? review.createdAt),
+                            state: review.state
+                        )
+                    }
+                    let latestCommitDate = (detail.commits ?? []).compactMap { commit in
+                        UsageTelemetry.parseISO8601(commit.committedDate ?? commit.authoredDate)
+                    }.max()
+                    hasFeedback = GitHubPRInfo.evaluateUnaddressedFeedback(
+                        authorLogin: authorLogin,
+                        comments: commentEvents,
+                        reviews: reviewEvents,
+                        latestCommitDate: latestCommitDate
                     )
+                } else {
+                    hasFeedback = false
                 }
-                let reviewEvents = (item.reviews ?? []).map { review in
-                    PRFeedbackEvent(
-                        authorLogin: review.author?.login ?? "",
-                        body: review.body ?? "",
-                        date: UsageTelemetry.parseISO8601(review.submittedAt ?? review.createdAt),
-                        state: review.state
-                    )
-                }
-                let latestCommitDate = (item.commits ?? []).compactMap { commit in
-                    UsageTelemetry.parseISO8601(commit.committedDate ?? commit.authoredDate)
-                }.max()
-                let hasFeedback = GitHubPRInfo.evaluateUnaddressedFeedback(
-                    authorLogin: authorLogin,
-                    comments: commentEvents,
-                    reviews: reviewEvents,
-                    latestCommitDate: latestCommitDate
-                )
                 return GitHubPRInfo(
                     number: item.number,
                     title: item.title,
@@ -264,12 +300,26 @@ enum GitHubClient {
             }
         }
 
-        let err: String? = (login == nil) ? "Run `gh auth login` to authenticate GitHub CLI" : nil
+        let err: String?
+        if login == nil {
+            err = "Run `gh auth login` to authenticate GitHub CLI"
+        } else if !openPRsLoaded {
+            let firstErrLine = prsRes.stderr
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            err = firstErrLine ?? "Failed to load open PRs from GitHub"
+        } else {
+            err = nil
+        }
+
         return GitHubSnapshot(
             login: login,
             hasFork: hasFork,
             openClaims: claims,
             openPRs: prs,
+            openClaimsLoaded: openClaimsLoaded,
+            openPRsLoaded: openPRsLoaded,
             openFindings: findings,
             myMergedPRs: mergedPRs,
             myClosedClaims: closedClaims,

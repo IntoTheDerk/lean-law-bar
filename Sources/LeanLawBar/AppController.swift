@@ -400,8 +400,12 @@ final class AppController: ObservableObject {
 
         self.githubLogin = gh.login
         self.hasFork = gh.hasFork
-        self.openClaims = gh.openClaims
-        self.openPRs = gh.openPRs
+        if gh.openClaimsLoaded {
+            self.openClaims = gh.openClaims
+        }
+        if gh.openPRsLoaded {
+            self.openPRs = gh.openPRs
+        }
         self.myMergedPRs = gh.myMergedPRs
         self.myClosedClaims = gh.myClosedClaims
         self.githubError = gh.error
