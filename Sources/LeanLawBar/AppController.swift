@@ -13,6 +13,9 @@ final class AppController: ObservableObject {
     @Published var blocks: [RulesBlock] = []
     @Published var openClaims: [GitHubClaimInfo] = []
     @Published var openPRs: [GitHubPRInfo] = []
+    @Published var myMergedPRs: [CompletedPRInfo] = []
+    @Published var myClosedClaims: [CompletedClaimInfo] = []
+    @Published var localWorktrees: [LocalWorktreeProgress] = []
     @Published var githubLogin: String?
     @Published var hasFork: Bool = false
     @Published var githubError: String?
@@ -97,6 +100,24 @@ final class AppController: ObservableObject {
         return openPRs.filter { $0.authorLogin.lowercased() == login }
     }
 
+    var activitySummary: ActivitySummary {
+        ActivityAggregator.summarize(
+            activeRunBlockIDs: Set(activeRuns.values.map(\.assignment.blockID)),
+            myOpenClaims: myOpenClaims,
+            myOpenPRs: myOpenPRs,
+            localWorktrees: localWorktrees,
+            myMergedPRs: myMergedPRs,
+            myClosedClaims: myClosedClaims,
+            runHistory: runHistory,
+            blocks: blocks,
+            githubLogin: githubLogin
+        )
+    }
+
+    var hasIncompleteSetupChecks: Bool {
+        setupChecks.contains { !$0.ready }
+    }
+
     func shutdown() {
         telemetryTimer?.invalidate()
         githubTimer?.invalidate()
@@ -158,6 +179,13 @@ final class AppController: ObservableObject {
         }.value
         async let setupTask = computeSetupChecks(config: currentConfig)
         async let agyModelsTask = fetchAgyModels(config: currentConfig)
+        let wtDir = configStore.worktreesDirectory
+        let claudeBurnRepo = UsageTelemetry.defaultClaudeBurnDir()
+            .appendingPathComponent("work/lean-canadian-law", isDirectory: true)
+        async let worktreesTask = AgentRunner.inspectWorktrees(
+            worktreesDirectory: wtDir,
+            claudeBurnWorkDir: claudeBurnRepo
+        )
 
         let geminiSnap = await geminiSnapTask
         let codexSnap = await codexSnapTask
@@ -168,6 +196,7 @@ final class AppController: ObservableObject {
         if !parsedModels.isEmpty {
             self.discoveredAgyModels = parsedModels
         }
+        self.localWorktrees = await worktreesTask
 
         usageSnapshots[.gemini] = geminiSnap
         usageSnapshots[.codex] = codexSnap
@@ -199,6 +228,8 @@ final class AppController: ObservableObject {
         self.hasFork = gh.hasFork
         self.openClaims = gh.openClaims
         self.openPRs = gh.openPRs
+        self.myMergedPRs = gh.myMergedPRs
+        self.myClosedClaims = gh.myClosedClaims
         self.githubError = gh.error
         self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
     }
@@ -967,6 +998,10 @@ final class AppController: ObservableObject {
 
     func openRepoFolder() {
         NSWorkspace.shared.open(URL(fileURLWithPath: config.repoDirectory, isDirectory: true))
+    }
+
+    func openPath(_ path: String) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
     }
 
     func openLogFile(path: String? = nil) {

@@ -35,6 +35,9 @@ LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resu
 - **Steering & Settings of Interest (`Work` tab)**
   - Set **Work Bias** (`Balanced`, `Judging First`, `Encoding First`, `Maintenance Only`), **Preferred Acts**, comma-separated **Focus Keywords**, block exclusions, draft-PR / auto-claim toggles, and a custom **Steering Directive** injected into every run.
 
+- **In-Progress & Completed Activity Tracking (`Activity` tab)**
+  - Unified scorecard showing active runs (with live timers and log tails), open claims (`48h` lease countdown), open PRs (review & CI status), dirty/ahead local worktrees, merged PRs, closed claims, registry-credited `done` blocks, and local run logs.
+
 - **Model Preferences, Orchestrators & Advisors (`Models` tab)**
   - Choose one-click **Efficiency Presets** (**Balanced**, **Quota Saver**, **Max Rigor**, or **Custom**).
   - Select live models from `agy models` (including `gemini-pro-orchestrator-neon` / `argon`), Claude aliases/models (`sonnet`, `opus`, `haiku`), and Codex models + reasoning effort (`low`–`max`).

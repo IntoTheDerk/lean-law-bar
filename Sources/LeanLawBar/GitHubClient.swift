@@ -6,6 +6,8 @@ struct GitHubSnapshot: Sendable {
     let hasFork: Bool
     let openClaims: [GitHubClaimInfo]
     let openPRs: [GitHubPRInfo]
+    let myMergedPRs: [CompletedPRInfo]
+    let myClosedClaims: [CompletedClaimInfo]
     let error: String?
 }
 
@@ -19,6 +21,7 @@ enum GitHubClient {
         let title: String
         let author: GHAuthor?
         let updatedAt: String?
+        let closedAt: String?
         let url: String?
     }
 
@@ -36,12 +39,21 @@ enum GitHubClient {
         let reviewDecision: String?
         let statusCheckRollup: [GHRollupItem]?
         let updatedAt: String?
+        let mergedAt: String?
         let url: String?
     }
 
     static func fetchSnapshot(repoSlug: String = "richardsondx/lean-canadian-law") async -> GitHubSnapshot {
         guard ShellHelper.resolveExecutable(named: "gh") != nil else {
-            return GitHubSnapshot(login: nil, hasFork: false, openClaims: [], openPRs: [], error: "gh CLI not found")
+            return GitHubSnapshot(
+                login: nil,
+                hasFork: false,
+                openClaims: [],
+                openPRs: [],
+                myMergedPRs: [],
+                myClosedClaims: [],
+                error: "gh CLI not found"
+            )
         }
 
         let userRes = await ShellHelper.run(
@@ -53,18 +65,18 @@ enum GitHubClient {
             ? userRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             : nil
 
-        var hasFork = false
-        if let login, !login.isEmpty {
+        async let forkTask: Bool = {
+            guard let login, !login.isEmpty else { return false }
             let repoName = repoSlug.split(separator: "/").last.map(String.init) ?? "lean-canadian-law"
             let forkRes = await ShellHelper.run(
                 executable: "gh",
                 arguments: ["repo", "view", "\(login)/\(repoName)", "--json", "name"],
                 timeoutSeconds: 10
             )
-            hasFork = forkRes.succeeded
-        }
+            return forkRes.succeeded
+        }()
 
-        let issuesRes = await ShellHelper.run(
+        async let openIssuesTask = ShellHelper.run(
             executable: "gh",
             arguments: [
                 "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
@@ -72,6 +84,75 @@ enum GitHubClient {
             ],
             timeoutSeconds: 15
         )
+
+        async let openPRsTask = ShellHelper.run(
+            executable: "gh",
+            arguments: [
+                "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
+                "--json", "number,title,author,headRefName,reviewDecision,statusCheckRollup,updatedAt,url"
+            ],
+            timeoutSeconds: 15
+        )
+
+        async let mergedPRsTask: [CompletedPRInfo] = {
+            guard let login, !login.isEmpty else { return [] }
+            let res = await ShellHelper.run(
+                executable: "gh",
+                arguments: [
+                    "pr", "list", "-R", repoSlug, "--author", login, "--state", "merged", "--limit", "50",
+                    "--json", "number,title,headRefName,mergedAt,url"
+                ],
+                timeoutSeconds: 15
+            )
+            guard res.succeeded,
+                  let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([GHPRItem].self, from: data) else {
+                return []
+            }
+            return decoded.map { item in
+                CompletedPRInfo(
+                    number: item.number,
+                    title: item.title,
+                    headRefName: item.headRefName ?? "",
+                    mergedAt: UsageTelemetry.parseISO8601(item.mergedAt),
+                    url: item.url ?? ""
+                )
+            }
+        }()
+
+        async let closedClaimsTask: [CompletedClaimInfo] = {
+            guard let login, !login.isEmpty else { return [] }
+            let res = await ShellHelper.run(
+                executable: "gh",
+                arguments: [
+                    "issue", "list", "-R", repoSlug, "--author", login, "--state", "closed", "--limit", "50",
+                    "--json", "number,title,closedAt,url"
+                ],
+                timeoutSeconds: 15
+            )
+            guard res.succeeded,
+                  let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) else {
+                return []
+            }
+            return decoded
+                .filter { $0.title.hasPrefix("Claim:") }
+                .map { item in
+                    CompletedClaimInfo(
+                        number: item.number,
+                        title: item.title,
+                        closedAt: UsageTelemetry.parseISO8601(item.closedAt),
+                        url: item.url ?? ""
+                    )
+                }
+        }()
+
+        let hasFork = await forkTask
+        let issuesRes = await openIssuesTask
+        let prsRes = await openPRsTask
+        let mergedPRs = await mergedPRsTask
+        let closedClaims = await closedClaimsTask
+
         var claims: [GitHubClaimInfo] = []
         if issuesRes.succeeded, let data = issuesRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) {
@@ -88,14 +169,6 @@ enum GitHubClient {
                 }
         }
 
-        let prsRes = await ShellHelper.run(
-            executable: "gh",
-            arguments: [
-                "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,reviewDecision,statusCheckRollup,updatedAt,url"
-            ],
-            timeoutSeconds: 15
-        )
         var prs: [GitHubPRInfo] = []
         if prsRes.succeeded, let data = prsRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHPRItem].self, from: data) {
@@ -118,6 +191,14 @@ enum GitHubClient {
         }
 
         let err: String? = (login == nil) ? "Run `gh auth login` to authenticate GitHub CLI" : nil
-        return GitHubSnapshot(login: login, hasFork: hasFork, openClaims: claims, openPRs: prs, error: err)
+        return GitHubSnapshot(
+            login: login,
+            hasFork: hasFork,
+            openClaims: claims,
+            openPRs: prs,
+            myMergedPRs: mergedPRs,
+            myClosedClaims: closedClaims,
+            error: err
+        )
     }
 }

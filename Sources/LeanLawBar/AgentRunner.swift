@@ -401,4 +401,83 @@ enum AgentRunner {
             timeoutSeconds: 15
         )
     }
+
+    static func inspectWorktrees(
+        worktreesDirectory: URL,
+        claudeBurnWorkDir: URL?
+    ) async -> [LocalWorktreeProgress] {
+        let fm = FileManager.default
+        var targets: [(url: URL, sourceLabel: String)] = []
+
+        if let items = try? fm.contentsOfDirectory(
+            at: worktreesDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let dirs = items.filter {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            }.sorted {
+                let d1 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d2 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d1 > d2
+            }
+            for dir in dirs.prefix(15) {
+                targets.append((dir, "LeanLawBar"))
+            }
+        }
+
+        if let claudeBurnWorkDir, fm.fileExists(atPath: claudeBurnWorkDir.path) {
+            targets.append((claudeBurnWorkDir, "Claude Burn"))
+        }
+
+        var results: [LocalWorktreeProgress] = []
+        for target in targets {
+            let branchRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", target.url.path, "rev-parse", "--abbrev-ref", "HEAD"],
+                timeoutSeconds: 5
+            )
+            guard branchRes.succeeded else { continue }
+            let branch = branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let statusRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", target.url.path, "status", "--porcelain"],
+                timeoutSeconds: 5
+            )
+            let dirtyCount = statusRes.succeeded
+                ? statusRes.stdout.split(separator: "\n", omittingEmptySubsequences: true).count
+                : 0
+
+            var aheadCount = 0
+            for baseRef in ["upstream/main", "origin/main", "main"] {
+                let aheadRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", target.url.path, "rev-list", "--count", "\(baseRef)..HEAD"],
+                    timeoutSeconds: 5
+                )
+                if aheadRes.succeeded,
+                   let parsed = Int(aheadRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    aheadCount = parsed
+                    break
+                }
+            }
+
+            if branch != "main" || dirtyCount > 0 || aheadCount > 0 {
+                let mtime = try? target.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                let blockID = ActivityAggregator.inferBlockID(from: branch)
+                    ?? ActivityAggregator.inferBlockID(from: target.url.lastPathComponent)
+                results.append(LocalWorktreeProgress(
+                    path: target.url.path,
+                    sourceLabel: target.sourceLabel,
+                    branch: branch,
+                    blockID: blockID,
+                    commitsAhead: aheadCount,
+                    dirtyFileCount: dirtyCount,
+                    lastModified: mtime
+                ))
+            }
+        }
+        return results
+    }
 }

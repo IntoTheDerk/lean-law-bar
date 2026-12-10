@@ -1529,3 +1529,122 @@ public struct SetupCheckItem: Equatable, Identifiable, Sendable {
         self.executablePath = executablePath
     }
 }
+
+public struct CompletedPRInfo: Codable, Equatable, Identifiable, Sendable {
+    public var number: Int
+    public var title: String
+    public var headRefName: String
+    public var mergedAt: Date?
+    public var url: String
+
+    public var id: Int { number }
+
+    public var kindLabel: String {
+        let combined = "\(title) \(headRefName)".lowercased()
+        if combined.contains("verification") || combined.contains("judge") || combined.contains("verif") {
+            return "Verification"
+        }
+        if combined.contains("rules") || combined.contains("block") {
+            return "Rules Block"
+        }
+        if combined.contains("fix") || combined.contains("finding") {
+            return "Fix / Finding"
+        }
+        return "Pull Request"
+    }
+
+    public init(
+        number: Int,
+        title: String,
+        headRefName: String = "",
+        mergedAt: Date? = nil,
+        url: String = ""
+    ) {
+        self.number = number
+        self.title = title
+        self.headRefName = headRefName
+        self.mergedAt = mergedAt
+        self.url = url
+    }
+}
+
+public struct CompletedClaimInfo: Codable, Equatable, Identifiable, Sendable {
+    public var number: Int
+    public var title: String
+    public var closedAt: Date?
+    public var url: String
+
+    public var id: Int { number }
+
+    public var blockID: String? {
+        guard title.hasPrefix("Claim:") else { return nil }
+        return title.dropFirst("Claim:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(number: Int, title: String, closedAt: Date? = nil, url: String = "") {
+        self.number = number
+        self.title = title
+        self.closedAt = closedAt
+        self.url = url
+    }
+}
+
+public struct LocalWorktreeProgress: Equatable, Identifiable, Sendable {
+    public var id: String { path }
+    public var path: String
+    public var sourceLabel: String
+    public var branch: String
+    public var blockID: String?
+    public var commitsAhead: Int
+    public var dirtyFileCount: Int
+    public var lastModified: Date?
+
+    public init(
+        path: String,
+        sourceLabel: String,
+        branch: String,
+        blockID: String? = nil,
+        commitsAhead: Int = 0,
+        dirtyFileCount: Int = 0,
+        lastModified: Date? = nil
+    ) {
+        self.path = path
+        self.sourceLabel = sourceLabel
+        self.branch = branch
+        self.blockID = blockID
+        self.commitsAhead = commitsAhead
+        self.dirtyFileCount = dirtyFileCount
+        self.lastModified = lastModified
+    }
+}
+
+public struct ActivitySummary: Equatable, Sendable {
+    public var inProgressCount: Int
+    public var mergedPRCount: Int
+    public var closedClaimCount: Int
+    public var successfulLocalRuns: Int
+    public var failedLocalRuns: Int
+    public var projectDoneBlocks: Int
+    public var projectTotalBlocks: Int
+    public var userCreditedBlocks: [RulesBlock]
+
+    public init(
+        inProgressCount: Int,
+        mergedPRCount: Int,
+        closedClaimCount: Int,
+        successfulLocalRuns: Int,
+        failedLocalRuns: Int,
+        projectDoneBlocks: Int,
+        projectTotalBlocks: Int,
+        userCreditedBlocks: [RulesBlock]
+    ) {
+        self.inProgressCount = inProgressCount
+        self.mergedPRCount = mergedPRCount
+        self.closedClaimCount = closedClaimCount
+        self.successfulLocalRuns = successfulLocalRuns
+        self.failedLocalRuns = failedLocalRuns
+        self.projectDoneBlocks = projectDoneBlocks
+        self.projectTotalBlocks = projectTotalBlocks
+        self.userCreditedBlocks = userCreditedBlocks
+    }
+}

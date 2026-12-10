@@ -8,13 +8,14 @@ struct PopoverView: View {
 
     enum PopoverTab: String, CaseIterable {
         case overview = "Overview"
+        case activity = "Activity"
         case work = "Work"
         case models = "Models"
         case prompts = "Prompts"
         case setup = "Setup"
         case settings = "Settings"
 
-        static let primaryTabs: [PopoverTab] = [.overview, .work, .models, .prompts, .setup]
+        static let primaryTabs: [PopoverTab] = [.overview, .activity, .work, .models, .prompts]
     }
 
     var body: some View {
@@ -35,7 +36,9 @@ struct PopoverView: View {
             Group {
                 switch selectedTab {
                 case .overview:
-                    OverviewTabView(controller: controller)
+                    OverviewTabView(controller: controller, onOpenActivity: { selectedTab = .activity })
+                case .activity:
+                    ActivityTabView(controller: controller)
                 case .work:
                     WorkTabView(controller: controller)
                 case .models:
@@ -96,6 +99,24 @@ struct PopoverView: View {
             .controlSize(.small)
 
             Button {
+                selectedTab = (selectedTab == .setup) ? .overview : .setup
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 11.5, weight: .medium))
+                    if controller.hasIncompleteSetupChecks {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 3, y: -2)
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Setup & Tool Connections")
+
+            Button {
                 selectedTab = (selectedTab == .settings) ? .overview : .settings
             } label: {
                 Image(systemName: selectedTab == .settings ? "gearshape.fill" : "gearshape")
@@ -103,7 +124,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("Settings & Run History")
+            .help("Auto-Drag Rules & Settings")
 
             Button {
                 NSApplication.shared.terminate(nil)
@@ -225,11 +246,37 @@ struct PopoverView: View {
 
 private struct OverviewTabView: View {
     @ObservedObject var controller: AppController
+    let onOpenActivity: () -> Void
 
     var body: some View {
+        let summary = controller.activitySummary
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 AutoDragPresetBar(controller: controller)
+
+                Button(action: onOpenActivity) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chart.bar.doc.horizontal")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(
+                            "In Progress: \(summary.inProgressCount) · Merged PRs: \(summary.mergedPRCount) · Runs: \(summary.successfulLocalRuns)"
+                            + (summary.projectTotalBlocks > 0 ? " · Project: \(summary.projectDoneBlocks)/\(summary.projectTotalBlocks)" : "")
+                        )
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        Spacer()
+                        Text("Activity →")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
 
                 ForEach(ProviderID.allCases) { provider in
                     ProviderCardView(controller: controller, provider: provider)
