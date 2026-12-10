@@ -1285,6 +1285,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var enableAdvisorSubagents: Bool
     public var crossFamilyAdvisorEnabled: Bool
     public var autoSecondReaderPass: Bool
+    public var autoRelayOnFailure: Bool
     public var autoDragPolicy: AutoDragPolicy
     public var steeringProfile: SteeringProfile
     public var updateConfig: UpdateConfig
@@ -1306,6 +1307,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case enableAdvisorSubagents
         case crossFamilyAdvisorEnabled
         case autoSecondReaderPass
+        case autoRelayOnFailure
         case autoDragPolicy
         case steeringProfile
         case updateConfig
@@ -1345,6 +1347,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             enableAdvisorSubagents: true,
             crossFamilyAdvisorEnabled: true,
             autoSecondReaderPass: false,
+            autoRelayOnFailure: true,
             autoDragPolicy: AutoDragPolicy.forPreset(.steadyPace),
             steeringProfile: SteeringProfile(),
             updateConfig: UpdateConfig(),
@@ -1368,6 +1371,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         enableAdvisorSubagents: Bool = true,
         crossFamilyAdvisorEnabled: Bool = true,
         autoSecondReaderPass: Bool = false,
+        autoRelayOnFailure: Bool = true,
         autoDragPolicy: AutoDragPolicy = AutoDragPolicy.forPreset(.steadyPace),
         steeringProfile: SteeringProfile = SteeringProfile(),
         updateConfig: UpdateConfig = UpdateConfig(),
@@ -1388,6 +1392,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.enableAdvisorSubagents = enableAdvisorSubagents
         self.crossFamilyAdvisorEnabled = crossFamilyAdvisorEnabled
         self.autoSecondReaderPass = autoSecondReaderPass
+        self.autoRelayOnFailure = autoRelayOnFailure
         self.autoDragPolicy = autoDragPolicy.normalized()
         self.steeringProfile = steeringProfile
         self.updateConfig = updateConfig.normalized()
@@ -1420,6 +1425,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.enableAdvisorSubagents = try c.decodeIfPresent(Bool.self, forKey: .enableAdvisorSubagents) ?? true
         self.crossFamilyAdvisorEnabled = try c.decodeIfPresent(Bool.self, forKey: .crossFamilyAdvisorEnabled) ?? true
         self.autoSecondReaderPass = try c.decodeIfPresent(Bool.self, forKey: .autoSecondReaderPass) ?? false
+        self.autoRelayOnFailure = try c.decodeIfPresent(Bool.self, forKey: .autoRelayOnFailure) ?? true
         self.autoDragPolicy = (try c.decodeIfPresent(AutoDragPolicy.self, forKey: .autoDragPolicy) ?? AutoDragPolicy.forPreset(.steadyPace)).normalized()
         self.steeringProfile = try c.decodeIfPresent(SteeringProfile.self, forKey: .steeringProfile) ?? SteeringProfile()
         self.updateConfig = (try c.decodeIfPresent(UpdateConfig.self, forKey: .updateConfig) ?? UpdateConfig()).normalized()

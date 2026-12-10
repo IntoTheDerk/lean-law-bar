@@ -1134,21 +1134,18 @@ final class AppController: ObservableObject {
             pinBlock(nil)
         }
 
-        let runID = UUID()
+        let masterRunID = UUID()
         inFlightReservedBlockIDs.insert(assignment.blockID)
         let isClaimKind = assignment.kind == .claimAndEncode || assignment.kind == .activeClaim
         if isClaimKind {
-            inFlightClaimRunIDs.insert(runID)
+            inFlightClaimRunIDs.insert(masterRunID)
         }
         defer {
             inFlightReservedBlockIDs.remove(assignment.blockID)
-            inFlightClaimRunIDs.remove(runID)
+            inFlightClaimRunIDs.remove(masterRunID)
         }
 
         try? configStore.ensureDirectories()
-        let stamp = Int(Date().timeIntervalSince1970)
-        let logURL = configStore.logsDirectory.appendingPathComponent("\(provider.rawValue)-\(assignment.blockID)-\(stamp)-\(runID.uuidString.prefix(4).lowercased()).log")
-
         let occupiedWT = Set(activeWorktreePathsByRun.values)
         let wtResult = await AgentRunner.prepareWorktree(
             repoDirectory: config.repoDirectory,
@@ -1167,89 +1164,213 @@ final class AppController: ObservableObject {
             return
         }
 
-        let plan = resolvedPlan(for: provider, assignment: assignment)
-        let prompt = PromptBuilder.buildPrompt(
-            for: assignment,
-            provider: provider,
-            config: config,
-            plan: plan,
-            promptStore: promptStore
-        )
-        let handle = ActiveProcessHandle()
-        processHandles[runID] = handle
-        activeWorktreePathsByRun[runID] = worktreePath
-        let startedAt = Date()
+        let existingHandoff = AgentRunner.readExistingHandoffFile(inWorktree: worktreePath)
+        var currentProvider = provider
+        var attemptedProviders: Set<ProviderID> = [provider]
+        var priorContributors: [ProviderID] = []
+        var relayHop = 0
+        var pendingCheckpoint: RelayCheckpoint? = nil
+        let maxRelays = 2
+        var finalSucceeded = false
+        var finalPlan = resolvedPlan(for: currentProvider, assignment: assignment)
 
-        activeRuns[runID] = ActiveRunState(
-            id: runID,
-            provider: provider,
-            assignment: assignment,
-            startedAt: startedAt,
-            logFilePath: logURL.path,
-            lastOutputLine: "Starting \(provider.displayName) (\(plan.shortBadgeLabel)) on \(assignment.blockID)..."
-        )
+        while true {
+            let stepRunID = UUID()
+            let stepConfig = config.providers[currentProvider] ?? ProviderConfig.defaultConfig(for: currentProvider)
+            let plan = resolvedPlan(for: currentProvider, assignment: assignment)
+            finalPlan = plan
 
-        // Release pre-start locks now that activeRuns tracks both blockID and active claim status
-        inFlightReservedBlockIDs.remove(assignment.blockID)
-        inFlightClaimRunIDs.remove(runID)
+            var prompt = PromptBuilder.buildPrompt(
+                for: assignment,
+                provider: currentProvider,
+                config: config,
+                plan: plan,
+                promptStore: promptStore
+            )
+            if let checkpoint = pendingCheckpoint {
+                prompt = RelayHandoff.wrapPromptWithRelayContext(basePrompt: prompt, checkpoint: checkpoint)
+            } else if let leftover = existingHandoff, !leftover.isEmpty {
+                prompt = """
+                RESUMED PRIOR CHECKPOINT (`\(RelayHandoff.handoffFileName)` found in reused worktree):
+                \(leftover)
 
-        let result = await AgentRunner.executeHeadless(
-            provider: provider,
-            providerConfig: pcfg,
-            plan: plan,
-            worktreePath: worktreePath,
-            prompt: prompt,
-            logURL: logURL,
-            maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
-            handle: handle
-        ) { [weak self] line in
-            Task { @MainActor [weak self] in
-                self?.activeRuns[runID]?.lastOutputLine = line
+                --- ORIGINAL ASSIGNMENT PROMPT ---
+                \(prompt)
+                """
             }
-        }
 
-        activeRuns.removeValue(forKey: runID)
-        processHandles.removeValue(forKey: runID)
-        activeWorktreePathsByRun.removeValue(forKey: runID)
+            let stamp = Int(Date().timeIntervalSince1970)
+            let logURL = configStore.logsDirectory.appendingPathComponent(
+                "\(currentProvider.rawValue)-\(assignment.blockID)-\(stamp)-\(stepRunID.uuidString.prefix(4).lowercased()).log"
+            )
+            let handle = ActiveProcessHandle()
+            processHandles[stepRunID] = handle
+            activeWorktreePathsByRun[stepRunID] = worktreePath
+            let startedAt = Date()
 
-        if result.succeeded {
-            consecutiveFailures[provider] = 0
-            failureBackoffUntil.removeValue(forKey: provider)
-        } else {
-            let count = (consecutiveFailures[provider] ?? 0) + 1
-            consecutiveFailures[provider] = count
+            let initialStatusLine: String
+            if let checkpoint = pendingCheckpoint {
+                initialStatusLine = "Relay from \(checkpoint.fromProvider.displayName) -> \(currentProvider.displayName) on \(assignment.blockID)..."
+            } else {
+                initialStatusLine = "Starting \(currentProvider.displayName) (\(plan.shortBadgeLabel)) on \(assignment.blockID)..."
+            }
+
+            activeRuns[stepRunID] = ActiveRunState(
+                id: stepRunID,
+                provider: currentProvider,
+                assignment: assignment,
+                startedAt: startedAt,
+                logFilePath: logURL.path,
+                lastOutputLine: initialStatusLine
+            )
+
+            let result = await AgentRunner.executeHeadless(
+                provider: currentProvider,
+                providerConfig: stepConfig,
+                plan: plan,
+                worktreePath: worktreePath,
+                prompt: prompt,
+                logURL: logURL,
+                maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
+                handle: handle
+            ) { [weak self] line in
+                Task { @MainActor [weak self] in
+                    self?.activeRuns[stepRunID]?.lastOutputLine = line
+                }
+            }
+
+            activeRuns.removeValue(forKey: stepRunID)
+            processHandles.removeValue(forKey: stepRunID)
+            activeWorktreePathsByRun.removeValue(forKey: stepRunID)
+
+            if result.succeeded {
+                consecutiveFailures[currentProvider] = 0
+                failureBackoffUntil.removeValue(forKey: currentProvider)
+                finalSucceeded = true
+
+                let entry = RunLogEntry(
+                    timestamp: startedAt,
+                    provider: currentProvider,
+                    assignmentKind: assignment.kind,
+                    blockID: assignment.blockID,
+                    succeeded: true,
+                    durationSeconds: Date().timeIntervalSince(startedAt),
+                    summary: pendingCheckpoint != nil ? "Relayed completion: \(result.summary)" : result.summary,
+                    logFilePath: logURL.path
+                )
+                runHistory.insert(entry, at: 0)
+                if runHistory.count > 100 {
+                    runHistory = Array(runHistory.prefix(100))
+                }
+                try? configStore.saveHistory(runHistory)
+                break
+            }
+
+            let count = (consecutiveFailures[currentProvider] ?? 0) + 1
+            consecutiveFailures[currentProvider] = count
             if count >= config.autoDragPolicy.maxConsecutiveFailures {
-                failureBackoffUntil[provider] = Date().addingTimeInterval(TimeInterval(config.autoDragPolicy.failureBackoffMinutes * 60))
+                failureBackoffUntil[currentProvider] = Date().addingTimeInterval(TimeInterval(config.autoDragPolicy.failureBackoffMinutes * 60))
             }
+
+            var handoffNote = ""
+            var nextTarget: ProviderID? = nil
+            var nextCheckpoint: RelayCheckpoint? = nil
+
+            if config.autoRelayOnFailure && relayHop < maxRelays && !result.cancelledByUser {
+                let wtCheckpoint = await AgentRunner.inspectWorktreeCheckpoint(worktreePath: worktreePath)
+                let trigger = RelayHandoff.classifyTrigger(
+                    succeeded: result.succeeded,
+                    timedOut: result.timedOut,
+                    cancelledByUser: result.cancelledByUser,
+                    summary: result.summary,
+                    recentLines: result.recentLines,
+                    hasWorktreeProgress: wtCheckpoint.hasProgress,
+                    sourcePaceReason: paceDecisions[currentProvider]?.reason
+                )
+                if let trigger {
+                    await refreshTelemetryAndSetup()
+                    var runningCounts: [ProviderID: Int] = [:]
+                    for p in ProviderID.allCases {
+                        runningCounts[p] = runningCount(for: p)
+                    }
+                    if let targetProvider = RelayHandoff.selectRelayTarget(
+                        from: currentProvider,
+                        attemptedProviders: attemptedProviders,
+                        assignment: assignment,
+                        config: config,
+                        usageSnapshots: usageSnapshots,
+                        paceDecisions: paceDecisions,
+                        runningCounts: runningCounts,
+                        blocks: blocks,
+                        judgementQueue: judgementQueue,
+                        openFindings: openFindings
+                    ) {
+                        priorContributors.append(currentProvider)
+                        let cp = RelayCheckpoint(
+                            fromProvider: currentProvider,
+                            fromModelLabel: plan.shortBadgeLabel,
+                            toProvider: targetProvider,
+                            reason: trigger,
+                            assignment: assignment,
+                            worktreePath: worktreePath,
+                            statusShort: wtCheckpoint.statusShort,
+                            diffStat: wtCheckpoint.diffStat,
+                            aheadCommits: wtCheckpoint.aheadCommits,
+                            recentLogLines: result.recentLines,
+                            priorContributors: priorContributors,
+                            relayHop: relayHop + 1
+                        )
+                        let md = RelayHandoff.renderHandoffMarkdown(checkpoint: cp)
+                        await AgentRunner.writeHandoffFile(markdown: md, inWorktree: worktreePath)
+                        handoffNote = " -> handed off to \(targetProvider.displayName) (\(trigger.label))"
+                        nextTarget = targetProvider
+                        nextCheckpoint = cp
+                    }
+                }
+            }
+
+            let entry = RunLogEntry(
+                timestamp: startedAt,
+                provider: currentProvider,
+                assignmentKind: assignment.kind,
+                blockID: assignment.blockID,
+                succeeded: false,
+                durationSeconds: Date().timeIntervalSince(startedAt),
+                summary: result.summary + handoffNote,
+                logFilePath: logURL.path
+            )
+            runHistory.insert(entry, at: 0)
+            if runHistory.count > 100 {
+                runHistory = Array(runHistory.prefix(100))
+            }
+            try? configStore.saveHistory(runHistory)
+
+            if let nextTarget, let nextCheckpoint {
+                currentProvider = nextTarget
+                attemptedProviders.insert(nextTarget)
+                relayHop += 1
+                pendingCheckpoint = nextCheckpoint
+                continue
+            }
+
+            break
         }
 
-        let entry = RunLogEntry(
-            timestamp: startedAt,
-            provider: provider,
-            assignmentKind: assignment.kind,
-            blockID: assignment.blockID,
-            succeeded: result.succeeded,
-            durationSeconds: Date().timeIntervalSince(startedAt),
-            summary: result.summary,
-            logFilePath: logURL.path
-        )
-        runHistory.insert(entry, at: 0)
-        if runHistory.count > 100 {
-            runHistory = Array(runHistory.prefix(100))
-        }
-        try? configStore.saveHistory(runHistory)
+        // Release pre-start block/claim locks now that the primary / relay chain has finished
+        inFlightReservedBlockIDs.remove(assignment.blockID)
+        inFlightClaimRunIDs.remove(masterRunID)
 
         // Optional Stage 2 blind second-reader pass for encoding runs
-        if result.succeeded,
+        if finalSucceeded,
            config.autoSecondReaderPass,
            (assignment.kind == .claimAndEncode || assignment.kind == .activeClaim),
-           let readerProvider = plan.secondReaderProvider {
+           let readerProvider = finalPlan.secondReaderProvider {
             var readerCfg = config.providers[readerProvider] ?? ProviderConfig.defaultConfig(for: readerProvider)
             if runningCount(for: readerProvider) < readerCfg.maxConcurrentRuns {
-                if let readerModel = plan.secondReaderModel, !readerModel.isEmpty {
+                if let readerModel = finalPlan.secondReaderModel, !readerModel.isEmpty {
                     readerCfg.modelOverride = readerModel
                 }
-                readerCfg.effort = plan.secondReaderEffort
+                readerCfg.effort = finalPlan.secondReaderEffort
                 readerCfg.strategy = .direct
 
                 let readerPlan = ResolvedExecutionPlan(

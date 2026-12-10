@@ -77,6 +77,22 @@ struct ModelsTabView: View {
                         }
                         .toggleStyle(.checkbox)
 
+                        Toggle(isOn: Binding(
+                            get: { controller.config.autoRelayOnFailure },
+                            set: { val in controller.updateConfig { $0.autoRelayOnFailure = val } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Auto Cross-Agent Relay Handoff")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(BrandTheme.ink)
+                                Text("Hands the same worktree + checkpoint to another under-pace provider on rate limit, timeout, or partial progress")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
                         Rectangle().fill(BrandTheme.line).frame(height: 1)
 
                         HStack {

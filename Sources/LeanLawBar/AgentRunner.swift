@@ -26,10 +26,25 @@ struct ActiveRunState: Identifiable, Sendable {
     }
 }
 
+struct HeadlessExecutionResult: Sendable {
+    let succeeded: Bool
+    let summary: String
+    let timedOut: Bool
+    let cancelledByUser: Bool
+    let exitCode: Int32
+    let recentLines: [String]
+}
+
 final class ActiveProcessHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
 
     func attach(_ process: Process) {
         lock.lock()
@@ -118,6 +133,24 @@ enum AgentRunner {
         }
 
         let safeBranch = assignment.branchName.replacingOccurrences(of: "/", with: "-")
+
+        // If another idle worktree already owns this exact branch (e.g., interrupted run for pickup), reuse it
+        let porcelainRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", effectiveRepoDir, "worktree", "list", "--porcelain"],
+            timeoutSeconds: 10
+        )
+        if porcelainRes.succeeded,
+           let reusablePath = RelayHandoff.parseExistingWorktreeBranchPath(
+               porcelainOutput: porcelainRes.stdout,
+               branchName: assignment.branchName,
+               insideDirectory: worktreesDirectory.path
+           ),
+           !occupiedWorktreePaths.contains(reusablePath),
+           fm.fileExists(atPath: reusablePath) {
+            return .success(reusablePath)
+        }
+
         let candidateURL = worktreesDirectory.appendingPathComponent("\(provider.rawValue)-\(safeBranch)", isDirectory: true)
         let worktreeURL: URL
         let effectiveBranchName: String
@@ -357,12 +390,19 @@ enum AgentRunner {
         maxRunMinutes: Int = 45,
         handle: ActiveProcessHandle,
         onLine: @escaping @Sendable (String) -> Void
-    ) async -> (succeeded: Bool, summary: String) {
+    ) async -> HeadlessExecutionResult {
         guard let exePath = ShellHelper.resolveExecutable(
             named: provider.defaultExecutableName,
             overridePath: providerConfig.cliPathOverride
         ) else {
-            return (false, "\(provider.displayName) CLI not found")
+            return HeadlessExecutionResult(
+                succeeded: false,
+                summary: "\(provider.displayName) CLI not found",
+                timedOut: false,
+                cancelledByUser: false,
+                exitCode: 127,
+                recentLines: []
+            )
         }
 
         let args = commandArguments(
@@ -406,14 +446,19 @@ enum AgentRunner {
                             let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !clean.isEmpty {
                                 lastLines.append(clean)
-                                if lastLines.count > 12 {
-                                    lastLines.removeFirst(lastLines.count - 12)
+                                if lastLines.count > 25 {
+                                    lastLines.removeFirst(lastLines.count - 25)
                                 }
                                 onLine(clean)
                             }
                         }
                     }
                     lock.unlock()
+                }
+                func snapshot() -> [String] {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return lastLines
                 }
                 func summary(exitCode: Int32) -> String {
                     lock.lock()
@@ -443,7 +488,14 @@ enum AgentRunner {
             } catch {
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
-                return (false, error.localizedDescription)
+                return HeadlessExecutionResult(
+                    succeeded: false,
+                    summary: error.localizedDescription,
+                    timedOut: false,
+                    cancelledByUser: handle.isCancelled,
+                    exitCode: -1,
+                    recentLines: []
+                )
             }
 
             final class TimeoutState: @unchecked Sendable {
@@ -493,13 +545,107 @@ enum AgentRunner {
                 tracker.append(data: remErr, logHandle: logHandle, onLine: onLine)
             }
 
+            let recent = tracker.snapshot()
+            if handle.isCancelled {
+                return HeadlessExecutionResult(
+                    succeeded: false,
+                    summary: "Stopped by user",
+                    timedOut: false,
+                    cancelledByUser: true,
+                    exitCode: proc.terminationStatus,
+                    recentLines: recent
+                )
+            }
             if timeoutState.isTimedOut() {
-                return (false, "Timed out after \(maxRunMinutes)m")
+                return HeadlessExecutionResult(
+                    succeeded: false,
+                    summary: "Timed out after \(maxRunMinutes)m",
+                    timedOut: true,
+                    cancelledByUser: false,
+                    exitCode: proc.terminationStatus,
+                    recentLines: recent
+                )
             }
 
             let ok = proc.terminationStatus == 0
-            return (ok, tracker.summary(exitCode: proc.terminationStatus))
+            return HeadlessExecutionResult(
+                succeeded: ok,
+                summary: tracker.summary(exitCode: proc.terminationStatus),
+                timedOut: false,
+                cancelledByUser: false,
+                exitCode: proc.terminationStatus,
+                recentLines: recent
+            )
         }.value
+    }
+
+    static func inspectWorktreeCheckpoint(worktreePath: String) async -> (
+        hasProgress: Bool,
+        statusShort: String,
+        diffStat: String,
+        aheadCommits: String
+    ) {
+        let statusRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "status", "--short"],
+            timeoutSeconds: 10
+        )
+        let statusText = statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let diffRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "diff", "--stat"],
+            timeoutSeconds: 10
+        )
+        let diffText = diffRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var aheadText = ""
+        for baseRef in ["upstream/main", "origin/main", "main"] {
+            let logRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", worktreePath, "log", "--oneline", "-n", "8", "\(baseRef)..HEAD"],
+                timeoutSeconds: 10
+            )
+            if logRes.succeeded {
+                aheadText = logRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+
+        let hasProgress = !statusText.isEmpty || !aheadText.isEmpty
+        return (hasProgress, statusText, diffText, aheadText)
+    }
+
+    static func writeHandoffFile(markdown: String, inWorktree worktreePath: String) async {
+        let excludeRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "rev-parse", "--git-path", "info/exclude"],
+            timeoutSeconds: 5
+        )
+        if excludeRes.succeeded {
+            let rel = excludeRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rel.isEmpty {
+                let excludeURL = rel.hasPrefix("/")
+                    ? URL(fileURLWithPath: rel, isDirectory: false)
+                    : URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(rel, isDirectory: false)
+                try? FileManager.default.createDirectory(at: excludeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let existing = (try? String(contentsOf: excludeURL, encoding: .utf8)) ?? ""
+                if !existing.contains(RelayHandoff.handoffFileName) {
+                    let prefix = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+                    let updated = existing + prefix + RelayHandoff.handoffFileName + "\n"
+                    try? updated.write(to: excludeURL, atomically: true, encoding: .utf8)
+                }
+            }
+        }
+        let handoffURL = URL(fileURLWithPath: worktreePath, isDirectory: true)
+            .appendingPathComponent(RelayHandoff.handoffFileName, isDirectory: false)
+        try? markdown.write(to: handoffURL, atomically: true, encoding: .utf8)
+    }
+
+    static func readExistingHandoffFile(inWorktree worktreePath: String) -> String? {
+        let handoffURL = URL(fileURLWithPath: worktreePath, isDirectory: true)
+            .appendingPathComponent(RelayHandoff.handoffFileName, isDirectory: false)
+        return try? String(contentsOf: handoffURL, encoding: .utf8)
     }
 
     static func maintainRepository(
@@ -545,6 +691,7 @@ enum AgentRunner {
         ) {
             let cutoff = Date().addingTimeInterval(-24 * 3600)
             for wt in items {
+                guard wt.lastPathComponent != "repos" else { continue }
                 guard !activeWorktreePaths.contains(wt.path) else { continue }
                 if let vals = try? wt.resourceValues(forKeys: [.contentModificationDateKey]),
                    let mtime = vals.contentModificationDate,
