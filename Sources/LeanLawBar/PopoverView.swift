@@ -1422,10 +1422,8 @@ private struct ProviderCardView: View {
 
     private func providerIdentityCluster(pcfg: ProviderConfig, modelBadge: String) -> some View {
         let ts = BrandTheme.typeScale(dynamicTypeSize)
-        return HStack(spacing: 5) {
-            Image(systemName: provider.symbolName)
-                .font(.system(size: 12 * ts, weight: .semibold))
-                .foregroundStyle(pcfg.enabled ? BrandTheme.crimson : BrandTheme.inkSoft)
+        return HStack(spacing: 6) {
+            ProviderBrandIcon(provider: provider, size: 14 * ts, isEnabled: pcfg.enabled)
 
             Text(provider.displayName)
                 .font(.system(size: 13 * ts, weight: .semibold))
@@ -1636,6 +1634,7 @@ struct ActiveWorkerRowView: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.small)
+                ProviderBrandIcon(provider: run.provider, size: 12.5, isEnabled: true)
                 Text("\(run.provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(BrandTheme.ink)

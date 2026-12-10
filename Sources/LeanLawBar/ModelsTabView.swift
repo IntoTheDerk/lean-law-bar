@@ -143,10 +143,8 @@ private struct ProviderModelCard: View {
 
         BrandCard(padding: 11) {
             VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Image(systemName: provider.symbolName)
-                        .foregroundStyle(BrandTheme.crimson)
-                        .font(.system(size: 12))
+                HStack(spacing: 6) {
+                    ProviderBrandIcon(provider: provider, size: 14, isEnabled: pcfg.enabled)
                     Text(provider.displayName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(BrandTheme.ink)

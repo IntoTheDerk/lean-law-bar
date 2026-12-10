@@ -35,9 +35,14 @@ struct SetupTabView: View {
                                     .font(.system(size: 13))
 
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(BrandTheme.ink)
+                                    HStack(spacing: 6) {
+                                        if let provider = setupProvider(for: item.id) {
+                                            ProviderBrandIcon(provider: provider, size: 12.5, isEnabled: item.ready)
+                                        }
+                                        Text(item.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(BrandTheme.ink)
+                                    }
                                     Text(item.detail)
                                         .font(.system(size: 10))
                                         .foregroundStyle(BrandTheme.inkSoft)
@@ -252,6 +257,15 @@ struct SetupTabView: View {
         case .conflict: return BrandTheme.amberFill
         case .hubManaged: return BrandTheme.emeraldText
         case .info: return BrandTheme.overrideBlue
+        }
+    }
+
+    private func setupProvider(for id: String) -> ProviderID? {
+        switch id {
+        case "cli-claude": return .claude
+        case "cli-gemini": return .gemini
+        case "cli-codex": return .codex
+        default: return nil
         }
     }
 }

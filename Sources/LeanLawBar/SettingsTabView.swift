@@ -475,9 +475,12 @@ struct SettingsTabView: View {
                         ForEach(ProviderID.allCases) { provider in
                             let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(provider.displayName)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(BrandTheme.ink)
+                                HStack(spacing: 6) {
+                                    ProviderBrandIcon(provider: provider, size: 13, isEnabled: pcfg.enabled)
+                                    Text(provider.displayName)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(BrandTheme.ink)
+                                }
 
                                 HStack(spacing: 8) {
                                     Text("Reserve %:")
@@ -564,10 +567,13 @@ struct SettingsTabView: View {
                                         .foregroundStyle(entry.succeeded ? BrandTheme.emeraldText : BrandTheme.crimson)
                                         .font(.system(size: 11))
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text("\(entry.provider.displayName) · \(entry.blockID) (\(entry.assignmentKind.label))")
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(BrandTheme.ink)
-                                            .lineLimit(1)
+                                        HStack(spacing: 4) {
+                                            ProviderBrandIcon(provider: entry.provider, size: 11, isEnabled: true)
+                                            Text("\(entry.provider.displayName) · \(entry.blockID) (\(entry.assignmentKind.label))")
+                                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(BrandTheme.ink)
+                                                .lineLimit(1)
+                                        }
                                         Text(entry.summary)
                                             .font(.system(size: 9.5))
                                             .foregroundStyle(BrandTheme.inkSoft)
