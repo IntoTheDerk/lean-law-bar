@@ -41,7 +41,7 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
         }
 
         let pop = NSPopover()
-        pop.contentSize = NSSize(width: 440, height: 640)
+        pop.contentSize = NSSize(width: 470, height: 660)
         pop.behavior = .transient
         pop.animates = true
         pop.contentViewController = NSHostingController(rootView: PopoverView(controller: appController))

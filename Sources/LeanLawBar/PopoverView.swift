@@ -9,8 +9,12 @@ struct PopoverView: View {
     enum PopoverTab: String, CaseIterable {
         case overview = "Overview"
         case work = "Work"
+        case models = "Models"
+        case prompts = "Prompts"
         case setup = "Setup"
         case settings = "Settings"
+
+        static let primaryTabs: [PopoverTab] = [.overview, .work, .models, .prompts, .setup]
     }
 
     var body: some View {
@@ -20,7 +24,7 @@ struct PopoverView: View {
             statusBannerSection
 
             Picker("", selection: $selectedTab) {
-                ForEach(PopoverTab.allCases, id: \.self) { tab in
+                ForEach(PopoverTab.primaryTabs, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
@@ -34,6 +38,10 @@ struct PopoverView: View {
                     OverviewTabView(controller: controller)
                 case .work:
                     WorkTabView(controller: controller)
+                case .models:
+                    ModelsTabView(controller: controller)
+                case .prompts:
+                    PromptsTabView(controller: controller)
                 case .setup:
                     SetupTabView(controller: controller)
                 case .settings:
@@ -42,7 +50,7 @@ struct PopoverView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 440, height: 640)
+        .frame(width: 470, height: 660)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -86,6 +94,16 @@ struct PopoverView: View {
             .buttonStyle(.borderedProminent)
             .tint(controller.config.masterEnabled ? .orange : .green)
             .controlSize(.small)
+
+            Button {
+                selectedTab = (selectedTab == .settings) ? .overview : .settings
+            } label: {
+                Image(systemName: selectedTab == .settings ? "gearshape.fill" : "gearshape")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Settings & Run History")
 
             Button {
                 NSApplication.shared.terminate(nil)
@@ -262,9 +280,10 @@ private struct ProviderCardView: View {
         let activeRun = controller.activeRuns[provider]
         let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
         let assignment = controller.previewNextAssignment(for: provider)
+        let plan = controller.resolvedPlan(for: provider, assignment: assignment)
 
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: provider.symbolName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(pcfg.enabled ? Color.accentColor : .secondary)
@@ -277,6 +296,14 @@ private struct ProviderCardView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(Color.secondary.opacity(0.14), in: Capsule())
+
+                Text(plan.shortBadgeLabel)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.indigo.opacity(0.12), in: Capsule())
+                    .foregroundStyle(.indigo)
+                    .lineLimit(1)
 
                 if let fh = snap.fiveHourBurnPct {
                     Text(String(format: "5h %.0f%%", fh))

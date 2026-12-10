@@ -28,6 +28,14 @@ LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resu
     - Routes **cross-family judging** (`done` blocks) only to model families that have not yet verified that block (`Anthropic Claude`, `Google Gemini`, `OpenAI Codex`), with no claim lease required.
     - Never holds more than one active `Claim: <block-id>` per contributor at a time when encoding unclaimed blocks.
 
+- **Model Preferences, Orchestrators & Advisors (`Models` tab)**
+  - Choose one-click **Efficiency Presets** (**Balanced**, **Quota Saver**, **Max Rigor**, or **Custom**).
+  - Select live models from `agy models` (including `gemini-pro-orchestrator-neon` / `argon`), Claude aliases/models (`sonnet`, `opus`, `haiku`), and Codex models + reasoning effort (`low`–`max`).
+  - Configure **Direct**, **Orchestrator**, or **Worker + Advisor** strategies, per-role overrides (`Drafting`, `Judging`, `PR Maintenance`), Claude `--agents` (`legal-advisor` & `blind-second-reader`), and optional cross-family Stage-2 blind second-reader runs.
+
+- **Editable Prompt Library (`Prompts` tab)**
+  - Inspect, customize, preview rendered templates, or reset built-in prompts (`Shared Rules`, `Cross-Family Judge`, `Claim & Encode`, `Active Claim`, `PR Follow-up`, `Legal Advisor`, `Blind Second Reader`, `Flaw Audit`, `Proposal`), stored as plain `.md` files under `~/Library/Application Support/LeanLawBar/prompts/`.
+
 - **Native & Zero-Dependency**
   - Pure Swift + AppKit + SwiftUI (`LSUIElement` menu bar app, macOS 13.0+).
   - Starts **paused** (`masterEnabled = false`) on first install so zero tokens are spent until you turn it on.

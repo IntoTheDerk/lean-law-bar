@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
+public enum ProviderID: String, CaseIterable, Codable, CodingKeyRepresentable, Identifiable, Sendable {
     case claude
     case gemini
     case codex
@@ -136,6 +136,202 @@ public enum PermissionProfile: String, CaseIterable, Codable, Identifiable, Send
     }
 }
 
+public enum ReasoningEffort: String, CaseIterable, Codable, Identifiable, Sendable {
+    case `default`
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .default: return "Default"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .xhigh: return "XHigh"
+        case .max: return "Max"
+        }
+    }
+}
+
+public enum ExecutionStrategy: String, CaseIterable, Codable, Identifiable, Sendable {
+    case direct
+    case orchestrator
+    case workerPlusAdvisor
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .direct: return "Direct"
+        case .orchestrator: return "Orchestrator"
+        case .workerPlusAdvisor: return "Worker + Advisor"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .direct:
+            return "Single-session direct execution using the selected model"
+        case .orchestrator:
+            return "Uses an orchestrator model or coordinator to route sub-tasks efficiently"
+        case .workerPlusAdvisor:
+            return "Lightweight worker executes checks & drafts, escalating hard legal calls to an Advisor"
+        }
+    }
+}
+
+public enum EfficiencyPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case balanced
+    case quotaSaver
+    case maxRigor
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .balanced: return "Balanced"
+        case .quotaSaver: return "Quota Saver"
+        case .maxRigor: return "Max Rigor"
+        case .custom: return "Custom"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .balanced:
+            return "Orchestrator / Sonnet worker + Opus/Neon Advisor for judging & hard legal calls"
+        case .quotaSaver:
+            return "Argon orchestrator + lower reasoning effort to stretch weekly quota"
+        case .maxRigor:
+            return "Flagship models & High/XHigh reasoning across drafting, judging, and review"
+        case .custom:
+            return "Per-provider & per-role settings customized manually"
+        }
+    }
+}
+
+public enum TaskRole: String, CaseIterable, Codable, CodingKeyRepresentable, Identifiable, Sendable {
+    case drafting
+    case judging
+    case prMaintenance
+    case advisor
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .drafting: return "Drafting / Encoding"
+        case .judging: return "Judging / Audits"
+        case .prMaintenance: return "PR Maintenance"
+        case .advisor: return "Advisor"
+        }
+    }
+}
+
+public struct RoleModelOverride: Codable, Equatable, Sendable {
+    public var model: String
+    public var effort: ReasoningEffort
+
+    public init(model: String = "", effort: ReasoningEffort = .default) {
+        self.model = model
+        self.effort = effort
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case effort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.effort = try c.decodeIfPresent(ReasoningEffort.self, forKey: .effort) ?? .default
+    }
+}
+
+public struct ModelCatalogEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var displayName: String
+    public var isOrchestrator: Bool
+
+    public init(id: String, displayName: String, isOrchestrator: Bool = false) {
+        self.id = id
+        self.displayName = displayName
+        self.isOrchestrator = isOrchestrator
+    }
+}
+
+public enum PromptRole: String, CaseIterable, Codable, Identifiable, Sendable {
+    case sharedRules
+    case crossFamilyJudge
+    case claimAndEncode
+    case activeClaim
+    case prFeedback
+    case advisor
+    case blindSecondReader
+    case flawFinding
+    case roadmapProposal
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .sharedRules: return "Shared Rules"
+        case .crossFamilyJudge: return "Cross-Family Judge"
+        case .claimAndEncode: return "Claim & Encode"
+        case .activeClaim: return "Active Claim"
+        case .prFeedback: return "PR Follow-up"
+        case .advisor: return "Legal Advisor"
+        case .blindSecondReader: return "Blind Second Reader"
+        case .flawFinding: return "Flaw Audit"
+        case .roadmapProposal: return "Proposal"
+        }
+    }
+
+    public var filename: String {
+        switch self {
+        case .sharedRules: return "shared-rules.md"
+        case .crossFamilyJudge: return "cross-family-judge.md"
+        case .claimAndEncode: return "claim-and-encode.md"
+        case .activeClaim: return "active-claim.md"
+        case .prFeedback: return "pr-feedback.md"
+        case .advisor: return "legal-advisor.md"
+        case .blindSecondReader: return "blind-second-reader.md"
+        case .flawFinding: return "flaw-finding.md"
+        case .roadmapProposal: return "roadmap-proposal.md"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .sharedRules:
+            return "Injected into every prompt via {{shared_rules}} (join.txt, zero sorry, zero AI attribution)"
+        case .crossFamilyJudge:
+            return "Packet-only Layer 4 cross-family lawyer-agent verification on done blocks"
+        case .claimAndEncode:
+            return "Claim issue, definition closure, goldens, rules_<block>.py draft, second reading, and PR"
+        case .activeClaim:
+            return "Resumes an existing open Claim issue to renew the 48h lease and finish the PR"
+        case .prFeedback:
+            return "Addresses Steward review comments and failing CI checks on open PRs"
+        case .advisor:
+            return "Escalated specialist prompt embedded in Worker + Advisor runs and Claude --agents"
+        case .blindSecondReader:
+            return "Blind Layer 3 verification seeing only draft data, statutory text, and rule-shape.md"
+        case .flawFinding:
+            return "Checks published records against official XML and files validation packs"
+        case .roadmapProposal:
+            return "Prepares one-page scope or machinery proposals under CONTRIBUTING.md"
+        }
+    }
+}
+
 public struct ProviderConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var runOnlyWhenUnderPace: Bool
@@ -149,6 +345,33 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
     public var modelOverride: String
     public var cliPathOverride: String
     public var permissionProfile: PermissionProfile
+    public var strategy: ExecutionStrategy
+    public var effort: ReasoningEffort
+    public var advisorModel: String
+    public var advisorEffort: ReasoningEffort
+    public var fallbackModel: String
+    public var roleOverrides: [TaskRole: RoleModelOverride]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case runOnlyWhenUnderPace
+        case resetWeekday
+        case resetHour
+        case weeklyBudgetUnits
+        case reserveHeadroomPct
+        case paceSlackPct
+        case overrideState
+        case reportedUsage
+        case modelOverride
+        case cliPathOverride
+        case permissionProfile
+        case strategy
+        case effort
+        case advisorModel
+        case advisorEffort
+        case fallbackModel
+        case roleOverrides
+    }
 
     public init(
         enabled: Bool = true,
@@ -162,7 +385,13 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         reportedUsage: ReportedUsageSnapshot? = nil,
         modelOverride: String = "",
         cliPathOverride: String = "",
-        permissionProfile: PermissionProfile = .auto
+        permissionProfile: PermissionProfile = .auto,
+        strategy: ExecutionStrategy = .direct,
+        effort: ReasoningEffort = .default,
+        advisorModel: String = "",
+        advisorEffort: ReasoningEffort = .high,
+        fallbackModel: String = "",
+        roleOverrides: [TaskRole: RoleModelOverride] = [:]
     ) {
         self.enabled = enabled
         self.runOnlyWhenUnderPace = runOnlyWhenUnderPace
@@ -176,16 +405,82 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.modelOverride = modelOverride
         self.cliPathOverride = cliPathOverride
         self.permissionProfile = permissionProfile
+        self.strategy = strategy
+        self.effort = effort
+        self.advisorModel = advisorModel
+        self.advisorEffort = advisorEffort
+        self.fallbackModel = fallbackModel
+        self.roleOverrides = roleOverrides
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.runOnlyWhenUnderPace = try c.decodeIfPresent(Bool.self, forKey: .runOnlyWhenUnderPace) ?? true
+        self.resetWeekday = try c.decodeIfPresent(Weekday.self, forKey: .resetWeekday) ?? .monday
+        let rawHour = try c.decodeIfPresent(Int.self, forKey: .resetHour) ?? 0
+        self.resetHour = min(23, max(0, rawHour))
+        let rawBudget = try c.decodeIfPresent(Double.self, forKey: .weeklyBudgetUnits) ?? 100.0
+        self.weeklyBudgetUnits = max(1.0, rawBudget)
+        let rawReserve = try c.decodeIfPresent(Double.self, forKey: .reserveHeadroomPct) ?? 15.0
+        self.reserveHeadroomPct = min(90.0, max(0.0, rawReserve))
+        let rawSlack = try c.decodeIfPresent(Double.self, forKey: .paceSlackPct) ?? 0.0
+        self.paceSlackPct = min(50.0, max(-25.0, rawSlack))
+        self.overrideState = try c.decodeIfPresent(OverrideState.self, forKey: .overrideState) ?? .none
+        self.reportedUsage = try c.decodeIfPresent(ReportedUsageSnapshot.self, forKey: .reportedUsage)
+        self.modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride) ?? ""
+        self.cliPathOverride = try c.decodeIfPresent(String.self, forKey: .cliPathOverride) ?? ""
+        self.permissionProfile = try c.decodeIfPresent(PermissionProfile.self, forKey: .permissionProfile) ?? .auto
+        self.strategy = try c.decodeIfPresent(ExecutionStrategy.self, forKey: .strategy) ?? .direct
+        self.effort = try c.decodeIfPresent(ReasoningEffort.self, forKey: .effort) ?? .default
+        self.advisorModel = try c.decodeIfPresent(String.self, forKey: .advisorModel) ?? ""
+        self.advisorEffort = try c.decodeIfPresent(ReasoningEffort.self, forKey: .advisorEffort) ?? .high
+        self.fallbackModel = try c.decodeIfPresent(String.self, forKey: .fallbackModel) ?? ""
+        if let strMap = try? c.decodeIfPresent([String: RoleModelOverride].self, forKey: .roleOverrides) {
+            var parsed: [TaskRole: RoleModelOverride] = [:]
+            for (k, v) in strMap {
+                if let role = TaskRole(rawValue: k) {
+                    parsed[role] = v
+                }
+            }
+            self.roleOverrides = parsed
+        } else {
+            self.roleOverrides = (try? c.decodeIfPresent([TaskRole: RoleModelOverride].self, forKey: .roleOverrides)) ?? [:]
+        }
     }
 
     public static func defaultConfig(for provider: ProviderID) -> ProviderConfig {
         switch provider {
         case .claude:
-            return ProviderConfig(weeklyBudgetUnits: 20_000_000)
+            return ProviderConfig(
+                weeklyBudgetUnits: 20_000_000,
+                modelOverride: "sonnet",
+                strategy: .workerPlusAdvisor,
+                effort: .medium,
+                advisorModel: "opus",
+                advisorEffort: .high,
+                roleOverrides: [.judging: RoleModelOverride(model: "opus", effort: .high)]
+            )
         case .gemini:
-            return ProviderConfig(weeklyBudgetUnits: 250.0)
+            return ProviderConfig(
+                weeklyBudgetUnits: 250.0,
+                modelOverride: "gemini-pro-orchestrator-neon",
+                strategy: .orchestrator,
+                effort: .default,
+                advisorModel: "gemini-4-neon-high",
+                advisorEffort: .default,
+                roleOverrides: [.judging: RoleModelOverride(model: "gemini-4-neon-high", effort: .default)]
+            )
         case .codex:
-            return ProviderConfig(weeklyBudgetUnits: 100.0)
+            return ProviderConfig(
+                weeklyBudgetUnits: 100.0,
+                modelOverride: "",
+                strategy: .direct,
+                effort: .medium,
+                advisorModel: "gpt-6.2-sol",
+                advisorEffort: .high,
+                roleOverrides: [.judging: RoleModelOverride(model: "", effort: .high)]
+            )
         }
     }
 }
@@ -409,7 +704,29 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var pinnedBlockID: String?
     public var timezoneIdentifier: String
     public var syncClaudeBurnDir: Bool
+    public var efficiencyPreset: EfficiencyPreset
+    public var enableAdvisorSubagents: Bool
+    public var crossFamilyAdvisorEnabled: Bool
+    public var autoSecondReaderPass: Bool
     public var providers: [ProviderID: ProviderConfig]
+
+    enum CodingKeys: String, CodingKey {
+        case masterEnabled
+        case runIntervalMinutes
+        case maxConcurrentProviders
+        case repoDirectory
+        case selectedJurisdictions
+        case areasOfInterest
+        case enabledWorkModes
+        case pinnedBlockID
+        case timezoneIdentifier
+        case syncClaudeBurnDir
+        case efficiencyPreset
+        case enableAdvisorSubagents
+        case crossFamilyAdvisorEnabled
+        case autoSecondReaderPass
+        case providers
+    }
 
     public static func defaultRepoDirectory(fileManager: FileManager = .default) -> String {
         fileManager.homeDirectoryForCurrentUser
@@ -442,6 +759,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
             pinnedBlockID: nil,
             timezoneIdentifier: TimeZone.current.identifier,
             syncClaudeBurnDir: true,
+            efficiencyPreset: .balanced,
+            enableAdvisorSubagents: true,
+            crossFamilyAdvisorEnabled: true,
+            autoSecondReaderPass: false,
             providers: providerMap
         )
     }
@@ -457,6 +778,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         pinnedBlockID: String? = nil,
         timezoneIdentifier: String = TimeZone.current.identifier,
         syncClaudeBurnDir: Bool = true,
+        efficiencyPreset: EfficiencyPreset = .balanced,
+        enableAdvisorSubagents: Bool = true,
+        crossFamilyAdvisorEnabled: Bool = true,
+        autoSecondReaderPass: Bool = false,
         providers: [ProviderID: ProviderConfig]? = nil
     ) {
         self.masterEnabled = masterEnabled
@@ -469,7 +794,48 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.pinnedBlockID = pinnedBlockID
         self.timezoneIdentifier = timezoneIdentifier
         self.syncClaudeBurnDir = syncClaudeBurnDir
+        self.efficiencyPreset = efficiencyPreset
+        self.enableAdvisorSubagents = enableAdvisorSubagents
+        self.crossFamilyAdvisorEnabled = crossFamilyAdvisorEnabled
+        self.autoSecondReaderPass = autoSecondReaderPass
         var map = providers ?? [:]
+        for p in ProviderID.allCases where map[p] == nil {
+            map[p] = ProviderConfig.defaultConfig(for: p)
+        }
+        self.providers = map
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.masterEnabled = try c.decodeIfPresent(Bool.self, forKey: .masterEnabled) ?? false
+        let rawInterval = try c.decodeIfPresent(Int.self, forKey: .runIntervalMinutes) ?? 30
+        self.runIntervalMinutes = min(240, max(5, rawInterval))
+        let rawConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentProviders) ?? 1
+        self.maxConcurrentProviders = min(3, max(1, rawConcurrent))
+        self.repoDirectory = try c.decodeIfPresent(String.self, forKey: .repoDirectory) ?? AppConfig.defaultRepoDirectory()
+        let rawJurisdictions = try c.decodeIfPresent([JurisdictionID].self, forKey: .selectedJurisdictions) ?? [.federal]
+        self.selectedJurisdictions = rawJurisdictions.isEmpty ? [.federal] : rawJurisdictions
+        self.areasOfInterest = try c.decodeIfPresent([AreaOfInterest].self, forKey: .areasOfInterest)
+            ?? [.corporateBusinessTax, .securitiesCapitalMarkets, .gstHstExcise, .bankruptcyInsolvency]
+        self.enabledWorkModes = try c.decodeIfPresent([WorkMode].self, forKey: .enabledWorkModes)
+            ?? [.prFeedbackAndClaims, .crossFamilyJudging, .claimAndEncode]
+        self.pinnedBlockID = try c.decodeIfPresent(String.self, forKey: .pinnedBlockID)
+        self.timezoneIdentifier = try c.decodeIfPresent(String.self, forKey: .timezoneIdentifier) ?? TimeZone.current.identifier
+        self.syncClaudeBurnDir = try c.decodeIfPresent(Bool.self, forKey: .syncClaudeBurnDir) ?? true
+        self.efficiencyPreset = try c.decodeIfPresent(EfficiencyPreset.self, forKey: .efficiencyPreset) ?? .balanced
+        self.enableAdvisorSubagents = try c.decodeIfPresent(Bool.self, forKey: .enableAdvisorSubagents) ?? true
+        self.crossFamilyAdvisorEnabled = try c.decodeIfPresent(Bool.self, forKey: .crossFamilyAdvisorEnabled) ?? true
+        self.autoSecondReaderPass = try c.decodeIfPresent(Bool.self, forKey: .autoSecondReaderPass) ?? false
+        var map: [ProviderID: ProviderConfig] = [:]
+        if let strMap = try? c.decodeIfPresent([String: ProviderConfig].self, forKey: .providers) {
+            for (k, v) in strMap {
+                if let pid = ProviderID(rawValue: k) {
+                    map[pid] = v
+                }
+            }
+        } else if let directMap = try? c.decodeIfPresent([ProviderID: ProviderConfig].self, forKey: .providers) {
+            map = directMap
+        }
         for p in ProviderID.allCases where map[p] == nil {
             map[p] = ProviderConfig.defaultConfig(for: p)
         }

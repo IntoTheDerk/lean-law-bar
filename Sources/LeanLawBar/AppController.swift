@@ -24,8 +24,10 @@ final class AppController: ObservableObject {
     @Published var setupProgressMessage: String?
     @Published var lastErrorMessage: String?
     @Published var lastRefreshAt: Date?
+    @Published var discoveredAgyModels: [ModelCatalogEntry] = []
 
     private let configStore: ConfigStore
+    private let promptStore: PromptStore
     private let launchAgentManager: LaunchAgentManager
     private var processHandles: [ProviderID: ActiveProcessHandle] = [:]
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
@@ -37,6 +39,7 @@ final class AppController: ObservableObject {
         launchAgentManager: LaunchAgentManager = LaunchAgentManager()
     ) {
         self.configStore = configStore
+        self.promptStore = PromptStore(promptsDirectory: configStore.promptsDirectory)
         self.launchAgentManager = launchAgentManager
         self.config = (try? configStore.loadConfig()) ?? AppConfig.default()
         self.runHistory = (try? configStore.loadHistory()) ?? []
@@ -149,12 +152,17 @@ final class AppController: ObservableObject {
             UsageTelemetry.readClaudeBurnSummary()
         }.value
         async let setupTask = computeSetupChecks(config: currentConfig)
+        async let agyModelsTask = fetchAgyModels(config: currentConfig)
 
         let geminiSnap = await geminiSnapTask
         let codexSnap = await codexSnapTask
         let claudeSnap = await claudeSnapTask
         self.claudeBurnStatus = await claudeBurnTask
         self.setupChecks = await setupTask
+        let parsedModels = await agyModelsTask
+        if !parsedModels.isEmpty {
+            self.discoveredAgyModels = parsedModels
+        }
 
         usageSnapshots[.gemini] = geminiSnap
         usageSnapshots[.codex] = codexSnap
@@ -172,6 +180,26 @@ final class AppController: ObservableObject {
         self.openPRs = gh.openPRs
         self.githubError = gh.error
         self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+    }
+
+    private func fetchAgyModels(config: AppConfig) async -> [ModelCatalogEntry] {
+        let overridePath = config.providers[.gemini]?.cliPathOverride ?? ""
+        guard let agyPath = ShellHelper.resolveExecutable(named: "agy", overridePath: overridePath) else {
+            return []
+        }
+        let res = await ShellHelper.run(executable: agyPath, arguments: ["models"], timeoutSeconds: 10)
+        guard res.succeeded else { return [] }
+        return ModelRouting.parseAgyModelsOutput(res.stdout)
+    }
+
+    func refreshAgyModels() {
+        let current = config
+        Task {
+            let models = await fetchAgyModels(config: current)
+            if !models.isEmpty {
+                self.discoveredAgyModels = models
+            }
+        }
     }
 
     private func fetchGeminiUsage(config: AppConfig, timeZone: TimeZone) async -> UsageSnapshot {
@@ -374,6 +402,106 @@ final class AppController: ObservableObject {
         }
     }
 
+    // MARK: - Model Routing & Prompts
+
+    func availableModels(for provider: ProviderID) -> [ModelCatalogEntry] {
+        if provider == .gemini, !discoveredAgyModels.isEmpty {
+            return discoveredAgyModels
+        }
+        return ModelRouting.curatedModels(for: provider)
+    }
+
+    func underPaceProviders() -> [ProviderID] {
+        ProviderID.allCases.filter { paceDecisions[$0]?.canRun == true }
+    }
+
+    func resolvedPlan(for provider: ProviderID, assignment: WorkAssignment? = nil) -> ResolvedExecutionPlan {
+        let targetAssignment = assignment ?? previewNextAssignment(for: provider)
+        return ModelRouting.resolveExecutionPlan(
+            for: provider,
+            assignment: targetAssignment,
+            config: config,
+            underPaceProviders: underPaceProviders(),
+            promptStore: promptStore
+        )
+    }
+
+    func applyEfficiencyPreset(_ preset: EfficiencyPreset) {
+        updateConfig { cfg in
+            ModelRouting.applyPreset(preset, to: &cfg)
+        }
+    }
+
+    func promptText(for role: PromptRole) -> String {
+        promptStore.template(for: role)
+    }
+
+    func isPromptCustomized(_ role: PromptRole) -> Bool {
+        promptStore.isCustomized(role)
+    }
+
+    func savePrompt(_ text: String, for role: PromptRole) {
+        do {
+            try promptStore.saveCustomTemplate(text, for: role)
+            objectWillChange.send()
+        } catch {
+            lastErrorMessage = "Could not save prompt: \(error.localizedDescription)"
+        }
+    }
+
+    func resetPrompt(for role: PromptRole) {
+        do {
+            try promptStore.resetTemplate(for: role)
+            objectWillChange.send()
+        } catch {
+            lastErrorMessage = "Could not reset prompt: \(error.localizedDescription)"
+        }
+    }
+
+    func resetAllPrompts() {
+        do {
+            try promptStore.resetAll()
+            objectWillChange.send()
+        } catch {
+            lastErrorMessage = "Could not reset prompts: \(error.localizedDescription)"
+        }
+    }
+
+    func previewPrompt(for role: PromptRole, provider: ProviderID) -> String {
+        let sample = previewNextAssignment(for: provider) ?? WorkAssignment(
+            kind: .crossFamilyJudge,
+            blockID: "ita-corp-basics",
+            blockTitle: "Corporate basics and rates",
+            reason: "Preview",
+            branchName: "preview/\(provider.rawValue)-ita-corp-basics",
+            claimIssueNumber: 63,
+            prNumber: 50
+        )
+        let plan = resolvedPlan(for: provider, assignment: sample)
+        return PromptBuilder.renderTemplate(
+            role: role,
+            assignment: sample,
+            provider: provider,
+            config: config,
+            plan: plan,
+            promptStore: promptStore
+        )
+    }
+
+    func openPromptInEditor(for role: PromptRole) {
+        do {
+            let url = try promptStore.ensureFileForEditing(role: role)
+            NSWorkspace.shared.open(url)
+        } catch {
+            lastErrorMessage = "Could not open prompt file: \(error.localizedDescription)"
+        }
+    }
+
+    func openPromptsFolder() {
+        try? configStore.ensureDirectories()
+        NSWorkspace.shared.open(promptStore.promptsDirectory)
+    }
+
     // MARK: - Scheduling & Execution
 
     func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
@@ -485,7 +613,14 @@ final class AppController: ObservableObject {
             return
         }
 
-        let prompt = PromptBuilder.buildPrompt(for: assignment, provider: provider, config: config)
+        let plan = resolvedPlan(for: provider, assignment: assignment)
+        let prompt = PromptBuilder.buildPrompt(
+            for: assignment,
+            provider: provider,
+            config: config,
+            plan: plan,
+            promptStore: promptStore
+        )
         let handle = ActiveProcessHandle()
         processHandles[provider] = handle
         let startedAt = Date()
@@ -495,12 +630,13 @@ final class AppController: ObservableObject {
             assignment: assignment,
             startedAt: startedAt,
             logFilePath: logURL.path,
-            lastOutputLine: "Starting \(provider.displayName) on \(assignment.blockID)..."
+            lastOutputLine: "Starting \(provider.displayName) (\(plan.shortBadgeLabel)) on \(assignment.blockID)..."
         )
 
         let result = await AgentRunner.executeHeadless(
             provider: provider,
             providerConfig: pcfg,
+            plan: plan,
             worktreePath: worktreePath,
             prompt: prompt,
             logURL: logURL,
@@ -529,6 +665,83 @@ final class AppController: ObservableObject {
             runHistory = Array(runHistory.prefix(100))
         }
         try? configStore.saveHistory(runHistory)
+
+        // Optional Stage 2 blind second-reader pass for encoding runs
+        if result.succeeded,
+           config.autoSecondReaderPass,
+           (assignment.kind == .claimAndEncode || assignment.kind == .activeClaim),
+           let readerProvider = plan.secondReaderProvider,
+           activeRuns[readerProvider] == nil {
+            var readerCfg = config.providers[readerProvider] ?? ProviderConfig.defaultConfig(for: readerProvider)
+            if let readerModel = plan.secondReaderModel, !readerModel.isEmpty {
+                readerCfg.modelOverride = readerModel
+            }
+            readerCfg.effort = plan.secondReaderEffort
+            readerCfg.strategy = .direct
+
+            let readerPlan = ResolvedExecutionPlan(
+                provider: readerProvider,
+                strategy: .direct,
+                primaryModel: readerCfg.modelOverride,
+                primaryEffort: readerCfg.effort,
+                fallbackModel: "",
+                advisorModel: "",
+                advisorEffort: .default,
+                shortBadgeLabel: "Blind 2nd Reader"
+            )
+            let readerPrompt = PromptBuilder.buildSecondReaderPrompt(
+                for: assignment,
+                secondReaderProvider: readerProvider,
+                config: config,
+                promptStore: promptStore
+            )
+            let readerStamp = Int(Date().timeIntervalSince1970)
+            let readerLogURL = configStore.logsDirectory.appendingPathComponent("\(readerProvider.rawValue)-\(assignment.blockID)-second-reader-\(readerStamp).log")
+            let readerHandle = ActiveProcessHandle()
+            processHandles[readerProvider] = readerHandle
+            let readerStart = Date()
+
+            activeRuns[readerProvider] = ActiveRunState(
+                provider: readerProvider,
+                assignment: assignment,
+                startedAt: readerStart,
+                logFilePath: readerLogURL.path,
+                lastOutputLine: "Blind second reading on \(assignment.blockID)..."
+            )
+
+            let readerRes = await AgentRunner.executeHeadless(
+                provider: readerProvider,
+                providerConfig: readerCfg,
+                plan: readerPlan,
+                worktreePath: worktreePath,
+                prompt: readerPrompt,
+                logURL: readerLogURL,
+                handle: readerHandle
+            ) { [weak self] line in
+                Task { @MainActor [weak self] in
+                    self?.activeRuns[readerProvider]?.lastOutputLine = line
+                }
+            }
+
+            activeRuns.removeValue(forKey: readerProvider)
+            processHandles.removeValue(forKey: readerProvider)
+
+            let readerEntry = RunLogEntry(
+                timestamp: readerStart,
+                provider: readerProvider,
+                assignmentKind: .crossFamilyJudge,
+                blockID: assignment.blockID,
+                succeeded: readerRes.succeeded,
+                durationSeconds: Date().timeIntervalSince(readerStart),
+                summary: "2nd Reader: \(readerRes.summary)",
+                logFilePath: readerLogURL.path
+            )
+            runHistory.insert(readerEntry, at: 0)
+            if runHistory.count > 100 {
+                runHistory = Array(runHistory.prefix(100))
+            }
+            try? configStore.saveHistory(runHistory)
+        }
 
         await refreshAll()
     }

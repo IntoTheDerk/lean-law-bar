@@ -1,0 +1,303 @@
+import LeanLawBarCore
+import SwiftUI
+
+struct ModelsTabView: View {
+    @ObservedObject var controller: AppController
+    @State private var expandedRoles: Set<ProviderID> = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                GroupBox("Efficiency Preset") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Preset", selection: Binding(
+                            get: { controller.config.efficiencyPreset },
+                            set: { preset in controller.applyEfficiencyPreset(preset) }
+                        )) {
+                            ForEach(EfficiencyPreset.allCases) { preset in
+                                Text(preset.displayName).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(controller.config.efficiencyPreset.description)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                GroupBox("Orchestration & Advisors") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: Binding(
+                            get: { controller.config.enableAdvisorSubagents },
+                            set: { val in controller.updateConfig { $0.enableAdvisorSubagents = val } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Advisor & Second-Reader Subagents")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Text("Passes --agents (legal-advisor + blind-second-reader) to Claude & advisor guidance to workers")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
+                        Toggle(isOn: Binding(
+                            get: { controller.config.crossFamilyAdvisorEnabled },
+                            set: { val in controller.updateConfig { $0.crossFamilyAdvisorEnabled = val } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Prefer Cross-Family Second Reader")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Text("Routes blind second reading to another under-pace model family when available")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
+                        Toggle(isOn: Binding(
+                            get: { controller.config.autoSecondReaderPass },
+                            set: { val in controller.updateConfig { $0.autoSecondReaderPass = val } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Auto Stage-2 Blind Second Reader")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Text("Automatically launches a separate blind second-reader pass after encoding completes")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+
+                        HStack {
+                            Text(controller.discoveredAgyModels.isEmpty ? "Using curated model catalog" : "Live agy catalog: \(controller.discoveredAgyModels.count) models")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Refresh agy models") {
+                                controller.refreshAgyModels()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                ForEach(ProviderID.allCases) { provider in
+                    ProviderModelCard(
+                        controller: controller,
+                        provider: provider,
+                        isExpanded: expandedRoles.contains(provider),
+                        onToggleExpand: {
+                            if expandedRoles.contains(provider) {
+                                expandedRoles.remove(provider)
+                            } else {
+                                expandedRoles.insert(provider)
+                            }
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+        }
+    }
+}
+
+private struct ProviderModelCard: View {
+    @ObservedObject var controller: AppController
+    let provider: ProviderID
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
+
+    var body: some View {
+        let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        let catalog = controller.availableModels(for: provider)
+
+        GroupBox {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Image(systemName: provider.symbolName)
+                        .foregroundStyle(Color.accentColor)
+                        .font(.system(size: 12))
+                    Text(provider.displayName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { pcfg.strategy },
+                        set: { val in
+                            updateProvider { $0.strategy = val }
+                        }
+                    )) {
+                        ForEach(ExecutionStrategy.allCases) { s in
+                            Text(s.displayName).tag(s)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Model")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 52, alignment: .leading)
+
+                    Picker("", selection: Binding(
+                        get: {
+                            catalog.contains(where: { $0.id == pcfg.modelOverride }) ? pcfg.modelOverride : "__custom__"
+                        },
+                        set: { picked in
+                            if picked != "__custom__" {
+                                updateProvider { $0.modelOverride = picked }
+                            }
+                        }
+                    )) {
+                        ForEach(catalog) { entry in
+                            Text(entry.displayName).tag(entry.id)
+                        }
+                        if !catalog.contains(where: { $0.id == pcfg.modelOverride }) {
+                            Text("Custom (\(pcfg.modelOverride))").tag("__custom__")
+                        }
+                    }
+                    .labelsHidden()
+
+                    Picker("", selection: Binding(
+                        get: { pcfg.effort },
+                        set: { val in updateProvider { $0.effort = val } }
+                    )) {
+                        ForEach(ReasoningEffort.allCases) { e in
+                            Text(e.displayName).tag(e)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 82)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Custom ID")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 52, alignment: .leading)
+                    TextField("Leave blank for CLI default", text: Binding(
+                        get: { pcfg.modelOverride },
+                        set: { val in updateProvider { $0.modelOverride = val } }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10.5))
+                }
+
+                if pcfg.strategy != .direct {
+                    HStack(spacing: 6) {
+                        Text("Advisor")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 52, alignment: .leading)
+                        TextField("Advisor model ID", text: Binding(
+                            get: { pcfg.advisorModel },
+                            set: { val in updateProvider { $0.advisorModel = val } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 10.5))
+
+                        Picker("", selection: Binding(
+                            get: { pcfg.advisorEffort },
+                            set: { val in updateProvider { $0.advisorEffort = val } }
+                        )) {
+                            ForEach(ReasoningEffort.allCases) { e in
+                                Text(e.displayName).tag(e)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 82)
+                    }
+                }
+
+                if provider == .claude {
+                    HStack(spacing: 6) {
+                        Text("Fallback")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 52, alignment: .leading)
+                        TextField("Optional --fallback-model", text: Binding(
+                            get: { pcfg.fallbackModel },
+                            set: { val in updateProvider { $0.fallbackModel = val } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 10.5))
+                    }
+                }
+
+                Button {
+                    onToggleExpand()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("Per-Role Overrides (Drafting / Judging / PR)")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
+                .buttonStyle(.borderless)
+
+                if isExpanded {
+                    VStack(spacing: 5) {
+                        ForEach([TaskRole.drafting, .judging, .prMaintenance], id: \.self) { role in
+                            let existing = pcfg.roleOverrides[role] ?? RoleModelOverride()
+                            HStack(spacing: 6) {
+                                Text(role.displayName)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 96, alignment: .leading)
+
+                                TextField("Inherit primary", text: Binding(
+                                    get: { existing.model },
+                                    set: { val in
+                                        updateProvider { p in
+                                            var o = p.roleOverrides[role] ?? RoleModelOverride()
+                                            o.model = val
+                                            p.roleOverrides[role] = o
+                                        }
+                                    }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10))
+
+                                Picker("", selection: Binding(
+                                    get: { existing.effort },
+                                    set: { val in
+                                        updateProvider { p in
+                                            var o = p.roleOverrides[role] ?? RoleModelOverride()
+                                            o.effort = val
+                                            p.roleOverrides[role] = o
+                                        }
+                                    }
+                                )) {
+                                    ForEach(ReasoningEffort.allCases) { e in
+                                        Text(e.displayName).tag(e)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 78)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func updateProvider(_ mutate: (inout ProviderConfig) -> Void) {
+        controller.updateConfig { cfg in
+            cfg.efficiencyPreset = .custom
+            var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            mutate(&p)
+            cfg.providers[provider] = p
+        }
+    }
+}

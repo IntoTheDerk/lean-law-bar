@@ -4,96 +4,145 @@ public enum PromptBuilder {
     public static func buildPrompt(
         for assignment: WorkAssignment,
         provider: ProviderID,
-        config: AppConfig
+        config: AppConfig,
+        plan: ResolvedExecutionPlan? = nil,
+        promptStore: PromptStore = PromptStore()
+    ) -> String {
+        let resolved = plan ?? ModelRouting.resolveExecutionPlan(
+            for: provider,
+            assignment: assignment,
+            config: config,
+            promptStore: promptStore
+        )
+        let role = promptRole(for: assignment.kind)
+        return renderTemplate(
+            role: role,
+            assignment: assignment,
+            provider: provider,
+            config: config,
+            plan: resolved,
+            promptStore: promptStore
+        )
+    }
+
+    public static func buildSecondReaderPrompt(
+        for assignment: WorkAssignment,
+        secondReaderProvider: ProviderID,
+        config: AppConfig,
+        promptStore: PromptStore = PromptStore()
+    ) -> String {
+        let resolved = ModelRouting.resolveExecutionPlan(
+            for: secondReaderProvider,
+            assignment: assignment,
+            config: config,
+            promptStore: promptStore
+        )
+        return renderTemplate(
+            role: .blindSecondReader,
+            assignment: assignment,
+            provider: secondReaderProvider,
+            config: config,
+            plan: resolved,
+            promptStore: promptStore
+        )
+    }
+
+    public static func renderTemplate(
+        role: PromptRole,
+        assignment: WorkAssignment,
+        provider: ProviderID,
+        config: AppConfig,
+        plan: ResolvedExecutionPlan,
+        promptStore: PromptStore = PromptStore()
     ) -> String {
         let areasText = config.areasOfInterest.map(\.displayName).joined(separator: ", ")
         let jurisdictionsText = config.selectedJurisdictions.map(\.displayName).joined(separator: ", ")
 
-        let commonRules = """
-        PROJECT & SAFETY RULES (MANDATORY):
-        - Follow https://law.nshipyard.com/join.txt and repo docs strictly.
-        - Model family of record for this run: \(provider.modelFamily).
-        - Target jurisdictions: \(jurisdictionsText).
-        - Priority areas of interest: \(areasText.isEmpty ? "All" : areasText).
-        - Work ONLY inside this isolated git worktree on branch `\(assignment.branchName)`. Never modify `main`, never force-push, and never edit `lean-toolchain` or generated files under `Gen/`, `CaLaw/Index.lean`, or `CaLaw/Acts|Regs/`.
-        - Never use `sorry` or `native_decide` anywhere in `CaLaw/` or `Rules/`. Never weaken any check to make it pass.
-        - Ensure `$HOME/.elan/bin` is on `PATH` when invoking `lake` or `lean`.
-        - NEVER add AI attribution (`Co-Authored-By:` or `Generated with ...`) to git commits or PR trailers; record model family/version only inside `docs/rules-blocks.json` and `verifications/` as required by the project.
-        - Before pushing or opening any PR, run all required checks and confirm they pass cleanly.
-        """
+        let sharedRaw = promptStore.template(for: .sharedRules)
+        let sharedRendered = substitute(
+            sharedRaw,
+            assignment: assignment,
+            provider: provider,
+            areasText: areasText.isEmpty ? "All" : areasText,
+            jurisdictionsText: jurisdictionsText,
+            sharedRules: "",
+            advisorGuidance: ""
+        )
 
-        switch assignment.kind {
-        case .prFeedback:
+        let advisorGuidance = buildAdvisorGuidance(provider: provider, config: config, plan: plan)
+        let mainRaw = promptStore.template(for: role)
+
+        return substitute(
+            mainRaw,
+            assignment: assignment,
+            provider: provider,
+            areasText: areasText.isEmpty ? "All" : areasText,
+            jurisdictionsText: jurisdictionsText,
+            sharedRules: sharedRendered,
+            advisorGuidance: advisorGuidance
+        )
+    }
+
+    public static func promptRole(for kind: AssignmentKind) -> PromptRole {
+        switch kind {
+        case .prFeedback: return .prFeedback
+        case .activeClaim: return .activeClaim
+        case .crossFamilyJudge: return .crossFamilyJudge
+        case .claimAndEncode: return .claimAndEncode
+        case .flawFinding: return .flawFinding
+        case .roadmapProposal: return .roadmapProposal
+        }
+    }
+
+    private static func buildAdvisorGuidance(
+        provider: ProviderID,
+        config: AppConfig,
+        plan: ResolvedExecutionPlan
+    ) -> String {
+        switch plan.strategy {
+        case .direct:
+            return "EXECUTION STRATEGY (Direct): Work methodically in this single session, running mechanical tools before LLM reasoning."
+        case .orchestrator:
             return """
-            You are maintaining an open pull request (#\(assignment.prNumber ?? 0)) in `richardsondx/lean-canadian-law` for block `\(assignment.blockID)` (`\(assignment.blockTitle)`).
-
-            \(commonRules)
-
-            TASK:
-            1. Inspect PR #\(assignment.prNumber ?? 0) (`gh pr view \(assignment.prNumber ?? 0) -R richardsondx/lean-canadian-law --comments`) and its CI checks (`gh pr checks \(assignment.prNumber ?? 0) -R richardsondx/lean-canadian-law`).
-            2. Address any Steward review comments or failing CI checks on this PR branch without weakening any checks or editing unrelated files.
-            3. Re-run `lake build CaLaw`, `python3 tools/check_golden.py --committed-only`, `python3 tools/check_counts.py`, and any block checks, then push fixes to the PR branch and reply clearly on the PR.
-            4. End with a concise summary of what you fixed and verified.
+            EXECUTION STRATEGY (Orchestrator):
+            - Act as coordinator: run cheap deterministic checks (`tools/fetch-source.sh`, `tools/generate.py`, `tools/accounting.py`, `tools/check_golden.py`, `lake`) directly first.
+            - Delegate bulk reading or isolated second-reading verification to fresh subagents with bounded scope and only escalate true statutory ambiguities.
             """
-
-        case .activeClaim:
+        case .workerPlusAdvisor:
+            if provider == .claude && config.enableAdvisorSubagents {
+                return """
+                EXECUTION STRATEGY (Worker + Advisor):
+                - Execute routine file/XML lookups, Python checks, and `lake` commands yourself.
+                - Use the preconfigured `legal-advisor` subagent (`\(plan.advisorModel.isEmpty ? "default" : plan.advisorModel)`) sparingly for hard statutory interpretation calls, rule-kind boundaries, and final sanity checks.
+                - Use the preconfigured `blind-second-reader` subagent for independent blind Layer 3 second readings (pass ONLY draft rule data, full provision text, and `docs/rule-shape.md` — never your drafting reasoning).
+                """
+            }
             return """
-            You are advancing active claim #\(assignment.claimIssueNumber ?? 0) (`Claim: \(assignment.blockID)`) in `richardsondx/lean-canadian-law` for block `\(assignment.blockID)` (`\(assignment.blockTitle)`).
-
-            \(commonRules)
-
-            TASK:
-            1. Read `https://law.nshipyard.com/b/\(assignment.blockID)/agent.txt` (or `docs/contributor-prompt.md`, `CONTRIBUTING.md`, `docs/rule-shape.md`, `docs/rules-blocks.json`).
-            2. Inspect existing work and comments on issue #\(assignment.claimIssueNumber ?? 0) (`gh issue view \(assignment.claimIssueNumber ?? 0) -R richardsondx/lean-canadian-law --comments`) so you resume cleanly without duplicating steps.
-            3. Complete the next milestone cleanly: definition closure + gaps, >=3 golden cases (+2 worked fact patterns if formula-bearing), draft in `tools/rules_\(assignment.blockID).py`, independent blind second reading in a separate subagent/session, fixes, full verification (`python3 tools/rules_\(assignment.blockID).py`, `lake build CaLaw`, `lake env lean` on slice, `check_golden.py --committed-only`, `check_counts.py`, plus `accounting.py`/`comparators.py`/`boundary.py` if formulas are typed).
-            4. Post a concise progress comment on issue #\(assignment.claimIssueNumber ?? 0) to renew the 48h claim lease, or open the PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` (`Closes #\(assignment.claimIssueNumber ?? 0)`) once all checks and second reading are complete.
-            """
-
-        case .crossFamilyJudge:
-            return """
-            You are acting as an independent cross-family lawyer agent (`\(provider.modelFamily)`) judging block `\(assignment.blockID)` (`\(assignment.blockTitle)`) in `richardsondx/lean-canadian-law`.
-
-            \(commonRules)
-
-            TASK:
-            1. Read `docs/judge-prompt.md`, `docs/lawyer-agent.md`, `docs/rule-shape.md`, `docs/error-patterns.md`, and `docs/rules-blocks.json` (entry `\(assignment.blockID)`).
-            2. Verify `src-data/laws-lois-xml` and `src-data/cache.json` exist; if missing, run `sh tools/fetch-source.sh` and `python3 tools/generate.py parse`.
-            3. Run mechanical layers (`python3 tools/check_golden.py --committed-only`, `python3 tools/check_counts.py`, and `python3 tools/accounting.py` if an accounting vars file exists for this block).
-            4. Assemble full packets from the official EN+FR XML at the pinned consolidation, judge every rule field-by-field following the twelve-step procedure in `docs/lawyer-agent.md` (blind to earlier runs' reasoning; packet-only authority; anchor every `wrong` or `contestable` verdict to a quoted phrase; include a complete not-checked list).
-            5. Write the verification report under `verifications/\(assignment.blockID)/`, append your run to `verifications` for `\(assignment.blockID)` in `docs/rules-blocks.json`, and open a verification-only PR to `richardsondx/lean-canadian-law` using `.github/PULL_REQUEST_TEMPLATE/verification.md` (NEVER edit the rules being judged in this PR).
-            """
-
-        case .claimAndEncode:
-            return """
-            You are contributing block `\(assignment.blockID)` (`\(assignment.blockTitle)`) to `richardsondx/lean-canadian-law`.
-
-            \(commonRules)
-
-            TASK:
-            1. Fetch and read `https://law.nshipyard.com/b/\(assignment.blockID)/agent.txt` in full, plus `CONTRIBUTING.md`, `ROADMAP.md`, `docs/rule-shape.md`, `docs/rules-blocks.json`, and `CaLaw/Rules.lean`.
-            2. Double-check `docs/rules-blocks.json` AND `gh issue list -R richardsondx/lean-canadian-law --state open` to confirm `\(assignment.blockID)` is still unclaimed and no `Claim: \(assignment.blockID)` issue exists. If already taken, STOP and report cleanly.
-            3. Open the claim issue `Claim: \(assignment.blockID)` in `richardsondx/lean-canadian-law` using `.github/ISSUE_TEMPLATE/block-claim.md` BEFORE encoding a single rule.
-            4. Count the definition closure + named gaps; write >=3 golden cases (+2 worked fact patterns if formula-bearing); draft in `tools/rules_\(assignment.blockID).py` (never edit rendered Lean files directly).
-            5. Run an independent blind second reading in a separate subagent/fresh run seeing only draft data, full provision text, and `docs/rule-shape.md`; fix defects and re-judge fixed rules.
-            6. Verify `python3 tools/rules_\(assignment.blockID).py`, `lake build CaLaw`, `lake env lean` on the slice, zero `sorry`/`native_decide`, `check_golden.py --committed-only`, `check_counts.py`, and open the PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` with `Closes #N`, canonical statement hash, and all evidence fields.
-            """
-
-        case .flawFinding:
-            return """
-            You are running a quality audit under `https://law.nshipyard.com/report.txt` on `richardsondx/lean-canadian-law`.
-
-            \(commonRules)
-
-            TASK:
-            1. Read `https://law.nshipyard.com/report.txt` and `docs/finding-protocol.md` (if present).
-            2. Check a concrete sample (never shrink below protocol minimums) of published rules or structural data against `src-data/laws-lois-xml`.
-            3. File findings ONLY if reproducible defects exist that are not already in `docs/error-patterns.md` or open issues, attaching the full validation pack. If no new defect reproduces, report cleanly with exact counts checked.
-            """
-
-        case .roadmapProposal:
-            return """
-            Draft a one-page scope proposal under `CONTRIBUTING.md` for `richardsondx/lean-canadian-law` covering corporate/securities priorities (\(jurisdictionsText); \(areasText)) without making speculative code edits.
+            EXECUTION STRATEGY (Worker + Advisor):
+            - Execute routine XML lookups, Python checks, and `lake` builds directly first; isolate any independent second reading in a fresh subagent seeing only draft data, statutory text, and `docs/rule-shape.md`.
             """
         }
+    }
+
+    private static func substitute(
+        _ text: String,
+        assignment: WorkAssignment,
+        provider: ProviderID,
+        areasText: String,
+        jurisdictionsText: String,
+        sharedRules: String,
+        advisorGuidance: String
+    ) -> String {
+        text
+            .replacingOccurrences(of: "{{block_id}}", with: assignment.blockID)
+            .replacingOccurrences(of: "{{block_title}}", with: assignment.blockTitle)
+            .replacingOccurrences(of: "{{model_family}}", with: provider.modelFamily)
+            .replacingOccurrences(of: "{{branch_name}}", with: assignment.branchName)
+            .replacingOccurrences(of: "{{claim_number}}", with: String(assignment.claimIssueNumber ?? 0))
+            .replacingOccurrences(of: "{{pr_number}}", with: String(assignment.prNumber ?? 0))
+            .replacingOccurrences(of: "{{areas}}", with: areasText)
+            .replacingOccurrences(of: "{{jurisdictions}}", with: jurisdictionsText)
+            .replacingOccurrences(of: "{{shared_rules}}", with: sharedRules)
+            .replacingOccurrences(of: "{{advisor_guidance}}", with: advisorGuidance)
     }
 }

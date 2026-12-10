@@ -133,6 +133,7 @@ enum AgentRunner {
     static func commandArguments(
         for provider: ProviderID,
         providerConfig: ProviderConfig,
+        plan: ResolvedExecutionPlan,
         prompt: String,
         worktreePath: String
     ) -> [String] {
@@ -143,8 +144,17 @@ enum AgentRunner {
                 "--permission-mode", providerConfig.permissionProfile == .auto ? "auto" : "acceptEdits",
                 "--output-format", "text"
             ]
-            if !providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                args.append(contentsOf: ["--model", providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)])
+            if !plan.primaryModel.isEmpty {
+                args.append(contentsOf: ["--model", plan.primaryModel])
+            }
+            if plan.primaryEffort != .default {
+                args.append(contentsOf: ["--effort", plan.primaryEffort.rawValue])
+            }
+            if !plan.fallbackModel.isEmpty {
+                args.append(contentsOf: ["--fallback-model", plan.fallbackModel])
+            }
+            if let agentsJSON = plan.claudeAgentsJSON, !agentsJSON.isEmpty {
+                args.append(contentsOf: ["--agents", agentsJSON])
             }
             return args
 
@@ -154,15 +164,21 @@ enum AgentRunner {
                 "--mode", providerConfig.permissionProfile == .auto ? "auto" : "accept-edits",
                 "--output-format", "text"
             ]
-            if !providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                args.append(contentsOf: ["--model", providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)])
+            if !plan.primaryModel.isEmpty {
+                args.append(contentsOf: ["--model", plan.primaryModel])
+            }
+            if plan.primaryEffort != .default {
+                args.append(contentsOf: ["--effort", plan.primaryEffort.rawValue])
             }
             return args
 
         case .codex:
             var args = ["exec", "-C", worktreePath, "--full-auto"]
-            if !providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                args.append(contentsOf: ["-m", providerConfig.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)])
+            if !plan.primaryModel.isEmpty {
+                args.append(contentsOf: ["-m", plan.primaryModel])
+            }
+            if plan.primaryEffort != .default {
+                args.append(contentsOf: ["-c", "model_reasoning_effort=\"\(plan.primaryEffort.rawValue)\""])
             }
             args.append(prompt)
             return args
@@ -172,6 +188,7 @@ enum AgentRunner {
     static func executeHeadless(
         provider: ProviderID,
         providerConfig: ProviderConfig,
+        plan: ResolvedExecutionPlan,
         worktreePath: String,
         prompt: String,
         logURL: URL,
@@ -188,6 +205,7 @@ enum AgentRunner {
         let args = commandArguments(
             for: provider,
             providerConfig: providerConfig,
+            plan: plan,
             prompt: prompt,
             worktreePath: worktreePath
         )
@@ -197,7 +215,7 @@ enum AgentRunner {
             let logHandle = try? FileHandle(forWritingTo: logURL)
             defer { try? logHandle?.close() }
 
-            let header = "=== LeanLawBar Run (\(provider.displayName)) @ \(ISO8601DateFormatter().string(from: Date())) ===\nWorktree: \(worktreePath)\n\n"
+            let header = "=== LeanLawBar Run (\(provider.displayName) · \(plan.shortBadgeLabel)) @ \(ISO8601DateFormatter().string(from: Date())) ===\nWorktree: \(worktreePath)\n\n"
             if let hd = header.data(using: .utf8) {
                 logHandle?.write(hd)
             }

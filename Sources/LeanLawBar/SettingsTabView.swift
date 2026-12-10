@@ -52,7 +52,7 @@ struct SettingsTabView: View {
                     .padding(.vertical, 2)
                 }
 
-                GroupBox("Provider Pace & Model Overrides") {
+                GroupBox("Provider Pace & Reset Windows") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(ProviderID.allCases) { provider in
                             let pcfg = controller.config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
@@ -102,24 +102,6 @@ struct SettingsTabView: View {
                                     }
                                     .labelsHidden()
                                     .frame(width: 72)
-                                }
-
-                                HStack(spacing: 8) {
-                                    Text("Model:")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                    TextField("Default", text: Binding(
-                                        get: { pcfg.modelOverride },
-                                        set: { val in
-                                            controller.updateConfig { cfg in
-                                                var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
-                                                p.modelOverride = val
-                                                cfg.providers[provider] = p
-                                            }
-                                        }
-                                    ))
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 10.5))
                                 }
                             }
                             if provider != ProviderID.allCases.last {
