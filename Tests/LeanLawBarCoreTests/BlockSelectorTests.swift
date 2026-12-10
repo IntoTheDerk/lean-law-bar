@@ -108,4 +108,82 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.kind, .claimAndEncode)
         XCTAssertEqual(pick?.blockID, "ita-dividends-integration")
     }
+
+    func testSteeringBiasKeywordsExclusionsAndClaimGuard() {
+        var cfg = AppConfig.default()
+
+        // Excluded block is skipped
+        cfg.steeringProfile.excludedBlockIDs = ["ita-corp-basics"]
+        let skipPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: sampleBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertNotEqual(skipPick?.blockID, "ita-corp-basics")
+
+        // EncodingHeavy picks unclaimed encoding before judging
+        cfg.steeringProfile.excludedBlockIDs = []
+        cfg.steeringProfile.workBias = .encodingHeavy
+        let encPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: sampleBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(encPick?.kind, .claimAndEncode)
+        XCTAssertEqual(encPick?.blockID, "ita-dividends-integration")
+
+        // allowOpeningNewClaims = false falls back to judging
+        cfg.steeringProfile.allowOpeningNewClaims = false
+        let fallbackJudge = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: sampleBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(fallbackJudge?.kind, .crossFamilyJudge)
+
+        // maintenanceOnly returns nil when no open user PRs or claims exist
+        cfg.steeringProfile.workBias = .maintenanceOnly
+        let maintNil = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: sampleBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertNil(maintNil)
+
+        // Keyword + Act boost
+        let kwBlocks = [
+            RulesBlock(id: "misc-one", title: "General admin", act: "Other Act", status: "done"),
+            RulesBlock(id: "misc-two", title: "Corporate securities margin", act: "Income Tax Act (I-3.3)", status: "done")
+        ]
+        var kwCfg = AppConfig.default()
+        kwCfg.enabledWorkModes = [.crossFamilyJudging]
+        kwCfg.steeringProfile.focusKeywords = ["securities"]
+        kwCfg.steeringProfile.preferredActs = ["Income Tax Act (I-3.3)"]
+        let kwPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: kwCfg,
+            blocks: kwBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(kwPick?.blockID, "misc-two")
+    }
 }

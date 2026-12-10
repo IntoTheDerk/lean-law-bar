@@ -70,11 +70,59 @@ public enum PaceEngine {
         return (pct * 100.0).rounded() / 100.0
     }
 
+    public static func isWithinActiveWindow(
+        policy: AutoDragPolicy,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> Bool {
+        if !policy.onlyRunDuringActiveHours {
+            return true
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.weekday, .hour], from: now)
+        let weekday = comps.weekday ?? 2
+        if policy.allowWeekendsAnytime && (weekday == 1 || weekday == 7) {
+            return true
+        }
+        let hour = comps.hour ?? 12
+        let start = min(23, max(0, policy.activeStartHour))
+        let end = min(23, max(0, policy.activeEndHour))
+        if start == end {
+            return true
+        }
+        if start < end {
+            return hour >= start && hour < end
+        }
+        // Overnight wrap (e.g., 22 -> 8)
+        return hour >= start || hour < end
+    }
+
+    public static func isInEndOfWeekSweep(
+        policy: AutoDragPolicy,
+        usage: UsageSnapshot,
+        now: Date = Date()
+    ) -> Bool {
+        guard policy.endOfWeekSweepEnabled,
+              let resetsAt = usage.resetsAt else {
+            return false
+        }
+        let hoursRemaining = resetsAt.timeIntervalSince(now) / 3600.0
+        guard hoursRemaining > 0, hoursRemaining <= Double(policy.endOfWeekSweepHours) else {
+            return false
+        }
+        return usage.burnPct < policy.endOfWeekMaxBurnPct
+    }
+
     public static func evaluate(
         masterEnabled: Bool,
         providerConfig: ProviderConfig,
         usage: UsageSnapshot,
-        now: Date = Date()
+        now: Date = Date(),
+        policy: AutoDragPolicy = AutoDragPolicy.forPreset(.steadyPace),
+        timeZone: TimeZone = .current,
+        onACPower: Bool = true,
+        inFailureBackoff: Bool = false
     ) -> PaceDecision {
         let reserveCap = max(0.0, 100.0 - providerConfig.reserveHeadroomPct)
         let delta = ((usage.burnPct - usage.elapsedPct) * 100.0).rounded() / 100.0
@@ -104,6 +152,18 @@ public enum PaceEngine {
             )
         }
 
+        if inFailureBackoff {
+            return PaceDecision(
+                canRun: false,
+                reason: .failureBackoff,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: reserveCap,
+                overrideActive: overrideActive
+            )
+        }
+
         if overrideActive {
             return PaceDecision(
                 canRun: true,
@@ -116,7 +176,31 @@ public enum PaceEngine {
             )
         }
 
-        if let fiveHour = usage.fiveHourBurnPct, fiveHour >= 92.0 {
+        if policy.requireACPower && !onACPower {
+            return PaceDecision(
+                canRun: false,
+                reason: .onBatteryPower,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: reserveCap,
+                overrideActive: false
+            )
+        }
+
+        if policy.onlyRunDuringActiveHours && !isWithinActiveWindow(policy: policy, timeZone: timeZone, now: now) {
+            return PaceDecision(
+                canRun: false,
+                reason: .outsideActiveHours,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: reserveCap,
+                overrideActive: false
+            )
+        }
+
+        if let fiveHour = usage.fiveHourBurnPct, fiveHour >= policy.maxFiveHourBurnPct {
             return PaceDecision(
                 canRun: false,
                 reason: .fiveHourWindowHot,
@@ -124,6 +208,18 @@ public enum PaceEngine {
                 elapsedPct: usage.elapsedPct,
                 deltaPct: delta,
                 reserveCapPct: reserveCap,
+                overrideActive: false
+            )
+        }
+
+        if isInEndOfWeekSweep(policy: policy, usage: usage, now: now) {
+            return PaceDecision(
+                canRun: true,
+                reason: .endOfWeekSweep,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: policy.endOfWeekMaxBurnPct,
                 overrideActive: false
             )
         }

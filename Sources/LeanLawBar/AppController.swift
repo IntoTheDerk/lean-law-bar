@@ -25,12 +25,17 @@ final class AppController: ObservableObject {
     @Published var lastErrorMessage: String?
     @Published var lastRefreshAt: Date?
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
+    @Published var onACPower: Bool = PowerMonitor.isOnACPower()
 
     private let configStore: ConfigStore
     private let promptStore: PromptStore
     private let launchAgentManager: LaunchAgentManager
     private var processHandles: [ProviderID: ActiveProcessHandle] = [:]
+    private var pendingStarts: Set<ProviderID> = []
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
+    private var consecutiveFailures: [ProviderID: Int] = [:]
+    private var failureBackoffUntil: [ProviderID: Date] = [:]
+    private var lastRepoMaintenanceAt: Date?
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
 
@@ -170,6 +175,22 @@ final class AppController: ObservableObject {
 
         recomputePaceDecisions()
         self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: currentConfig.repoDirectory)
+
+        if currentConfig.autoDragPolicy.autoMaintainRepo,
+           activeRuns.isEmpty,
+           pendingStarts.isEmpty,
+           (lastRepoMaintenanceAt == nil || Date().timeIntervalSince(lastRepoMaintenanceAt!) >= 3600) {
+            lastRepoMaintenanceAt = Date()
+            let wtDir = configStore.worktreesDirectory
+            let repoDir = currentConfig.repoDirectory
+            Task.detached(priority: .background) {
+                await AgentRunner.maintainRepository(
+                    repoDirectory: repoDir,
+                    worktreesDirectory: wtDir,
+                    activeWorktreePaths: []
+                )
+            }
+        }
     }
 
     func refreshGitHub() async {
@@ -287,13 +308,29 @@ final class AppController: ObservableObject {
     }
 
     private func recomputePaceDecisions() {
+        let now = Date()
+        let tz = TimeZone(identifier: config.timezoneIdentifier) ?? .current
+        let acPower = PowerMonitor.isOnACPower()
+        self.onACPower = acPower
+
         for provider in ProviderID.allCases {
             let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
             guard let snap = usageSnapshots[provider] else { continue }
+            let backoffUntil = failureBackoffUntil[provider]
+            let inBackoff = backoffUntil.map { $0 > now } ?? false
+            if !inBackoff && backoffUntil != nil {
+                failureBackoffUntil.removeValue(forKey: provider)
+                consecutiveFailures[provider] = 0
+            }
             paceDecisions[provider] = PaceEngine.evaluate(
                 masterEnabled: config.masterEnabled,
                 providerConfig: pcfg,
-                usage: snap
+                usage: snap,
+                now: now,
+                policy: config.autoDragPolicy,
+                timeZone: tz,
+                onACPower: acPower,
+                inFailureBackoff: inBackoff
             )
         }
     }
@@ -319,10 +356,70 @@ final class AppController: ObservableObject {
     }
 
     func toggleProviderEnabled(_ provider: ProviderID) {
+        consecutiveFailures[provider] = 0
+        failureBackoffUntil.removeValue(forKey: provider)
         updateConfig { cfg in
             var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
             p.enabled.toggle()
             cfg.providers[provider] = p
+        }
+    }
+
+    func applyAutoDragPreset(_ preset: AutoDragPreset) {
+        updateConfig { cfg in
+            if preset == .custom {
+                cfg.autoDragPolicy.preset = .custom
+                return
+            }
+            var policy = AutoDragPolicy.forPreset(preset)
+            policy.requireACPower = cfg.autoDragPolicy.requireACPower
+            policy.autoMaintainRepo = cfg.autoDragPolicy.autoMaintainRepo
+            cfg.autoDragPolicy = policy
+
+            let slack: Double
+            switch preset {
+            case .endOfWeekSweep: slack = -5.0
+            case .continuousDrain: slack = 0.0
+            case .steadyPace, .nightOwl, .custom: slack = 0.0
+            }
+            for p in ProviderID.allCases {
+                var pc = cfg.providers[p] ?? ProviderConfig.defaultConfig(for: p)
+                pc.paceSlackPct = slack
+                cfg.providers[p] = pc
+            }
+            if preset == .continuousDrain {
+                cfg.runIntervalMinutes = 10
+            }
+        }
+    }
+
+    func togglePreferredAct(_ act: String) {
+        updateConfig { cfg in
+            if let idx = cfg.steeringProfile.preferredActs.firstIndex(of: act) {
+                cfg.steeringProfile.preferredActs.remove(at: idx)
+            } else {
+                cfg.steeringProfile.preferredActs.append(act)
+            }
+        }
+    }
+
+    func toggleExcludedBlock(_ blockID: String) {
+        updateConfig { cfg in
+            if let idx = cfg.steeringProfile.excludedBlockIDs.firstIndex(of: blockID) {
+                cfg.steeringProfile.excludedBlockIDs.remove(at: idx)
+            } else {
+                cfg.steeringProfile.excludedBlockIDs.append(blockID)
+            }
+        }
+    }
+
+    func updateFocusKeywords(_ rawCommaSeparated: String) {
+        let parsed = rawCommaSeparated
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        updateConfig { cfg in
+            cfg.steeringProfile.focusKeywords = parsed
         }
     }
 
@@ -529,27 +626,36 @@ final class AppController: ObservableObject {
 
     func evaluateScheduleIfEnabled() async {
         guard config.masterEnabled else { return }
-        guard activeRuns.count < config.maxConcurrentProviders else { return }
+        let busyCount = activeRuns.count + pendingStarts.count
+        guard busyCount < config.maxConcurrentProviders else { return }
 
-        let interval = TimeInterval(config.runIntervalMinutes * 60)
+        let cooldownSeconds = TimeInterval(min(config.runIntervalMinutes, config.autoDragPolicy.chainDelayMinutes) * 60)
         let now = Date()
+        var currentBusy = busyCount
 
         for provider in ProviderID.allCases {
-            guard activeRuns.count < config.maxConcurrentProviders else { break }
-            guard activeRuns[provider] == nil else { continue }
+            guard currentBusy < config.maxConcurrentProviders else { break }
+            guard activeRuns[provider] == nil, !pendingStarts.contains(provider) else { continue }
             guard paceDecisions[provider]?.canRun == true else { continue }
-            if let last = lastAutoRunAttempt[provider], now.timeIntervalSince(last) < interval {
+            if let last = lastAutoRunAttempt[provider], now.timeIntervalSince(last) < cooldownSeconds {
                 continue
             }
             lastAutoRunAttempt[provider] = now
-            await startRun(for: provider)
+            pendingStarts.insert(provider)
+            currentBusy += 1
+            Task { @MainActor [weak self] in
+                await self?.startRun(for: provider)
+            }
         }
     }
 
     func triggerRunNow(for provider: ProviderID) {
-        guard activeRuns[provider] == nil else { return }
-        Task {
-            await startRun(for: provider, manualTrigger: true)
+        guard activeRuns[provider] == nil, !pendingStarts.contains(provider) else { return }
+        consecutiveFailures[provider] = 0
+        failureBackoffUntil.removeValue(forKey: provider)
+        pendingStarts.insert(provider)
+        Task { @MainActor [weak self] in
+            await self?.startRun(for: provider, manualTrigger: true)
         }
     }
 
@@ -558,6 +664,7 @@ final class AppController: ObservableObject {
     }
 
     private func startRun(for provider: ProviderID, manualTrigger: Bool = false) async {
+        defer { pendingStarts.remove(provider) }
         guard activeRuns[provider] == nil else { return }
         let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
 
@@ -585,7 +692,9 @@ final class AppController: ObservableObject {
             githubUser: githubLogin,
             reservedBlockIDs: reserved
         ) else {
-            lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work settings."
+            if manualTrigger {
+                lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work & Steering settings."
+            }
             return
         }
 
@@ -640,6 +749,7 @@ final class AppController: ObservableObject {
             worktreePath: worktreePath,
             prompt: prompt,
             logURL: logURL,
+            maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
             handle: handle
         ) { [weak self] line in
             Task { @MainActor [weak self] in
@@ -649,6 +759,17 @@ final class AppController: ObservableObject {
 
         activeRuns.removeValue(forKey: provider)
         processHandles.removeValue(forKey: provider)
+
+        if result.succeeded {
+            consecutiveFailures[provider] = 0
+            failureBackoffUntil.removeValue(forKey: provider)
+        } else {
+            let count = (consecutiveFailures[provider] ?? 0) + 1
+            consecutiveFailures[provider] = count
+            if count >= config.autoDragPolicy.maxConsecutiveFailures {
+                failureBackoffUntil[provider] = Date().addingTimeInterval(TimeInterval(config.autoDragPolicy.failureBackoffMinutes * 60))
+            }
+        }
 
         let entry = RunLogEntry(
             timestamp: startedAt,
@@ -716,6 +837,7 @@ final class AppController: ObservableObject {
                 worktreePath: worktreePath,
                 prompt: readerPrompt,
                 logURL: readerLogURL,
+                maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
                 handle: readerHandle
             ) { [weak self] line in
                 Task { @MainActor [weak self] in

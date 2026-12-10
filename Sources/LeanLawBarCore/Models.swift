@@ -693,6 +693,290 @@ public enum WorkMode: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+public enum AutoDragPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case steadyPace
+    case endOfWeekSweep
+    case nightOwl
+    case continuousDrain
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .steadyPace: return "Steady Pace"
+        case .endOfWeekSweep: return "End-of-Week Sweep"
+        case .nightOwl: return "Night Owl"
+        case .continuousDrain: return "Continuous Drain"
+        case .custom: return "Custom"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .steadyPace:
+            return "Drains spare compute whenever burn <= weekly pace (15% reserve)"
+        case .endOfWeekSweep:
+            return "Conservative early week, then sweeps expiring quota in final 24h"
+        case .nightOwl:
+            return "Auto-drags quietly overnight (22:00–08:00) and weekends only"
+        case .continuousDrain:
+            return "Chains runs every 5m whenever under pace and below 5h cap"
+        case .custom:
+            return "Custom auto-drag window, sweep, and cooldown rules"
+        }
+    }
+}
+
+public struct AutoDragPolicy: Codable, Equatable, Sendable {
+    public var preset: AutoDragPreset
+    public var onlyRunDuringActiveHours: Bool
+    public var activeStartHour: Int
+    public var activeEndHour: Int
+    public var allowWeekendsAnytime: Bool
+    public var endOfWeekSweepEnabled: Bool
+    public var endOfWeekSweepHours: Int
+    public var endOfWeekMaxBurnPct: Double
+    public var maxFiveHourBurnPct: Double
+    public var requireACPower: Bool
+    public var chainDelayMinutes: Int
+    public var maxRunMinutes: Int
+    public var maxConsecutiveFailures: Int
+    public var failureBackoffMinutes: Int
+    public var autoMaintainRepo: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case preset
+        case onlyRunDuringActiveHours
+        case activeStartHour
+        case activeEndHour
+        case allowWeekendsAnytime
+        case endOfWeekSweepEnabled
+        case endOfWeekSweepHours
+        case endOfWeekMaxBurnPct
+        case maxFiveHourBurnPct
+        case requireACPower
+        case chainDelayMinutes
+        case maxRunMinutes
+        case maxConsecutiveFailures
+        case failureBackoffMinutes
+        case autoMaintainRepo
+    }
+
+    public init(
+        preset: AutoDragPreset = .steadyPace,
+        onlyRunDuringActiveHours: Bool = false,
+        activeStartHour: Int = 22,
+        activeEndHour: Int = 8,
+        allowWeekendsAnytime: Bool = true,
+        endOfWeekSweepEnabled: Bool = true,
+        endOfWeekSweepHours: Int = 24,
+        endOfWeekMaxBurnPct: Double = 92.0,
+        maxFiveHourBurnPct: Double = 82.0,
+        requireACPower: Bool = false,
+        chainDelayMinutes: Int = 10,
+        maxRunMinutes: Int = 45,
+        maxConsecutiveFailures: Int = 3,
+        failureBackoffMinutes: Int = 60,
+        autoMaintainRepo: Bool = true
+    ) {
+        self.preset = preset
+        self.onlyRunDuringActiveHours = onlyRunDuringActiveHours
+        self.activeStartHour = min(23, max(0, activeStartHour))
+        self.activeEndHour = min(23, max(0, activeEndHour))
+        self.allowWeekendsAnytime = allowWeekendsAnytime
+        self.endOfWeekSweepEnabled = endOfWeekSweepEnabled
+        self.endOfWeekSweepHours = min(72, max(6, endOfWeekSweepHours))
+        self.endOfWeekMaxBurnPct = min(98.0, max(70.0, endOfWeekMaxBurnPct))
+        self.maxFiveHourBurnPct = min(98.0, max(50.0, maxFiveHourBurnPct))
+        self.requireACPower = requireACPower
+        self.chainDelayMinutes = min(120, max(2, chainDelayMinutes))
+        self.maxRunMinutes = min(180, max(10, maxRunMinutes))
+        self.maxConsecutiveFailures = min(10, max(1, maxConsecutiveFailures))
+        self.failureBackoffMinutes = min(360, max(10, failureBackoffMinutes))
+        self.autoMaintainRepo = autoMaintainRepo
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.preset = try c.decodeIfPresent(AutoDragPreset.self, forKey: .preset) ?? .steadyPace
+        self.onlyRunDuringActiveHours = try c.decodeIfPresent(Bool.self, forKey: .onlyRunDuringActiveHours) ?? false
+        self.activeStartHour = min(23, max(0, try c.decodeIfPresent(Int.self, forKey: .activeStartHour) ?? 22))
+        self.activeEndHour = min(23, max(0, try c.decodeIfPresent(Int.self, forKey: .activeEndHour) ?? 8))
+        self.allowWeekendsAnytime = try c.decodeIfPresent(Bool.self, forKey: .allowWeekendsAnytime) ?? true
+        self.endOfWeekSweepEnabled = try c.decodeIfPresent(Bool.self, forKey: .endOfWeekSweepEnabled) ?? true
+        self.endOfWeekSweepHours = min(72, max(6, try c.decodeIfPresent(Int.self, forKey: .endOfWeekSweepHours) ?? 24))
+        self.endOfWeekMaxBurnPct = min(98.0, max(70.0, try c.decodeIfPresent(Double.self, forKey: .endOfWeekMaxBurnPct) ?? 92.0))
+        self.maxFiveHourBurnPct = min(98.0, max(50.0, try c.decodeIfPresent(Double.self, forKey: .maxFiveHourBurnPct) ?? 82.0))
+        self.requireACPower = try c.decodeIfPresent(Bool.self, forKey: .requireACPower) ?? false
+        self.chainDelayMinutes = min(120, max(2, try c.decodeIfPresent(Int.self, forKey: .chainDelayMinutes) ?? 10))
+        self.maxRunMinutes = min(180, max(10, try c.decodeIfPresent(Int.self, forKey: .maxRunMinutes) ?? 45))
+        self.maxConsecutiveFailures = min(10, max(1, try c.decodeIfPresent(Int.self, forKey: .maxConsecutiveFailures) ?? 3))
+        self.failureBackoffMinutes = min(360, max(10, try c.decodeIfPresent(Int.self, forKey: .failureBackoffMinutes) ?? 60))
+        self.autoMaintainRepo = try c.decodeIfPresent(Bool.self, forKey: .autoMaintainRepo) ?? true
+    }
+
+    public static func forPreset(_ preset: AutoDragPreset) -> AutoDragPolicy {
+        switch preset {
+        case .steadyPace:
+            return AutoDragPolicy(
+                preset: .steadyPace,
+                onlyRunDuringActiveHours: false,
+                endOfWeekSweepEnabled: true,
+                endOfWeekSweepHours: 24,
+                endOfWeekMaxBurnPct: 90.0,
+                maxFiveHourBurnPct: 82.0,
+                chainDelayMinutes: 10
+            )
+        case .endOfWeekSweep:
+            return AutoDragPolicy(
+                preset: .endOfWeekSweep,
+                onlyRunDuringActiveHours: false,
+                endOfWeekSweepEnabled: true,
+                endOfWeekSweepHours: 24,
+                endOfWeekMaxBurnPct: 94.0,
+                maxFiveHourBurnPct: 88.0,
+                chainDelayMinutes: 5
+            )
+        case .nightOwl:
+            return AutoDragPolicy(
+                preset: .nightOwl,
+                onlyRunDuringActiveHours: true,
+                activeStartHour: 22,
+                activeEndHour: 8,
+                allowWeekendsAnytime: true,
+                endOfWeekSweepEnabled: true,
+                endOfWeekSweepHours: 24,
+                endOfWeekMaxBurnPct: 92.0,
+                maxFiveHourBurnPct: 85.0,
+                chainDelayMinutes: 10
+            )
+        case .continuousDrain:
+            return AutoDragPolicy(
+                preset: .continuousDrain,
+                onlyRunDuringActiveHours: false,
+                endOfWeekSweepEnabled: true,
+                endOfWeekSweepHours: 36,
+                endOfWeekMaxBurnPct: 95.0,
+                maxFiveHourBurnPct: 90.0,
+                chainDelayMinutes: 5
+            )
+        case .custom:
+            return AutoDragPolicy(preset: .custom)
+        }
+    }
+
+    public func normalized() -> AutoDragPolicy {
+        AutoDragPolicy(
+            preset: preset,
+            onlyRunDuringActiveHours: onlyRunDuringActiveHours,
+            activeStartHour: activeStartHour,
+            activeEndHour: activeEndHour,
+            allowWeekendsAnytime: allowWeekendsAnytime,
+            endOfWeekSweepEnabled: endOfWeekSweepEnabled,
+            endOfWeekSweepHours: endOfWeekSweepHours,
+            endOfWeekMaxBurnPct: endOfWeekMaxBurnPct,
+            maxFiveHourBurnPct: maxFiveHourBurnPct,
+            requireACPower: requireACPower,
+            chainDelayMinutes: chainDelayMinutes,
+            maxRunMinutes: maxRunMinutes,
+            maxConsecutiveFailures: maxConsecutiveFailures,
+            failureBackoffMinutes: failureBackoffMinutes,
+            autoMaintainRepo: autoMaintainRepo
+        )
+    }
+}
+
+public enum WorkBias: String, CaseIterable, Codable, Identifiable, Sendable {
+    case balanced
+    case judgingHeavy
+    case encodingHeavy
+    case maintenanceOnly
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .balanced: return "Balanced (Judge + Encode)"
+        case .judgingHeavy: return "Judging First (Zero Claim Risk)"
+        case .encodingHeavy: return "Encoding First (Ship New Blocks)"
+        case .maintenanceOnly: return "Maintenance Only (Claims & PRs)"
+        }
+    }
+}
+
+public struct SteeringProfile: Codable, Equatable, Sendable {
+    public var workBias: WorkBias
+    public var focusKeywords: [String]
+    public var preferredActs: [String]
+    public var excludedBlockIDs: [String]
+    public var steeringDirective: String
+    public var allowOpeningNewClaims: Bool
+    public var openDraftPRsOnly: Bool
+
+    public static let availableActs: [String] = [
+        "Income Tax Act (I-3.3)",
+        "Excise Tax Act (E-15)",
+        "Bankruptcy and Insolvency Act (B-3)",
+        "Old Age Security Act (O-9)",
+        "Employment Insurance Act (E-5.6)",
+        "Canada Pension Plan (C-8)",
+        "Canada Student Financial Assistance Act (S-22.7)",
+        "Criminal Code (C-46)"
+    ]
+
+    public static let defaultKeywords: [String] = [
+        "corporate", "dividend", "business", "securities", "insolvency", "capital"
+    ]
+
+    public static let defaultPreferredActs: [String] = [
+        "Income Tax Act (I-3.3)",
+        "Excise Tax Act (E-15)",
+        "Bankruptcy and Insolvency Act (B-3)"
+    ]
+
+    public static let defaultDirective = "Prioritize corporate tax, business/regulatory compliance, and commercial insolvency blocks. Note any intersections with CBCA or provincial Securities Acts in run summaries."
+
+    enum CodingKeys: String, CodingKey {
+        case workBias
+        case focusKeywords
+        case preferredActs
+        case excludedBlockIDs
+        case steeringDirective
+        case allowOpeningNewClaims
+        case openDraftPRsOnly
+    }
+
+    public init(
+        workBias: WorkBias = .balanced,
+        focusKeywords: [String] = SteeringProfile.defaultKeywords,
+        preferredActs: [String] = SteeringProfile.defaultPreferredActs,
+        excludedBlockIDs: [String] = [],
+        steeringDirective: String = SteeringProfile.defaultDirective,
+        allowOpeningNewClaims: Bool = true,
+        openDraftPRsOnly: Bool = false
+    ) {
+        self.workBias = workBias
+        self.focusKeywords = focusKeywords
+        self.preferredActs = preferredActs
+        self.excludedBlockIDs = excludedBlockIDs
+        self.steeringDirective = steeringDirective
+        self.allowOpeningNewClaims = allowOpeningNewClaims
+        self.openDraftPRsOnly = openDraftPRsOnly
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workBias = try c.decodeIfPresent(WorkBias.self, forKey: .workBias) ?? .balanced
+        self.focusKeywords = try c.decodeIfPresent([String].self, forKey: .focusKeywords) ?? SteeringProfile.defaultKeywords
+        self.preferredActs = try c.decodeIfPresent([String].self, forKey: .preferredActs) ?? SteeringProfile.defaultPreferredActs
+        self.excludedBlockIDs = try c.decodeIfPresent([String].self, forKey: .excludedBlockIDs) ?? []
+        self.steeringDirective = try c.decodeIfPresent(String.self, forKey: .steeringDirective) ?? SteeringProfile.defaultDirective
+        self.allowOpeningNewClaims = try c.decodeIfPresent(Bool.self, forKey: .allowOpeningNewClaims) ?? true
+        self.openDraftPRsOnly = try c.decodeIfPresent(Bool.self, forKey: .openDraftPRsOnly) ?? false
+    }
+}
+
 public struct AppConfig: Codable, Equatable, Sendable {
     public var masterEnabled: Bool
     public var runIntervalMinutes: Int
@@ -708,6 +992,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var enableAdvisorSubagents: Bool
     public var crossFamilyAdvisorEnabled: Bool
     public var autoSecondReaderPass: Bool
+    public var autoDragPolicy: AutoDragPolicy
+    public var steeringProfile: SteeringProfile
     public var providers: [ProviderID: ProviderConfig]
 
     enum CodingKeys: String, CodingKey {
@@ -725,6 +1011,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case enableAdvisorSubagents
         case crossFamilyAdvisorEnabled
         case autoSecondReaderPass
+        case autoDragPolicy
+        case steeringProfile
         case providers
     }
 
@@ -763,6 +1051,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
             enableAdvisorSubagents: true,
             crossFamilyAdvisorEnabled: true,
             autoSecondReaderPass: false,
+            autoDragPolicy: AutoDragPolicy.forPreset(.steadyPace),
+            steeringProfile: SteeringProfile(),
             providers: providerMap
         )
     }
@@ -782,6 +1072,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         enableAdvisorSubagents: Bool = true,
         crossFamilyAdvisorEnabled: Bool = true,
         autoSecondReaderPass: Bool = false,
+        autoDragPolicy: AutoDragPolicy = AutoDragPolicy.forPreset(.steadyPace),
+        steeringProfile: SteeringProfile = SteeringProfile(),
         providers: [ProviderID: ProviderConfig]? = nil
     ) {
         self.masterEnabled = masterEnabled
@@ -798,6 +1090,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.enableAdvisorSubagents = enableAdvisorSubagents
         self.crossFamilyAdvisorEnabled = crossFamilyAdvisorEnabled
         self.autoSecondReaderPass = autoSecondReaderPass
+        self.autoDragPolicy = autoDragPolicy.normalized()
+        self.steeringProfile = steeringProfile
         var map = providers ?? [:]
         for p in ProviderID.allCases where map[p] == nil {
             map[p] = ProviderConfig.defaultConfig(for: p)
@@ -826,6 +1120,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.enableAdvisorSubagents = try c.decodeIfPresent(Bool.self, forKey: .enableAdvisorSubagents) ?? true
         self.crossFamilyAdvisorEnabled = try c.decodeIfPresent(Bool.self, forKey: .crossFamilyAdvisorEnabled) ?? true
         self.autoSecondReaderPass = try c.decodeIfPresent(Bool.self, forKey: .autoSecondReaderPass) ?? false
+        self.autoDragPolicy = (try c.decodeIfPresent(AutoDragPolicy.self, forKey: .autoDragPolicy) ?? AutoDragPolicy.forPreset(.steadyPace)).normalized()
+        self.steeringProfile = try c.decodeIfPresent(SteeringProfile.self, forKey: .steeringProfile) ?? SteeringProfile()
         var map: [ProviderID: ProviderConfig] = [:]
         if let strMap = try? c.decodeIfPresent([String: ProviderConfig].self, forKey: .providers) {
             for (k, v) in strMap {
@@ -852,6 +1148,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         if copy.repoDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             copy.repoDirectory = AppConfig.defaultRepoDirectory()
         }
+        copy.autoDragPolicy = copy.autoDragPolicy.normalized()
         for p in ProviderID.allCases {
             var pc = copy.providers[p] ?? ProviderConfig.defaultConfig(for: p)
             pc.resetHour = min(23, max(0, pc.resetHour))
@@ -922,8 +1219,12 @@ public struct UsageSnapshot: Equatable, Sendable {
 public enum PaceReason: String, Codable, Sendable {
     case masterPaused
     case providerDisabled
+    case failureBackoff
     case overrideActive
+    case onBatteryPower
+    case outsideActiveHours
     case fiveHourWindowHot
+    case endOfWeekSweep
     case reserveCapReached
     case freeRunAllowed
     case aheadOfWeeklyPace
@@ -933,8 +1234,12 @@ public enum PaceReason: String, Codable, Sendable {
         switch self {
         case .masterPaused: return "Master paused"
         case .providerDisabled: return "Provider off"
+        case .failureBackoff: return "Cooling down after failures"
         case .overrideActive: return "Override active"
-        case .fiveHourWindowHot: return "5h limit >= 92%"
+        case .onBatteryPower: return "Paused on battery"
+        case .outsideActiveHours: return "Outside active window"
+        case .fiveHourWindowHot: return "5h limit >= guard"
+        case .endOfWeekSweep: return "End-of-week sweep active"
         case .reserveCapReached: return "Reserve headroom cap"
         case .freeRunAllowed: return "Pace check disabled"
         case .aheadOfWeeklyPace: return "Ahead of weekly pace"
@@ -1076,6 +1381,12 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
         return title.dropFirst("Claim:".count).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    public func hoursRemainingInLease(now: Date = Date()) -> Double? {
+        guard let updatedAt else { return nil }
+        let elapsedHours = now.timeIntervalSince(updatedAt) / 3600.0
+        return max(0.0, 48.0 - elapsedHours)
+    }
+
     public init(number: Int, title: String, authorLogin: String, updatedAt: Date? = nil, url: String = "") {
         self.number = number
         self.title = title
@@ -1090,6 +1401,8 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var authorLogin: String
     public var headRefName: String
+    public var reviewDecision: String?
+    public var hasFailingChecks: Bool
     public var updatedAt: Date?
     public var url: String
 
@@ -1100,6 +1413,8 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         title: String,
         authorLogin: String,
         headRefName: String = "",
+        reviewDecision: String? = nil,
+        hasFailingChecks: Bool = false,
         updatedAt: Date? = nil,
         url: String = ""
     ) {
@@ -1107,6 +1422,8 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         self.title = title
         self.authorLogin = authorLogin
         self.headRefName = headRefName
+        self.reviewDecision = reviewDecision
+        self.hasFailingChecks = hasFailingChecks
         self.updatedAt = updatedAt
         self.url = url
     }

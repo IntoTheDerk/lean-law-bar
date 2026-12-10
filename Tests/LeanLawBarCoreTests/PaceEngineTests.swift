@@ -75,4 +75,102 @@ final class PaceEngineTests: XCTestCase {
         let pct = PaceEngine.elapsedPercent(resetsAt: halfLeft, windowSeconds: PaceEngine.weekSeconds, now: now)
         XCTAssertEqual(pct, 50.0, accuracy: 0.01)
     }
+
+    func testActiveWindowOvernightAndWeekendBypass() {
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let policy = AutoDragPolicy.forPreset(.nightOwl) // 22:00 -> 08:00, weekends anytime
+
+        // Thursday 2026-12-10 23:30 local -> inside overnight window
+        let night = UsageTelemetry.parseISO8601("2026-12-11T06:30:00Z")! // 23:30 MST
+        XCTAssertTrue(PaceEngine.isWithinActiveWindow(policy: policy, timeZone: tz, now: night))
+
+        // Thursday 2026-12-10 06:00 local -> inside overnight window
+        let early = UsageTelemetry.parseISO8601("2026-12-10T13:00:00Z")! // 06:00 MST
+        XCTAssertTrue(PaceEngine.isWithinActiveWindow(policy: policy, timeZone: tz, now: early))
+
+        // Thursday 2026-12-10 14:00 local -> outside window
+        let afternoon = UsageTelemetry.parseISO8601("2026-12-10T21:00:00Z")! // 14:00 MST
+        XCTAssertFalse(PaceEngine.isWithinActiveWindow(policy: policy, timeZone: tz, now: afternoon))
+        let snap = UsageSnapshot(provider: .claude, burnPct: 10, elapsedPct: 50, source: .localTokenLog, detailLine: "ok")
+        let d = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: ProviderConfig.defaultConfig(for: .claude),
+            usage: snap,
+            now: afternoon,
+            policy: policy,
+            timeZone: tz
+        )
+        XCTAssertFalse(d.canRun)
+        XCTAssertEqual(d.reason, .outsideActiveHours)
+
+        // Saturday 2026-12-12 14:00 local -> allowed via allowWeekendsAnytime
+        let satAfternoon = UsageTelemetry.parseISO8601("2026-12-12T21:00:00Z")!
+        XCTAssertTrue(PaceEngine.isWithinActiveWindow(policy: policy, timeZone: tz, now: satAfternoon))
+    }
+
+    func testEndOfWeekSweepBatteryBackoffAndFiveHourGuard() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var policy = AutoDragPolicy.forPreset(.endOfWeekSweep)
+        policy.maxFiveHourBurnPct = 80.0
+
+        let cfg = ProviderConfig.defaultConfig(for: .codex)
+
+        // Within final 12h of reset and burn 88% (> 85% normal reserve cap, < 94% sweep cap) -> ALLOW via sweep
+        let snapSweep = UsageSnapshot(
+            provider: .codex,
+            burnPct: 88,
+            elapsedPct: 93,
+            resetsAt: now.addingTimeInterval(12 * 3600),
+            source: .liveServerQuota,
+            detailLine: "ok"
+        )
+        let dSweep = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapSweep, now: now, policy: policy)
+        XCTAssertTrue(dSweep.canRun)
+        XCTAssertEqual(dSweep.reason, .endOfWeekSweep)
+
+        // Above endOfWeekMaxBurnPct (94%) -> DEFER
+        let snapSweepMaxed = UsageSnapshot(
+            provider: .codex,
+            burnPct: 95,
+            elapsedPct: 95,
+            resetsAt: now.addingTimeInterval(12 * 3600),
+            source: .liveServerQuota,
+            detailLine: "maxed"
+        )
+        let dMaxed = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapSweepMaxed, now: now, policy: policy)
+        XCTAssertFalse(dMaxed.canRun)
+        XCTAssertEqual(dMaxed.reason, .reserveCapReached)
+
+        // Outside sweep window (> 24h left) -> normal reserve cap applies
+        let snapEarly = UsageSnapshot(
+            provider: .codex,
+            burnPct: 88,
+            elapsedPct: 90,
+            resetsAt: now.addingTimeInterval(36 * 3600),
+            source: .liveServerQuota,
+            detailLine: "early"
+        )
+        let dEarly = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapEarly, now: now, policy: policy)
+        XCTAssertFalse(dEarly.canRun)
+        XCTAssertEqual(dEarly.reason, .reserveCapReached)
+
+        // Battery guard
+        policy.requireACPower = true
+        let snapLow = UsageSnapshot(provider: .codex, burnPct: 10, elapsedPct: 50, fiveHourBurnPct: 20, source: .liveServerQuota, detailLine: "ok")
+        let dBatt = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapLow, now: now, policy: policy, onACPower: false)
+        XCTAssertFalse(dBatt.canRun)
+        XCTAssertEqual(dBatt.reason, .onBatteryPower)
+
+        // Failure backoff
+        let dBackoff = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapLow, now: now, policy: policy, onACPower: true, inFailureBackoff: true)
+        XCTAssertFalse(dBackoff.canRun)
+        XCTAssertEqual(dBackoff.reason, .failureBackoff)
+
+        // Configurable 5h guard (80%)
+        policy.requireACPower = false
+        let snapFiveHour = UsageSnapshot(provider: .codex, burnPct: 10, elapsedPct: 50, fiveHourBurnPct: 81, source: .liveServerQuota, detailLine: "5h")
+        let d5h = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapFiveHour, now: now, policy: policy)
+        XCTAssertFalse(d5h.canRun)
+        XCTAssertEqual(d5h.reason, .fiveHourWindowHot)
+    }
 }

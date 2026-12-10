@@ -26,7 +26,8 @@ let package = Package(
             dependencies: ["LeanLawBarCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI")
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("IOKit")
             ]
         ),
         .testTarget(

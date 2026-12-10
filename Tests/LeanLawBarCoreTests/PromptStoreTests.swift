@@ -43,5 +43,28 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertFalse(rendered.contains("{{shared_rules}}"))
         XCTAssertFalse(rendered.contains("{{advisor_guidance}}"))
         XCTAssertFalse(rendered.contains("{{model_family}}"))
+        XCTAssertFalse(rendered.contains("{{steering_notes}}"))
+    }
+
+    func testSteeringNotesAndDraftPRRender() {
+        var cfg = AppConfig.default()
+        cfg.steeringProfile.steeringDirective = "Focus on corporate dividends and OBCA overlaps."
+        cfg.steeringProfile.focusKeywords = ["dividends", "corporate"]
+        cfg.steeringProfile.openDraftPRsOnly = true
+
+        let assignment = WorkAssignment(
+            kind: .claimAndEncode,
+            blockID: "ita-dividends-integration",
+            blockTitle: "Dividends and integration",
+            reason: "Test",
+            branchName: "rules/ita-dividends-integration"
+        )
+        let plan = ModelRouting.resolveExecutionPlan(for: .claude, assignment: assignment, config: cfg)
+        let rendered = PromptBuilder.buildPrompt(for: assignment, provider: .claude, config: cfg, plan: plan)
+
+        XCTAssertTrue(rendered.contains("Focus on corporate dividends and OBCA overlaps."))
+        XCTAssertTrue(rendered.contains("dividends, corporate"))
+        XCTAssertTrue(rendered.contains("gh pr create --draft"))
+        XCTAssertFalse(rendered.contains("{{steering_notes}}"))
     }
 }

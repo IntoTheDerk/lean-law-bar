@@ -192,6 +192,7 @@ enum AgentRunner {
         worktreePath: String,
         prompt: String,
         logURL: URL,
+        maxRunMinutes: Int = 45,
         handle: ActiveProcessHandle,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> (succeeded: Bool, summary: String) {
@@ -283,7 +284,41 @@ enum AgentRunner {
                 return (false, error.localizedDescription)
             }
 
+            final class TimeoutState: @unchecked Sendable {
+                private let lock = NSLock()
+                private var value = false
+                func markTimedOut() {
+                    lock.lock()
+                    value = true
+                    lock.unlock()
+                }
+                func isTimedOut() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return value
+                }
+            }
+
+            let timeoutState = TimeoutState()
+            let deadline = Date().addingTimeInterval(TimeInterval(max(1, maxRunMinutes) * 60))
+            let watchdog = DispatchWorkItem {
+                while proc.isRunning {
+                    if Date() >= deadline {
+                        timeoutState.markTimedOut()
+                        proc.terminate()
+                        Thread.sleep(forTimeInterval: 0.5)
+                        if proc.isRunning {
+                            kill(proc.processIdentifier, SIGKILL)
+                        }
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
+            }
+            DispatchQueue.global(qos: .utility).async(execute: watchdog)
+
             proc.waitUntilExit()
+            watchdog.cancel()
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
 
@@ -296,8 +331,74 @@ enum AgentRunner {
                 tracker.append(data: remErr, logHandle: logHandle, onLine: onLine)
             }
 
+            if timeoutState.isTimedOut() {
+                return (false, "Timed out after \(maxRunMinutes)m")
+            }
+
             let ok = proc.terminationStatus == 0
             return (ok, tracker.summary(exitCode: proc.terminationStatus))
         }.value
+    }
+
+    static func maintainRepository(
+        repoDirectory: String,
+        worktreesDirectory: URL,
+        activeWorktreePaths: Set<String>
+    ) async {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: repoDirectory) else { return }
+
+        _ = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "fetch", "upstream"],
+            timeoutSeconds: 60
+        )
+
+        let statusRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "status", "--porcelain"],
+            timeoutSeconds: 10
+        )
+        let branchRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
+            timeoutSeconds: 10
+        )
+        if statusRes.succeeded,
+           statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           branchRes.succeeded,
+           branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
+            _ = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
+                timeoutSeconds: 20
+            )
+        }
+
+        // Remove stale inactive worktrees older than 24h
+        if let items = try? fm.contentsOfDirectory(
+            at: worktreesDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let cutoff = Date().addingTimeInterval(-24 * 3600)
+            for wt in items {
+                guard !activeWorktreePaths.contains(wt.path) else { continue }
+                if let vals = try? wt.resourceValues(forKeys: [.contentModificationDateKey]),
+                   let mtime = vals.contentModificationDate,
+                   mtime < cutoff {
+                    _ = await ShellHelper.run(
+                        executable: "git",
+                        arguments: ["-C", repoDirectory, "worktree", "remove", "--force", wt.path],
+                        timeoutSeconds: 15
+                    )
+                }
+            }
+        }
+        _ = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "worktree", "prune"],
+            timeoutSeconds: 15
+        )
     }
 }

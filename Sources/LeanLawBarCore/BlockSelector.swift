@@ -52,12 +52,27 @@ public enum BlockSelector {
         return areas.contains { $0.matches(blockID: blockID) }
     }
 
-    public static func priorityScore(blockID: String, areas: [AreaOfInterest]) -> Int {
-        let inAreaBonus = matchesAreas(blockID, areas: areas) ? 0 : 1000
-        if let idx = corporatePriorityOrder.firstIndex(of: blockID) {
-            return inAreaBonus + idx
-        }
-        return inAreaBonus + 500
+    public static func priorityScore(
+        block: RulesBlock,
+        areas: [AreaOfInterest],
+        steering: SteeringProfile = SteeringProfile()
+    ) -> Int {
+        let inAreaBonus = matchesAreas(block.id, areas: areas) ? 0 : 1000
+        let baseOrder = corporatePriorityOrder.firstIndex(of: block.id) ?? 500
+
+        let actLower = block.act.lowercased()
+        let actBonus = steering.preferredActs.contains(where: { actLower.contains($0.lowercased()) || $0.lowercased().contains(actLower) })
+            && !actLower.isEmpty
+            ? -150 : 0
+
+        let haystack = "\(block.id) \(block.title) \(block.scope ?? "")".lowercased()
+        let keywordHits = steering.focusKeywords
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty && haystack.contains($0) }
+            .count
+        let keywordBonus = -min(3, keywordHits) * 80
+
+        return inAreaBonus + baseOrder + actBonus + keywordBonus
     }
 
     public static func hasVerification(block: RulesBlock, from provider: ProviderID) -> Bool {
@@ -77,28 +92,45 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String>
     ) -> WorkAssignment? {
         let modes = Set(config.enabledWorkModes)
+        let steering = config.steeringProfile
+        let excluded = Set(steering.excludedBlockIDs)
         let userLower = githubUser?.lowercased()
         let doneIDs = Set(blocks.filter { $0.status == "done" }.map(\.id))
 
-        let myOpenPRs = openPRs.filter { pr in
-            guard let userLower else { return false }
-            return pr.authorLogin.lowercased() == userLower
-        }
-        let myOpenClaims = openClaims.filter { claim in
-            guard let userLower else { return false }
-            return claim.authorLogin.lowercased() == userLower
-        }
+        let myOpenPRs = openPRs
+            .filter { pr in
+                guard let userLower else { return false }
+                return pr.authorLogin.lowercased() == userLower
+            }
+            .sorted { lhs, rhs in
+                let lUrgent = lhs.hasFailingChecks || lhs.reviewDecision == "CHANGES_REQUESTED"
+                let rUrgent = rhs.hasFailingChecks || rhs.reviewDecision == "CHANGES_REQUESTED"
+                if lUrgent != rUrgent { return lUrgent && !rUrgent }
+                return (lhs.updatedAt ?? .distantFuture) < (rhs.updatedAt ?? .distantFuture)
+            }
+
+        let myOpenClaims = openClaims
+            .filter { claim in
+                guard let userLower else { return false }
+                return claim.authorLogin.lowercased() == userLower
+            }
+            .sorted { lhs, rhs in
+                (lhs.hoursRemainingInLease() ?? 48.0) < (rhs.hoursRemainingInLease() ?? 48.0)
+            }
 
         // 1. Protect active PRs and claims first (48h lease / feedback window)
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs {
                 let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName) ?? "pr-\(pr.number)"
                 if reservedBlockIDs.contains(blockID) { continue }
+                let urgentNote = (pr.hasFailingChecks || pr.reviewDecision == "CHANGES_REQUESTED")
+                    ? "Urgent PR #\(pr.number) (feedback/CI) — fix first"
+                    : "Active PR #\(pr.number) — check Steward review feedback & CI"
                 return WorkAssignment(
                     kind: .prFeedback,
                     blockID: blockID,
                     blockTitle: pr.title,
-                    reason: "Active PR #\(pr.number) — check Steward review feedback & CI first",
+                    reason: urgentNote,
                     branchName: pr.headRefName.isEmpty ? "pr-\(pr.number)" : pr.headRefName,
                     prNumber: pr.number,
                     existingHeadRef: pr.headRefName
@@ -109,15 +141,20 @@ public enum BlockSelector {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
                 let blockTitle = blocks.first(where: { $0.id == blockID })?.title ?? blockID
+                let leaseStr = claim.hoursRemainingInLease().map { String(format: " (%.0fh left)", $0) } ?? ""
                 return WorkAssignment(
                     kind: .activeClaim,
                     blockID: blockID,
                     blockTitle: blockTitle,
-                    reason: "Active Claim #\(claim.number) — advance encoding & keep 48h lease green",
+                    reason: "Active Claim #\(claim.number)\(leaseStr) — advance encoding & keep 48h lease green",
                     branchName: "rules/\(blockID)-\(provider.rawValue)",
                     claimIssueNumber: claim.number
                 )
             }
+        }
+
+        if steering.workBias == .maintenanceOnly {
+            return nil
         }
 
         // 2. Pinned block if set
@@ -135,6 +172,7 @@ public enum BlockSelector {
             }
             if block.status == "unclaimed",
                modes.contains(.claimAndEncode),
+               steering.allowOpeningNewClaims,
                myOpenClaims.isEmpty,
                !isClaimedOrInReview(blockID: block.id, openClaims: openClaims, openPRs: openPRs),
                block.dependsOn.allSatisfy({ doneIDs.contains($0) }) {
@@ -148,55 +186,60 @@ public enum BlockSelector {
             }
         }
 
-        // 3. Cross-family judging on done blocks (no claim lease needed)
-        if modes.contains(.crossFamilyJudging) {
-            let candidates = blocks
-                .filter { $0.status == "done" }
-                .filter { !reservedBlockIDs.contains($0.id) }
-                .filter { !hasVerification(block: $0, from: provider) }
-                .sorted { lhs, rhs in
-                    let ls = priorityScore(blockID: lhs.id, areas: config.areasOfInterest)
-                    let rs = priorityScore(blockID: rhs.id, areas: config.areasOfInterest)
-                    if ls != rs { return ls < rs }
-                    if lhs.verifications.count != rhs.verifications.count {
-                        return lhs.verifications.count < rhs.verifications.count
-                    }
-                    return lhs.id < rhs.id
-                }
-
-            if let pick = candidates.first {
-                return WorkAssignment(
-                    kind: .crossFamilyJudge,
-                    blockID: pick.id,
-                    blockTitle: pick.title,
-                    reason: "Done block missing \(provider.modelFamily) verification (0 claim lease risk)",
-                    branchName: "judge/\(pick.id)-\(provider.rawValue)"
-                )
+        // 3. Dispatch according to WorkBias
+        if steering.workBias == .encodingHeavy {
+            if let encodePick = pickEncodingCandidate(
+                for: provider,
+                config: config,
+                blocks: blocks,
+                doneIDs: doneIDs,
+                myOpenClaims: myOpenClaims,
+                openClaims: openClaims,
+                openPRs: openPRs,
+                reservedBlockIDs: reservedBlockIDs,
+                excluded: excluded,
+                modes: modes,
+                steering: steering
+            ) {
+                return encodePick
             }
-        }
-
-        // 4. Claim & encode an unclaimed block (1 active claim per contributor)
-        if modes.contains(.claimAndEncode), myOpenClaims.isEmpty {
-            let candidates = blocks
-                .filter { $0.status == "unclaimed" }
-                .filter { !reservedBlockIDs.contains($0.id) }
-                .filter { !isClaimedOrInReview(blockID: $0.id, openClaims: openClaims, openPRs: openPRs) }
-                .filter { $0.dependsOn.allSatisfy { doneIDs.contains($0) } }
-                .sorted { lhs, rhs in
-                    let ls = priorityScore(blockID: lhs.id, areas: config.areasOfInterest)
-                    let rs = priorityScore(blockID: rhs.id, areas: config.areasOfInterest)
-                    if ls != rs { return ls < rs }
-                    return lhs.id < rhs.id
-                }
-
-            if let pick = candidates.first {
-                return WorkAssignment(
-                    kind: .claimAndEncode,
-                    blockID: pick.id,
-                    blockTitle: pick.title,
-                    reason: "Unclaimed block matching your areas of interest (deps met)",
-                    branchName: "rules/\(pick.id)-\(provider.rawValue)"
-                )
+            if let judgePick = pickJudgingCandidate(
+                for: provider,
+                config: config,
+                blocks: blocks,
+                reservedBlockIDs: reservedBlockIDs,
+                excluded: excluded,
+                modes: modes,
+                steering: steering
+            ) {
+                return judgePick
+            }
+        } else {
+            if let judgePick = pickJudgingCandidate(
+                for: provider,
+                config: config,
+                blocks: blocks,
+                reservedBlockIDs: reservedBlockIDs,
+                excluded: excluded,
+                modes: modes,
+                steering: steering
+            ) {
+                return judgePick
+            }
+            if let encodePick = pickEncodingCandidate(
+                for: provider,
+                config: config,
+                blocks: blocks,
+                doneIDs: doneIDs,
+                myOpenClaims: myOpenClaims,
+                openClaims: openClaims,
+                openPRs: openPRs,
+                reservedBlockIDs: reservedBlockIDs,
+                excluded: excluded,
+                modes: modes,
+                steering: steering
+            ) {
+                return encodePick
             }
         }
 
@@ -214,6 +257,83 @@ public enum BlockSelector {
         return nil
     }
 
+    private static func pickJudgingCandidate(
+        for provider: ProviderID,
+        config: AppConfig,
+        blocks: [RulesBlock],
+        reservedBlockIDs: Set<String>,
+        excluded: Set<String>,
+        modes: Set<WorkMode>,
+        steering: SteeringProfile
+    ) -> WorkAssignment? {
+        guard modes.contains(.crossFamilyJudging) else { return nil }
+        let candidates = blocks
+            .filter { $0.status == "done" }
+            .filter { !excluded.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !hasVerification(block: $0, from: provider) }
+            .sorted { lhs, rhs in
+                let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)
+                let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: steering)
+                if ls != rs { return ls < rs }
+                if lhs.verifications.count != rhs.verifications.count {
+                    return lhs.verifications.count < rhs.verifications.count
+                }
+                return lhs.id < rhs.id
+            }
+
+        guard let pick = candidates.first else { return nil }
+        return WorkAssignment(
+            kind: .crossFamilyJudge,
+            blockID: pick.id,
+            blockTitle: pick.title,
+            reason: "Done block missing \(provider.modelFamily) verification (0 claim lease risk)",
+            branchName: "judge/\(pick.id)-\(provider.rawValue)"
+        )
+    }
+
+    private static func pickEncodingCandidate(
+        for provider: ProviderID,
+        config: AppConfig,
+        blocks: [RulesBlock],
+        doneIDs: Set<String>,
+        myOpenClaims: [GitHubClaimInfo],
+        openClaims: [GitHubClaimInfo],
+        openPRs: [GitHubPRInfo],
+        reservedBlockIDs: Set<String>,
+        excluded: Set<String>,
+        modes: Set<WorkMode>,
+        steering: SteeringProfile
+    ) -> WorkAssignment? {
+        guard modes.contains(.claimAndEncode),
+              steering.allowOpeningNewClaims,
+              myOpenClaims.isEmpty else {
+            return nil
+        }
+
+        let candidates = blocks
+            .filter { $0.status == "unclaimed" }
+            .filter { !excluded.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !isClaimedOrInReview(blockID: $0.id, openClaims: openClaims, openPRs: openPRs) }
+            .filter { $0.dependsOn.allSatisfy { doneIDs.contains($0) } }
+            .sorted { lhs, rhs in
+                let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)
+                let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: steering)
+                if ls != rs { return ls < rs }
+                return lhs.id < rhs.id
+            }
+
+        guard let pick = candidates.first else { return nil }
+        return WorkAssignment(
+            kind: .claimAndEncode,
+            blockID: pick.id,
+            blockTitle: pick.title,
+            reason: "Unclaimed block matching your steering & areas (deps met)",
+            branchName: "rules/\(pick.id)-\(provider.rawValue)"
+        )
+    }
+
     public static func suggestedBlocks(
         config: AppConfig,
         blocks: [RulesBlock],
@@ -222,8 +342,10 @@ public enum BlockSelector {
         limit: Int = 6
     ) -> [RulesBlock] {
         let doneIDs = Set(blocks.filter { $0.status == "done" }.map(\.id))
+        let excluded = Set(config.steeringProfile.excludedBlockIDs)
         let sorted = blocks
             .filter { block in
+                if excluded.contains(block.id) { return false }
                 if block.status == "done" { return true }
                 if block.status == "unclaimed" {
                     return !isClaimedOrInReview(blockID: block.id, openClaims: openClaims, openPRs: openPRs)
@@ -232,8 +354,8 @@ public enum BlockSelector {
                 return false
             }
             .sorted { lhs, rhs in
-                let ls = priorityScore(blockID: lhs.id, areas: config.areasOfInterest)
-                let rs = priorityScore(blockID: rhs.id, areas: config.areasOfInterest)
+                let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: config.steeringProfile)
+                let rs = priorityScore(block: rhs, areas: config.areasOfInterest, steering: config.steeringProfile)
                 if ls != rs { return ls < rs }
                 return lhs.id < rhs.id
             }

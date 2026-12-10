@@ -8,6 +8,207 @@ struct SettingsTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                GroupBox("Auto-Drag Rules") {
+                    let policy = controller.config.autoDragPolicy
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Only auto-drag during active hours", isOn: Binding(
+                            get: { policy.onlyRunDuringActiveHours },
+                            set: { val in
+                                controller.updateConfig {
+                                    $0.autoDragPolicy.preset = .custom
+                                    $0.autoDragPolicy.onlyRunDuringActiveHours = val
+                                }
+                            }
+                        ))
+                        .font(.system(size: 11))
+
+                        if policy.onlyRunDuringActiveHours {
+                            HStack(spacing: 8) {
+                                Text("Window:")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { policy.activeStartHour },
+                                    set: { val in
+                                        controller.updateConfig {
+                                            $0.autoDragPolicy.preset = .custom
+                                            $0.autoDragPolicy.activeStartHour = val
+                                        }
+                                    }
+                                )) {
+                                    ForEach(0..<24, id: \.self) { hr in
+                                        Text(String(format: "%02d:00", hr)).tag(hr)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 72)
+
+                                Text("to")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+
+                                Picker("", selection: Binding(
+                                    get: { policy.activeEndHour },
+                                    set: { val in
+                                        controller.updateConfig {
+                                            $0.autoDragPolicy.preset = .custom
+                                            $0.autoDragPolicy.activeEndHour = val
+                                        }
+                                    }
+                                )) {
+                                    ForEach(0..<24, id: \.self) { hr in
+                                        Text(String(format: "%02d:00", hr)).tag(hr)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 72)
+                            }
+
+                            Toggle("Allow anytime on weekends", isOn: Binding(
+                                get: { policy.allowWeekendsAnytime },
+                                set: { val in
+                                    controller.updateConfig {
+                                        $0.autoDragPolicy.preset = .custom
+                                        $0.autoDragPolicy.allowWeekendsAnytime = val
+                                    }
+                                }
+                            ))
+                            .font(.system(size: 10.5))
+                        }
+
+                        Toggle("End-of-week sweep (soak expiring quota)", isOn: Binding(
+                            get: { policy.endOfWeekSweepEnabled },
+                            set: { val in
+                                controller.updateConfig {
+                                    $0.autoDragPolicy.preset = .custom
+                                    $0.autoDragPolicy.endOfWeekSweepEnabled = val
+                                }
+                            }
+                        ))
+                        .font(.system(size: 11))
+
+                        if policy.endOfWeekSweepEnabled {
+                            HStack(spacing: 8) {
+                                Text("Final")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { policy.endOfWeekSweepHours },
+                                    set: { val in
+                                        controller.updateConfig {
+                                            $0.autoDragPolicy.preset = .custom
+                                            $0.autoDragPolicy.endOfWeekSweepHours = val
+                                        }
+                                    }
+                                )) {
+                                    Text("12h").tag(12)
+                                    Text("24h").tag(24)
+                                    Text("36h").tag(36)
+                                    Text("48h").tag(48)
+                                }
+                                .labelsHidden()
+                                .frame(width: 68)
+
+                                Text("up to")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+
+                                Picker("", selection: Binding(
+                                    get: { Int(policy.endOfWeekMaxBurnPct) },
+                                    set: { val in
+                                        controller.updateConfig {
+                                            $0.autoDragPolicy.preset = .custom
+                                            $0.autoDragPolicy.endOfWeekMaxBurnPct = Double(val)
+                                        }
+                                    }
+                                )) {
+                                    Text("90%").tag(90)
+                                    Text("92%").tag(92)
+                                    Text("95%").tag(95)
+                                }
+                                .labelsHidden()
+                                .frame(width: 68)
+                            }
+                        }
+
+                        HStack {
+                            Text("5h window guard")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Stepper(
+                                "\(Int(policy.maxFiveHourBurnPct))%",
+                                value: Binding(
+                                    get: { policy.maxFiveHourBurnPct },
+                                    set: { val in
+                                        controller.updateConfig {
+                                            $0.autoDragPolicy.preset = .custom
+                                            $0.autoDragPolicy.maxFiveHourBurnPct = val
+                                        }
+                                    }
+                                ),
+                                in: 60...95,
+                                step: 5
+                            )
+                            .font(.system(size: 10.5))
+                        }
+
+                        HStack {
+                            Text("Chain cooldown")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { policy.chainDelayMinutes },
+                                set: { val in
+                                    controller.updateConfig {
+                                        $0.autoDragPolicy.preset = .custom
+                                        $0.autoDragPolicy.chainDelayMinutes = val
+                                    }
+                                }
+                            )) {
+                                Text("5 min").tag(5)
+                                Text("10 min").tag(10)
+                                Text("15 min").tag(15)
+                                Text("30 min").tag(30)
+                            }
+                            .labelsHidden()
+                            .frame(width: 90)
+                        }
+
+                        HStack {
+                            Text("Max run timeout")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { policy.maxRunMinutes },
+                                set: { val in controller.updateConfig { $0.autoDragPolicy.maxRunMinutes = val } }
+                            )) {
+                                Text("30 min").tag(30)
+                                Text("45 min").tag(45)
+                                Text("60 min").tag(60)
+                                Text("90 min").tag(90)
+                            }
+                            .labelsHidden()
+                            .frame(width: 90)
+                        }
+
+                        Toggle("Require AC power (pause on battery)", isOn: Binding(
+                            get: { policy.requireACPower },
+                            set: { val in controller.updateConfig { $0.autoDragPolicy.requireACPower = val } }
+                        ))
+                        .font(.system(size: 11))
+
+                        Toggle("Auto-sync upstream/main & prune old worktrees", isOn: Binding(
+                            get: { policy.autoMaintainRepo },
+                            set: { val in controller.updateConfig { $0.autoDragPolicy.autoMaintainRepo = val } }
+                        ))
+                        .font(.system(size: 11))
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 GroupBox("Scheduler & Startup") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

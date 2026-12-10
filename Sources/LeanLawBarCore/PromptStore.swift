@@ -86,6 +86,7 @@ public final class PromptStore {
             - Ensure `$HOME/.elan/bin` is on `PATH` when invoking `lake` or `lean`.
             - NEVER add AI attribution (`Co-Authored-By:` or `Generated with ...`) to git commits or PR trailers; record model family/version only inside `docs/rules-blocks.json` and `verifications/` as required by the project.
             - Efficiency rule: run deterministic checks (`check_golden.py`, `check_counts.py`, `accounting.py`, `comparators.py`, `boundary.py`, `lake`) before escalating ambiguity.
+            {{steering_notes}}
             """
 
         case .crossFamilyJudge:

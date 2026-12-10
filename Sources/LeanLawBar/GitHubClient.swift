@@ -22,11 +22,19 @@ enum GitHubClient {
         let url: String?
     }
 
+    private struct GHRollupItem: Decodable {
+        let conclusion: String?
+        let state: String?
+        let status: String?
+    }
+
     private struct GHPRItem: Decodable {
         let number: Int
         let title: String
         let author: GHAuthor?
         let headRefName: String?
+        let reviewDecision: String?
+        let statusCheckRollup: [GHRollupItem]?
         let updatedAt: String?
         let url: String?
     }
@@ -84,21 +92,27 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,updatedAt,url"
+                "--json", "number,title,author,headRefName,reviewDecision,statusCheckRollup,updatedAt,url"
             ],
             timeoutSeconds: 15
         )
         var prs: [GitHubPRInfo] = []
         if prsRes.succeeded, let data = prsRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHPRItem].self, from: data) {
-            prs = decoded.map {
-                GitHubPRInfo(
-                    number: $0.number,
-                    title: $0.title,
-                    authorLogin: $0.author?.login ?? "",
-                    headRefName: $0.headRefName ?? "",
-                    updatedAt: UsageTelemetry.parseISO8601($0.updatedAt),
-                    url: $0.url ?? ""
+            prs = decoded.map { item in
+                let failing = (item.statusCheckRollup ?? []).contains { check in
+                    let c = (check.conclusion ?? check.state ?? "").uppercased()
+                    return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT"
+                }
+                return GitHubPRInfo(
+                    number: item.number,
+                    title: item.title,
+                    authorLogin: item.author?.login ?? "",
+                    headRefName: item.headRefName ?? "",
+                    reviewDecision: item.reviewDecision,
+                    hasFailingChecks: failing,
+                    updatedAt: UsageTelemetry.parseISO8601(item.updatedAt),
+                    url: item.url ?? ""
                 )
             }
         }

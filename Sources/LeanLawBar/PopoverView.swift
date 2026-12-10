@@ -154,14 +154,26 @@ struct PopoverView: View {
             }
 
             ForEach(controller.myOpenClaims) { claim in
+                let hrs = claim.hoursRemainingInLease()
+                let urgent = (hrs ?? 48.0) < 18.0
                 HStack(spacing: 8) {
                     Image(systemName: "clock.badge.exclamationmark")
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(urgent ? .orange : .blue)
                         .font(.system(size: 12))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Active Claim #\(claim.number): \(claim.blockID ?? claim.title)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text("Claim #\(claim.number): \(claim.blockID ?? claim.title)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                            if let hrs {
+                                Text(String(format: "%.0fh left", hrs))
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background((urgent ? Color.orange : Color.blue).opacity(0.16), in: Capsule())
+                                    .foregroundStyle(urgent ? .orange : .blue)
+                            }
+                        }
                         Text("48h inactivity lease — prioritized automatically before new claims")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
@@ -175,18 +187,27 @@ struct PopoverView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .background((urgent ? Color.orange : Color.blue).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
 
             if !controller.myOpenPRs.isEmpty {
+                let urgentPR = controller.myOpenPRs.first(where: { $0.hasFailingChecks || $0.reviewDecision == "CHANGES_REQUESTED" })
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.pull")
-                        .foregroundStyle(.purple)
+                        .foregroundStyle(urgentPR != nil ? .red : .purple)
                         .font(.system(size: 12))
                     Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
                         .font(.system(size: 11, weight: .medium))
+                    if let urgentPR {
+                        Text(urgentPR.hasFailingChecks ? "CI Failing" : "Changes Requested")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.red.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.red)
+                    }
                     Spacer()
-                    if let url = controller.myOpenPRs.first?.url, !url.isEmpty {
+                    if let url = (urgentPR ?? controller.myOpenPRs.first)?.url, !url.isEmpty {
                         Button("View") { controller.openURL(url) }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -194,7 +215,7 @@ struct PopoverView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.purple.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .background((urgentPR != nil ? Color.red : Color.purple).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.horizontal, 14)
@@ -208,6 +229,8 @@ private struct OverviewTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                AutoDragPresetBar(controller: controller)
+
                 ForEach(ProviderID.allCases) { provider in
                     ProviderCardView(controller: controller, provider: provider)
                 }
@@ -244,6 +267,12 @@ private struct OverviewTabView: View {
                                     Spacer()
                                     Button(controller.config.pinnedBlockID == block.id ? "Pinned" : "Pin") {
                                         controller.pinBlock(controller.config.pinnedBlockID == block.id ? nil : block.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button("Skip") {
+                                        controller.toggleExcludedBlock(block.id)
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
@@ -457,15 +486,73 @@ private struct ProviderCardView: View {
     private func decisionColor(_ decision: PaceDecision?) -> Color {
         guard let decision else { return .secondary }
         if decision.canRun {
+            if decision.reason == .endOfWeekSweep { return .teal }
             return decision.overrideActive ? .blue : .green
         }
         switch decision.reason {
-        case .reserveCapReached, .fiveHourWindowHot:
+        case .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
             return .red
         case .aheadOfWeeklyPace:
             return .orange
         default:
             return .secondary
         }
+    }
+}
+
+private struct AutoDragPresetBar: View {
+    @ObservedObject var controller: AppController
+
+    var body: some View {
+        let policy = controller.config.autoDragPolicy
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(controller.config.masterEnabled ? Color.accentColor : .secondary)
+                    .font(.system(size: 13))
+
+                Text("Auto-Drag")
+                    .font(.system(size: 11.5, weight: .semibold))
+
+                Picker("", selection: Binding(
+                    get: { policy.preset },
+                    set: { controller.applyAutoDragPreset($0) }
+                )) {
+                    ForEach(AutoDragPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 150)
+
+                Spacer()
+
+                Text(statusPillText(policy: policy))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((controller.config.masterEnabled ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                    .foregroundStyle(controller.config.masterEnabled ? .green : .secondary)
+            }
+
+            Text("\(policy.preset.subtitle) · Bias: \(controller.config.steeringProfile.workBias.displayName)")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+    }
+
+    private func statusPillText(policy: AutoDragPolicy) -> String {
+        if !controller.config.masterEnabled {
+            return "Paused"
+        }
+        if policy.onlyRunDuringActiveHours {
+            return String(format: "Active %02d:00–%02d:00", policy.activeStartHour, policy.activeEndHour)
+        }
+        return "Every \(policy.chainDelayMinutes)m"
     }
 }

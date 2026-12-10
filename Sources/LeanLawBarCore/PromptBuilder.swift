@@ -59,6 +59,7 @@ public enum PromptBuilder {
         let jurisdictionsText = config.selectedJurisdictions.map(\.displayName).joined(separator: ", ")
 
         let sharedRaw = promptStore.template(for: .sharedRules)
+        let steeringNotes = buildSteeringNotes(config: config)
         let sharedRendered = substitute(
             sharedRaw,
             assignment: assignment,
@@ -66,7 +67,8 @@ public enum PromptBuilder {
             areasText: areasText.isEmpty ? "All" : areasText,
             jurisdictionsText: jurisdictionsText,
             sharedRules: "",
-            advisorGuidance: ""
+            advisorGuidance: "",
+            steeringNotes: steeringNotes
         )
 
         let advisorGuidance = buildAdvisorGuidance(provider: provider, config: config, plan: plan)
@@ -79,7 +81,8 @@ public enum PromptBuilder {
             areasText: areasText.isEmpty ? "All" : areasText,
             jurisdictionsText: jurisdictionsText,
             sharedRules: sharedRendered,
-            advisorGuidance: advisorGuidance
+            advisorGuidance: advisorGuidance,
+            steeringNotes: steeringNotes
         )
     }
 
@@ -124,6 +127,26 @@ public enum PromptBuilder {
         }
     }
 
+    private static func buildSteeringNotes(config: AppConfig) -> String {
+        let s = config.steeringProfile
+        var lines: [String] = []
+        let dir = s.steeringDirective.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !dir.isEmpty {
+            lines.append("- Steering directive: \(dir)")
+        }
+        let kws = s.focusKeywords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !kws.isEmpty {
+            lines.append("- Focus keywords: \(kws.joined(separator: ", "))")
+        }
+        if !s.preferredActs.isEmpty {
+            lines.append("- Preferred Acts: \(s.preferredActs.joined(separator: ", "))")
+        }
+        if s.openDraftPRsOnly {
+            lines.append("- Pull requests MUST be opened as drafts (`gh pr create --draft`).")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private static func substitute(
         _ text: String,
         assignment: WorkAssignment,
@@ -131,7 +154,8 @@ public enum PromptBuilder {
         areasText: String,
         jurisdictionsText: String,
         sharedRules: String,
-        advisorGuidance: String
+        advisorGuidance: String,
+        steeringNotes: String
     ) -> String {
         text
             .replacingOccurrences(of: "{{block_id}}", with: assignment.blockID)
@@ -144,5 +168,6 @@ public enum PromptBuilder {
             .replacingOccurrences(of: "{{jurisdictions}}", with: jurisdictionsText)
             .replacingOccurrences(of: "{{shared_rules}}", with: sharedRules)
             .replacingOccurrences(of: "{{advisor_guidance}}", with: advisorGuidance)
+            .replacingOccurrences(of: "{{steering_notes}}", with: steeringNotes)
     }
 }

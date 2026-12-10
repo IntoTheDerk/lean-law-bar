@@ -28,6 +28,13 @@ LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resu
     - Routes **cross-family judging** (`done` blocks) only to model families that have not yet verified that block (`Anthropic Claude`, `Google Gemini`, `OpenAI Codex`), with no claim lease required.
     - Never holds more than one active `Claim: <block-id>` per contributor at a time when encoding unclaimed blocks.
 
+- **Passive End-to-End Autopilot & Auto-Drag Presets**
+  - Switch between **Steady Pace**, **End-of-Week Sweep** (soaks up expiring weekly quota in the final 24h), **Night Owl** (`22:00–08:00` & weekends), **Continuous Drain**, or **Custom** rules.
+  - Built-in passive safety guards: configurable 5-hour burst ceiling, per-run watchdog timeout, failure backoff cooldown, optional AC-power requirement, parallel multi-provider dispatch, and hourly `upstream/main` sync + stale worktree cleanup.
+
+- **Steering & Settings of Interest (`Work` tab)**
+  - Set **Work Bias** (`Balanced`, `Judging First`, `Encoding First`, `Maintenance Only`), **Preferred Acts**, comma-separated **Focus Keywords**, block exclusions, draft-PR / auto-claim toggles, and a custom **Steering Directive** injected into every run.
+
 - **Model Preferences, Orchestrators & Advisors (`Models` tab)**
   - Choose one-click **Efficiency Presets** (**Balanced**, **Quota Saver**, **Max Rigor**, or **Custom**).
   - Select live models from `agy models` (including `gemini-pro-orchestrator-neon` / `argon`), Claude aliases/models (`sonnet`, `opus`, `haiku`), and Codex models + reasoning effort (`low`–`max`).

@@ -3,10 +3,112 @@ import SwiftUI
 
 struct WorkTabView: View {
     @ObservedObject var controller: AppController
+    @State private var keywordsDraft: String = ""
+    @State private var directiveDraft: String = ""
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                GroupBox("Steering & Directives") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Work bias")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { controller.config.steeringProfile.workBias },
+                                set: { bias in controller.updateConfig { $0.steeringProfile.workBias = bias } }
+                            )) {
+                                ForEach(WorkBias.allCases) { bias in
+                                    Text(bias.displayName).tag(bias)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 210)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Steering directive (injected into every run)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            TextEditor(text: $directiveDraft)
+                                .font(.system(size: 10.5))
+                                .frame(height: 54)
+                                .padding(3)
+                                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.1)))
+                                .onChange(of: directiveDraft) { newVal in
+                                    if newVal != controller.config.steeringProfile.steeringDirective {
+                                        controller.updateConfig { $0.steeringProfile.steeringDirective = newVal }
+                                    }
+                                }
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Focus keywords (comma-separated priority boost)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            TextField("corporate, dividend, business, securities", text: $keywordsDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10.5))
+                                .onSubmit {
+                                    controller.updateFocusKeywords(keywordsDraft)
+                                }
+                                .onChange(of: keywordsDraft) { newVal in
+                                    controller.updateFocusKeywords(newVal)
+                                }
+                        }
+
+                        Toggle("Allow opening new Claim issues automatically", isOn: Binding(
+                            get: { controller.config.steeringProfile.allowOpeningNewClaims },
+                            set: { val in controller.updateConfig { $0.steeringProfile.allowOpeningNewClaims = val } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+
+                        Toggle("Open Pull Requests as Drafts (--draft)", isOn: Binding(
+                            get: { controller.config.steeringProfile.openDraftPRsOnly },
+                            set: { val in controller.updateConfig { $0.steeringProfile.openDraftPRsOnly = val } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Preferred Acts")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            ForEach(SteeringProfile.availableActs, id: \.self) { act in
+                                Toggle(act, isOn: Binding(
+                                    get: { controller.config.steeringProfile.preferredActs.contains(act) },
+                                    set: { _ in controller.togglePreferredAct(act) }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 10.5))
+                            }
+                        }
+
+                        if !controller.config.steeringProfile.excludedBlockIDs.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Skipped blocks (click to restore)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(controller.config.steeringProfile.excludedBlockIDs, id: \.self) { bid in
+                                            Button("\(bid) ×") {
+                                                controller.toggleExcludedBlock(bid)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 GroupBox("Jurisdictions") {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(JurisdictionID.allCases) { jurisdiction in
@@ -132,6 +234,10 @@ struct WorkTabView: View {
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
+        }
+        .onAppear {
+            directiveDraft = controller.config.steeringProfile.steeringDirective
+            keywordsDraft = controller.config.steeringProfile.focusKeywords.joined(separator: ", ")
         }
     }
 
