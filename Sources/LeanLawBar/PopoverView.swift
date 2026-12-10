@@ -250,19 +250,22 @@ struct PopoverView: View {
     }
 
     private var headerSubtitle: String {
+        let cpu = Int(round(controller.hostMetrics.cpuUsagePct))
+        let cpuBudget = Int(round(controller.config.maxHostCPUPct))
         if !controller.activeRuns.isEmpty {
             let summary = controller.activeRunSummaryText
             if controller.concurrencyPlan.isDraining {
-                return "Running \(controller.activeRuns.count) (draining → \(controller.concurrencyPlan.effectiveGlobalTarget)): \(summary)"
+                return "Running \(controller.activeRuns.count) (→ \(controller.concurrencyPlan.effectiveGlobalTarget)) · CPU \(cpu)% · \(summary)"
             }
-            return controller.activeRuns.count > 1
-                ? "Running \(controller.activeRuns.count): \(summary)"
-                : "Running: \(summary)"
+            return "Running \(controller.activeRuns.count)/\(controller.concurrencyPlan.effectiveGlobalTarget) · CPU \(cpu)% · \(summary)"
         }
         if controller.config.masterEnabled {
-            return "Hub active · every \(controller.config.runIntervalMinutes)m"
+            if controller.concurrencyPlan.hostThrottled {
+                return "Armed · paused (CPU \(cpu)% / \(cpuBudget)% max)"
+            }
+            return "Armed · CPU \(cpu)% · every \(controller.config.runIntervalMinutes)m"
         }
-        return "Hub paused · 0 token burn"
+        return "Hub paused · CPU \(cpu)% · 0 token burn"
     }
 
     private var primaryTabBar: some View {
@@ -897,6 +900,25 @@ private struct AutoDragAndActivityCard: View {
 
                 liveConcurrencyRow
 
+                if let idleMsg = controller.idleStatusExplanation {
+                    HStack(spacing: 5) {
+                        Image(systemName: controller.concurrencyPlan.hostThrottled ? "gauge.with.dots.needle.67percent" : "clock")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(controller.concurrencyPlan.hostThrottled ? BrandTheme.amberText : BrandTheme.inkSoft)
+                        Text(idleMsg)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(controller.concurrencyPlan.hostThrottled ? BrandTheme.amberText : BrandTheme.inkSoft)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        controller.concurrencyPlan.hostThrottled ? BrandTheme.amberBg : BrandTheme.surface,
+                        in: RoundedRectangle(cornerRadius: 5)
+                    )
+                }
+
                 Rectangle()
                     .fill(BrandTheme.line)
                     .frame(height: 1)
@@ -1030,8 +1052,9 @@ private struct AutoDragAndActivityCard: View {
 
     @ViewBuilder
     private func concurrencyStatusTail(plan: ConcurrencyPlan) -> some View {
-        if plan.isDraining {
-            HStack(spacing: 4) {
+        HStack(spacing: 4) {
+            hostCPUBudgetBadge(plan: plan)
+            if plan.isDraining {
                 BrandPill(
                     text: "Draining → \(plan.effectiveGlobalTarget)",
                     foreground: BrandTheme.amberText,
@@ -1044,21 +1067,43 @@ private struct AutoDragAndActivityCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .help("Checkpoint worktrees & stop excess draining runs now")
+            } else if controller.config.autoScaleConcurrency && plan.effectiveGlobalTarget < controller.config.maxConcurrentProviders && controller.config.masterEnabled {
+                Text("Target \(plan.effectiveGlobalTarget)")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(BrandTheme.inkSoft)
             }
-        } else if plan.hostThrottled {
-            BrandPill(
-                text: "CPU Guard",
-                foreground: BrandTheme.amberText,
-                background: BrandTheme.amberBg,
-                border: BrandTheme.amberFill.opacity(0.32)
-            )
-            .help(plan.hostLoadReason ?? "Host CPU load high — pausing new spawns until load drops")
-        } else if controller.config.autoScaleConcurrency && plan.effectiveGlobalTarget < controller.config.maxConcurrentProviders && controller.config.masterEnabled {
-            Text("Target \(plan.effectiveGlobalTarget)")
-                .font(.system(size: 9.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(BrandTheme.inkSoft)
         }
+    }
+
+    private func hostCPUBudgetBadge(plan: ConcurrencyPlan) -> some View {
+        let cpu = Int(round(controller.hostMetrics.cpuUsagePct))
+        let budget = Int(round(controller.config.maxHostCPUPct))
+        let ram = Int(round(controller.hostMetrics.memoryUsedPct))
+        let fg: Color
+        let bg: Color
+        let border: Color
+        switch plan.hostThrottleLevel {
+        case .critical:
+            fg = BrandTheme.crimsonBadgeText
+            bg = BrandTheme.crimsonFaint
+            border = BrandTheme.crimson.opacity(0.32)
+        case .soft:
+            fg = BrandTheme.amberText
+            bg = BrandTheme.amberBg
+            border = BrandTheme.amberFill.opacity(0.32)
+        case .none:
+            fg = BrandTheme.inkSoft
+            bg = BrandTheme.surface
+            border = BrandTheme.line
+        }
+        return BrandPill(
+            text: "CPU \(cpu)/\(budget)%",
+            foreground: fg,
+            background: bg,
+            border: border
+        )
+        .help(plan.hostLoadReason ?? "Host: CPU \(cpu)% (budget \(budget)%) · RAM \(ram)% (\(controller.hostMetrics.memoryPressureLabel))")
     }
 
     private func statusPill(policy: AutoDragPolicy) -> some View {
@@ -1229,13 +1274,19 @@ private struct ProviderCardView: View {
             ForEach(providerRuns) { activeRun in
                 let isDraining = controller.isRunDraining(activeRun.id)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         ProgressView()
                             .controlSize(.small)
                         Text("\(activeRun.assignment.kind.label): \(activeRun.assignment.blockID)")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(BrandTheme.ink)
                             .lineLimit(1)
+                        BrandPill(
+                            text: activeRun.waitingOnLakeLock ? "Lake Wait" : activeRun.currentPhase,
+                            foreground: activeRun.waitingOnLakeLock ? BrandTheme.amberText : BrandTheme.overrideBlue,
+                            background: activeRun.waitingOnLakeLock ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.12),
+                            border: (activeRun.waitingOnLakeLock ? BrandTheme.amberFill : BrandTheme.overrideBlue).opacity(0.28)
+                        )
                         if isDraining {
                             BrandPill(
                                 text: "Draining",
@@ -1245,6 +1296,12 @@ private struct ProviderCardView: View {
                             )
                         }
                         Spacer(minLength: 4)
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(activeRun.startedAt)))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.inkSoft)
+                        }
                         if isDraining {
                             Button("Save & Stop") {
                                 controller.checkpointAndStopRun(id: activeRun.id)
@@ -1265,10 +1322,19 @@ private struct ProviderCardView: View {
                         .tint(BrandTheme.crimsonFill)
                         .controlSize(.mini)
                     }
-                    Text(activeRun.lastOutputLine)
-                        .font(.system(size: 10))
-                        .foregroundStyle(BrandTheme.inkSoft)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(activeRun.lastOutputLine)
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if activeRun.changedFilesCount > 0 || activeRun.commitsAhead > 0 {
+                            Text("\(activeRun.changedFilesCount)f · +\(activeRun.commitsAhead)c")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.emeraldText)
+                        }
+                    }
                 }
                 .padding(8)
                 .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))

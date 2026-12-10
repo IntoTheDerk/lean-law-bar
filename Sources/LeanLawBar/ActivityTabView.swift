@@ -122,7 +122,13 @@ struct ActivityTabView: View {
     private func inProgressSection(summary: ActivitySummary) -> some View {
         BrandCard("In Progress", padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
-                if controller.activeRuns.isEmpty
+                if let idleMsg = controller.idleStatusExplanation {
+                    Text(idleMsg)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(controller.concurrencyPlan.hostThrottled ? BrandTheme.amberText : BrandTheme.inkSoft)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
+                } else if controller.activeRuns.isEmpty
                     && controller.myOpenPRs.isEmpty
                     && controller.myOpenClaims.isEmpty
                     && controller.localWorktrees.isEmpty
@@ -173,6 +179,12 @@ struct ActivityTabView: View {
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(1)
+                            BrandPill(
+                                text: run.waitingOnLakeLock ? "Lake Wait" : run.currentPhase,
+                                foreground: run.waitingOnLakeLock ? BrandTheme.amberText : BrandTheme.overrideBlue,
+                                background: run.waitingOnLakeLock ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.12),
+                                border: (run.waitingOnLakeLock ? BrandTheme.amberFill : BrandTheme.overrideBlue).opacity(0.28)
+                            )
                             if isDraining {
                                 BrandPill(
                                     text: "Draining",
@@ -206,10 +218,19 @@ struct ActivityTabView: View {
                             .tint(BrandTheme.crimsonFill)
                             .controlSize(.mini)
                         }
-                        Text(run.lastOutputLine)
-                            .font(.system(size: 10))
-                            .foregroundStyle(BrandTheme.inkSoft)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(run.lastOutputLine)
+                                .font(.system(size: 10))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                                .lineLimit(1)
+                            Spacer()
+                            if run.changedFilesCount > 0 || run.commitsAhead > 0 {
+                                Text("\(run.changedFilesCount) files · +\(run.commitsAhead) commits")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(BrandTheme.emeraldText)
+                            }
+                        }
                     }
                     .padding(8)
                     .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))

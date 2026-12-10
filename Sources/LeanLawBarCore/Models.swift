@@ -1280,6 +1280,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var maxConcurrentProviders: Int
     public var autoScaleConcurrency: Bool
     public var hostLoadGuardEnabled: Bool
+    public var maxHostCPUPct: Double
+    public var maxHostMemoryPct: Double
     public var maxConcurrentLakeBuilds: Int
     public var repoDirectory: String
     public var selectedJurisdictions: [JurisdictionID]
@@ -1305,6 +1307,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case maxConcurrentProviders
         case autoScaleConcurrency
         case hostLoadGuardEnabled
+        case maxHostCPUPct
+        case maxHostMemoryPct
         case maxConcurrentLakeBuilds
         case repoDirectory
         case selectedJurisdictions
@@ -1342,6 +1346,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
             maxConcurrentProviders: 1,
             autoScaleConcurrency: true,
             hostLoadGuardEnabled: true,
+            maxHostCPUPct: 75.0,
+            maxHostMemoryPct: 85.0,
             maxConcurrentLakeBuilds: 1,
             repoDirectory: defaultRepoDirectory(fileManager: fileManager),
             selectedJurisdictions: [.federal],
@@ -1375,6 +1381,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         maxConcurrentProviders: Int = 1,
         autoScaleConcurrency: Bool = true,
         hostLoadGuardEnabled: Bool = true,
+        maxHostCPUPct: Double = 75.0,
+        maxHostMemoryPct: Double = 85.0,
         maxConcurrentLakeBuilds: Int = 1,
         repoDirectory: String = AppConfig.defaultRepoDirectory(),
         selectedJurisdictions: [JurisdictionID] = [.federal],
@@ -1399,6 +1407,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.maxConcurrentProviders = min(12, max(1, maxConcurrentProviders))
         self.autoScaleConcurrency = autoScaleConcurrency
         self.hostLoadGuardEnabled = hostLoadGuardEnabled
+        self.maxHostCPUPct = min(95.0, max(40.0, maxHostCPUPct))
+        self.maxHostMemoryPct = min(95.0, max(60.0, maxHostMemoryPct))
         self.maxConcurrentLakeBuilds = min(4, max(1, maxConcurrentLakeBuilds))
         self.repoDirectory = repoDirectory
         self.selectedJurisdictions = selectedJurisdictions.isEmpty ? [.federal] : selectedJurisdictions
@@ -1432,6 +1442,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.maxConcurrentProviders = min(12, max(1, rawConcurrent))
         self.autoScaleConcurrency = try c.decodeIfPresent(Bool.self, forKey: .autoScaleConcurrency) ?? true
         self.hostLoadGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .hostLoadGuardEnabled) ?? true
+        let rawCPUBudget = try c.decodeIfPresent(Double.self, forKey: .maxHostCPUPct) ?? 75.0
+        self.maxHostCPUPct = min(95.0, max(40.0, rawCPUBudget))
+        let rawMemBudget = try c.decodeIfPresent(Double.self, forKey: .maxHostMemoryPct) ?? 85.0
+        self.maxHostMemoryPct = min(95.0, max(60.0, rawMemBudget))
         let rawLake = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentLakeBuilds) ?? 1
         self.maxConcurrentLakeBuilds = min(4, max(1, rawLake))
         self.repoDirectory = try c.decodeIfPresent(String.self, forKey: .repoDirectory) ?? AppConfig.defaultRepoDirectory()
@@ -1473,6 +1487,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         var copy = self
         copy.runIntervalMinutes = min(240, max(5, copy.runIntervalMinutes))
         copy.maxConcurrentProviders = min(12, max(1, copy.maxConcurrentProviders))
+        copy.maxHostCPUPct = min(95.0, max(40.0, copy.maxHostCPUPct))
+        copy.maxHostMemoryPct = min(95.0, max(60.0, copy.maxHostMemoryPct))
         copy.maxConcurrentLakeBuilds = min(4, max(1, copy.maxConcurrentLakeBuilds))
         if copy.selectedJurisdictions.isEmpty {
             copy.selectedJurisdictions = [.federal]

@@ -3,7 +3,14 @@ import LeanLawBarCore
 import XCTest
 
 final class ConcurrencyGovernorTests: XCTestCase {
-    private let healthyHost = HostLoadSnapshot(loadAvg1m: 2.0, logicalCores: 18, physicalMemoryGB: 64)
+    private let healthyHost = HostLoadSnapshot(
+        loadAvg1m: 2.0,
+        logicalCores: 18,
+        physicalMemoryGB: 64,
+        cpuUsagePct: 14.0,
+        memoryUsedPct: 48.0,
+        memoryPressureLevel: 1
+    )
 
     func testAutoScaleRampsUpBehindPaceAndCapsAtMaxSlots() {
         var cfg = ProviderConfig.defaultConfig(for: .gemini)
@@ -155,37 +162,184 @@ final class ConcurrencyGovernorTests: XCTestCase {
         XCTAssertEqual(res.target, 3)
     }
 
-    func testHostLoadGuardPausesNewSpawnsWithoutDrainingActiveRuns() {
+    func testHighLoadAvgWithLowCPUDoesNotFalseThrottle() {
         var config = AppConfig.default()
         config.masterEnabled = true
         config.maxConcurrentProviders = 4
         config.hostLoadGuardEnabled = true
+        config.maxHostCPUPct = 75.0
         config.providers[.gemini]?.enabled = true
         config.providers[.gemini]?.maxConcurrentRuns = 4
 
         let snap = UsageSnapshot(provider: .gemini, burnPct: 10, elapsedPct: 60, source: .liveServerQuota, detailLine: "ok")
         let decision = PaceEngine.evaluate(masterEnabled: true, providerConfig: config.providers[.gemini]!, usage: snap)
 
-        let busyHost = HostLoadSnapshot(loadAvg1m: 18.0, logicalCores: 18, physicalMemoryGB: 64)
-        let run1 = ActiveRunDescriptor(id: UUID(), provider: .gemini, startedAt: Date().addingTimeInterval(-120))
+        // Sleeping Electron threads inflate loadAvg1m to 18.35 while real CPU is only 15% and RAM is 68%
+        let sleepyHighLoadHost = HostLoadSnapshot(
+            loadAvg1m: 18.35,
+            logicalCores: 18,
+            physicalMemoryGB: 64,
+            cpuUsagePct: 15.0,
+            memoryUsedPct: 68.0,
+            memoryPressureLevel: 1
+        )
         let plan = ConcurrencyGovernor.evaluate(
             config: config,
             usageSnapshots: [.gemini: snap],
             paceDecisions: [.gemini: decision],
-            hostMetrics: busyHost,
-            activeRuns: [run1]
+            hostMetrics: sleepyHighLoadHost,
+            activeRuns: []
         )
 
-        XCTAssertTrue(plan.hostThrottled)
-        XCTAssertNotNil(plan.hostLoadReason)
-        XCTAssertFalse(plan.isDraining)
+        XCTAssertEqual(plan.hostThrottleLevel, .none)
+        XCTAssertFalse(plan.hostThrottled)
+        XCTAssertNil(plan.hostLoadReason)
 
         let planned = ConcurrencyGovernor.planLaunches(
             plan: plan,
             pendingStartsByProvider: [:],
             cooldownReadyProviders: Set(ProviderID.allCases)
         )
-        XCTAssertTrue(planned.isEmpty)
+        XCTAssertEqual(planned[.gemini], 4)
+    }
+
+    func testSoftAndCriticalCPUThrottlesStepDownIntelligently() {
+        var config = AppConfig.default()
+        config.masterEnabled = true
+        config.maxConcurrentProviders = 4
+        config.hostLoadGuardEnabled = true
+        config.maxHostCPUPct = 75.0
+        config.providers[.gemini]?.enabled = true
+        config.providers[.gemini]?.maxConcurrentRuns = 4
+
+        let snap = UsageSnapshot(provider: .gemini, burnPct: 10, elapsedPct: 60, source: .liveServerQuota, detailLine: "ok")
+        let decision = PaceEngine.evaluate(masterEnabled: true, providerConfig: config.providers[.gemini]!, usage: snap)
+
+        let base = Date()
+        let r1 = ActiveRunDescriptor(id: UUID(), provider: .gemini, startedAt: base.addingTimeInterval(-300))
+        let r2 = ActiveRunDescriptor(id: UUID(), provider: .gemini, startedAt: base.addingTimeInterval(-180))
+        let r3 = ActiveRunDescriptor(id: UUID(), provider: .gemini, startedAt: base.addingTimeInterval(-60))
+
+        // CPU at 80% (> 75% budget): soft throttle steps 3 active -> 2 (newest r3 drains) & blocks new launches
+        let softHost = HostLoadSnapshot(
+            loadAvg1m: 12.0,
+            logicalCores: 18,
+            physicalMemoryGB: 64,
+            cpuUsagePct: 80.0,
+            memoryUsedPct: 65.0,
+            memoryPressureLevel: 1
+        )
+        let softPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: softHost,
+            activeRuns: [r1, r2, r3]
+        )
+        XCTAssertEqual(softPlan.hostThrottleLevel, .soft)
+        XCTAssertTrue(softPlan.hostThrottled)
+        XCTAssertEqual(softPlan.effectiveGlobalTarget, 2)
+        XCTAssertEqual(softPlan.drainingRunIDs, Set([r3.id]))
+        XCTAssertFalse(softPlan.autoTrimRecommended)
+
+        // Critical RAM pressure + 92% CPU: critical throttle steps down aggressively & recommends auto-trim
+        let criticalHost = HostLoadSnapshot(
+            loadAvg1m: 24.0,
+            logicalCores: 18,
+            physicalMemoryGB: 64,
+            cpuUsagePct: 92.0,
+            memoryUsedPct: 91.0,
+            memoryPressureLevel: 4
+        )
+        let criticalPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: criticalHost,
+            activeRuns: [r1, r2, r3]
+        )
+        XCTAssertEqual(criticalPlan.hostThrottleLevel, .critical)
+        XCTAssertTrue(criticalPlan.autoTrimRecommended)
+        XCTAssertEqual(criticalPlan.effectiveGlobalTarget, 1)
+        XCTAssertEqual(criticalPlan.drainingRunIDs, Set([r2.id, r3.id]))
+
+        // Recovery hysteresis: dropping to 70% (<75% but >= 75%-8% = 67%) keeps wasHostThrottled held without draining r1
+        let coolingHost = HostLoadSnapshot(
+            loadAvg1m: 8.0,
+            logicalCores: 18,
+            physicalMemoryGB: 64,
+            cpuUsagePct: 70.0,
+            memoryUsedPct: 60.0,
+            memoryPressureLevel: 1
+        )
+        let hysteresisPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: coolingHost,
+            activeRuns: [r1],
+            wasHostThrottled: true
+        )
+        XCTAssertTrue(hysteresisPlan.hostThrottled)
+        XCTAssertFalse(hysteresisPlan.isDraining)
+
+        // Once CPU settles below 67% (e.g., 64%), throttle clears and launches resume
+        let clearHost = HostLoadSnapshot(
+            loadAvg1m: 5.0,
+            logicalCores: 18,
+            physicalMemoryGB: 64,
+            cpuUsagePct: 64.0,
+            memoryUsedPct: 60.0,
+            memoryPressureLevel: 1
+        )
+        let clearPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: clearHost,
+            activeRuns: [r1],
+            wasHostThrottled: true
+        )
+        XCTAssertFalse(clearPlan.hostThrottled)
+        let launches = ConcurrencyGovernor.planLaunches(
+            plan: clearPlan,
+            pendingStartsByProvider: [:],
+            cooldownReadyProviders: Set(ProviderID.allCases)
+        )
+        XCTAssertEqual(launches[.gemini], 3)
+    }
+
+    func testConfigurableHostBudgetsRespectCustomThresholds() {
+        var config = AppConfig.default()
+        config.masterEnabled = true
+        config.maxConcurrentProviders = 3
+        config.hostLoadGuardEnabled = true
+        config.maxHostCPUPct = 60.0
+        config.providers[.gemini]?.enabled = true
+        config.providers[.gemini]?.maxConcurrentRuns = 3
+
+        let snap = UsageSnapshot(provider: .gemini, burnPct: 10, elapsedPct: 60, source: .liveServerQuota, detailLine: "ok")
+        let decision = PaceEngine.evaluate(masterEnabled: true, providerConfig: config.providers[.gemini]!, usage: snap)
+        let midHost = HostLoadSnapshot(loadAvg1m: 4.0, logicalCores: 18, physicalMemoryGB: 64, cpuUsagePct: 65.0, memoryUsedPct: 50.0)
+
+        let strictPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: midHost,
+            activeRuns: []
+        )
+        XCTAssertTrue(strictPlan.hostThrottled)
+
+        config.maxHostCPUPct = 85.0
+        let relaxedPlan = ConcurrencyGovernor.evaluate(
+            config: config,
+            usageSnapshots: [.gemini: snap],
+            paceDecisions: [.gemini: decision],
+            hostMetrics: midHost,
+            activeRuns: []
+        )
+        XCTAssertFalse(relaxedPlan.hostThrottled)
     }
 
     func testGracefulScaleDownMarksNewestExcessRunsDraining() {
@@ -244,6 +398,8 @@ final class ConcurrencyGovernorTests: XCTestCase {
         XCTAssertEqual(cfg.maxConcurrentProviders, 3)
         XCTAssertTrue(cfg.autoScaleConcurrency)
         XCTAssertTrue(cfg.hostLoadGuardEnabled)
+        XCTAssertEqual(cfg.maxHostCPUPct, 75.0)
+        XCTAssertEqual(cfg.maxHostMemoryPct, 85.0)
         XCTAssertEqual(cfg.maxConcurrentLakeBuilds, 1)
     }
 

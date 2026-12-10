@@ -259,19 +259,57 @@ struct SettingsTabView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
 
-                        Toggle("Host CPU load guard (pause new spawns under heavy load)", isOn: Binding(
+                        Toggle("Host resource guard (auto-throttle workers above budget)", isOn: Binding(
                             get: { controller.config.hostLoadGuardEnabled },
                             set: { val in controller.updateConfig { $0.hostLoadGuardEnabled = val } }
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
 
+                        HStack {
+                            Text("Max CPU budget")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Stepper(
+                                "\(Int(controller.config.maxHostCPUPct))%",
+                                value: Binding(
+                                    get: { controller.config.maxHostCPUPct },
+                                    set: { val in controller.setMaxHostCPUPct(val) }
+                                ),
+                                in: 40...95,
+                                step: 5
+                            )
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                        }
+
+                        HStack {
+                            Text("Max RAM budget")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Stepper(
+                                "\(Int(controller.config.maxHostMemoryPct))%",
+                                value: Binding(
+                                    get: { controller.config.maxHostMemoryPct },
+                                    set: { val in controller.setMaxHostMemoryPct(val) }
+                                ),
+                                in: 60...95,
+                                step: 5
+                            )
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                        }
+
                         Text(String(
-                            format: "Host: %d cores · %.0f GB RAM · load %.1f / %.1f soft cap",
-                            controller.hostMetrics.logicalCores,
-                            controller.hostMetrics.physicalMemoryGB,
-                            controller.hostMetrics.loadAvg1m,
-                            controller.hostMetrics.softLoadLimit
+                            format: "Host: CPU %.0f%% / %.0f%% · RAM %.0f%% / %.0f%% (%@) · %d cores",
+                            controller.hostMetrics.cpuUsagePct,
+                            controller.config.maxHostCPUPct,
+                            controller.hostMetrics.memoryUsedPct,
+                            controller.config.maxHostMemoryPct,
+                            controller.hostMetrics.memoryPressureLabel,
+                            controller.hostMetrics.logicalCores
                         ))
                         .font(.system(size: 9.5))
                         .monospacedDigit()

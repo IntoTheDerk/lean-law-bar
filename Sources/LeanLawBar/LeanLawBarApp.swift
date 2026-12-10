@@ -88,22 +88,22 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
 
         let iconState: GavelIconState
         let toolTip: String
+        let cpu = Int(round(controller.hostMetrics.cpuUsagePct))
         if !controller.activeRuns.isEmpty {
             iconState = .running
             let summary = controller.activeRunSummaryText
             if controller.concurrencyPlan.isDraining {
-                toolTip = "LeanLawBar — Running \(controller.activeRuns.count) (draining → \(controller.concurrencyPlan.effectiveGlobalTarget)): \(summary)"
+                toolTip = "LeanLawBar — Running \(controller.activeRuns.count) (→ \(controller.concurrencyPlan.effectiveGlobalTarget)) · CPU \(cpu)%: \(summary)"
             } else {
-                toolTip = controller.activeRuns.count > 1
-                    ? "LeanLawBar — Running \(controller.activeRuns.count): \(summary)"
-                    : "LeanLawBar — Running: \(summary)"
+                toolTip = "LeanLawBar — Running \(controller.activeRuns.count) · CPU \(cpu)%: \(summary)"
             }
         } else if !controller.hubAudit.isUnifiedHub {
             iconState = controller.config.masterEnabled ? .armed : .paused
             toolTip = "LeanLawBar — External runner conflict detected (open popover to review)"
         } else if controller.config.masterEnabled {
             iconState = .armed
-            toolTip = "LeanLawBar — Hub active (every \(controller.config.runIntervalMinutes)m)"
+            let reason = controller.idleStatusExplanation ?? "every \(controller.config.runIntervalMinutes)m"
+            toolTip = "LeanLawBar — \(reason)"
         } else {
             iconState = .paused
             toolTip = "LeanLawBar — Hub paused (0 token burn)"

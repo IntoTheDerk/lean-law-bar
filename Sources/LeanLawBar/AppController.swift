@@ -34,13 +34,14 @@ final class AppController: ObservableObject {
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
     @Published var discoveredCodexModels: [ModelCatalogEntry] = []
     @Published var onACPower: Bool = PowerMonitor.isOnACPower()
-    @Published var hostMetrics: HostLoadSnapshot = HostMonitor.snapshot()
+    @Published var hostMetrics: HostLoadSnapshot = HostMonitor.sample()
     @Published var concurrencyPlan: ConcurrencyPlan = ConcurrencyPlan(
         configuredGlobalMax: 1,
         effectiveGlobalTarget: 0,
         activeCount: 0,
-        hostThrottled: false,
+        hostThrottleLevel: .none,
         hostLoadReason: nil,
+        autoTrimRecommended: false,
         providerTargets: [:],
         drainingRunIDs: []
     )
@@ -65,8 +66,10 @@ final class AppController: ObservableObject {
     private var lastGitHubRefreshAt: Date?
     private var activeGitHubRefreshTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date?
+    private var consecutiveCriticalMemoryTicks: Int = 0
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
+    private var hostMonitorTimer: Timer?
 
     init(
         configStore: ConfigStore = ConfigStore(),
@@ -79,6 +82,7 @@ final class AppController: ObservableObject {
         self.config = (try? configStore.loadConfig()) ?? AppConfig.default()
         self.runHistory = (try? configStore.loadHistory()) ?? []
         self.launchAtLogin = launchAgentManager.isInstalled()
+        HostMonitor.primeBaseline()
         self.installedBuild = GitUpdater.readInstalledBuildInfo(
             infoDictionary: Bundle.main.infoDictionary,
             bundleURL: Bundle.main.bundleURL
@@ -108,6 +112,10 @@ final class AppController: ObservableObject {
             self.judgementQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
 
             startTimers()
+            Task {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                await self.sampleHostAndMonitor()
+            }
             Task {
                 await refreshAll()
                 await evaluateScheduleIfEnabled()
@@ -187,9 +195,61 @@ final class AppController: ObservableObject {
         setupChecks.contains { !$0.ready }
     }
 
+    var idleStatusExplanation: String? {
+        guard config.masterEnabled, activeRuns.isEmpty else { return nil }
+        if totalPendingStarts > 0 {
+            return "Preparing worktree & starting worker..."
+        }
+        if concurrencyPlan.hostThrottled {
+            return concurrencyPlan.hostLoadReason ?? String(
+                format: "Paused by host budget (CPU %.0f%%/%.0f%% · RAM %.0f%%/%.0f%%)",
+                hostMetrics.cpuUsagePct,
+                config.maxHostCPUPct,
+                hostMetrics.memoryUsedPct,
+                config.maxHostMemoryPct
+            )
+        }
+        let enabledProviders = ProviderID.allCases.filter {
+            (config.providers[$0]?.enabled ?? false)
+        }
+        if enabledProviders.isEmpty {
+            return "No providers enabled — toggle Gemini, Claude, or Codex on"
+        }
+        let runnable = enabledProviders.filter { paceDecisions[$0]?.canRun == true }
+        if runnable.isEmpty {
+            let reasons = enabledProviders.compactMap { p -> String? in
+                guard let d = paceDecisions[p] else { return nil }
+                return "\(p.displayName): \(d.reason.displayLabel)"
+            }
+            return reasons.isEmpty ? "Waiting for provider eligibility" : reasons.joined(separator: " · ")
+        }
+
+        let now = Date()
+        let cooldownSeconds = TimeInterval(min(config.runIntervalMinutes, config.autoDragPolicy.chainDelayMinutes) * 60)
+        var minWaitSeconds: TimeInterval?
+        for p in runnable {
+            if let last = lastAutoRunAttempt[p] {
+                let remaining = cooldownSeconds - now.timeIntervalSince(last)
+                if remaining > 0 {
+                    minWaitSeconds = min(minWaitSeconds ?? remaining, remaining)
+                } else {
+                    minWaitSeconds = 0
+                }
+            } else {
+                minWaitSeconds = 0
+            }
+        }
+        if let wait = minWaitSeconds, wait > 5 {
+            let mins = max(1, Int(ceil(wait / 60.0)))
+            return "Armed & ready · next auto-launch in ~\(mins)m (or click Run Now)"
+        }
+        return "Armed & ready — checking task queue..."
+    }
+
     func shutdown() {
         telemetryTimer?.invalidate()
         githubTimer?.invalidate()
+        hostMonitorTimer?.invalidate()
         for handle in processHandles.values {
             handle.terminateNow(waitSync: true)
         }
@@ -198,6 +258,13 @@ final class AppController: ObservableObject {
     private func startTimers() {
         telemetryTimer?.invalidate()
         githubTimer?.invalidate()
+        hostMonitorTimer?.invalidate()
+
+        hostMonitorTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.sampleHostAndMonitor()
+            }
+        }
 
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -533,9 +600,12 @@ final class AppController: ObservableObject {
         recomputeConcurrencyPlan()
     }
 
-    func recomputeConcurrencyPlan() {
-        let host = HostMonitor.snapshot()
-        self.hostMetrics = host
+    func recomputeConcurrencyPlan(freshSample: Bool = false) {
+        let wasThrottled = concurrencyPlan.hostThrottled
+        let host = freshSample ? HostMonitor.sample() : hostMetrics
+        if freshSample {
+            self.hostMetrics = host
+        }
         let descriptors = activeRuns.values.map {
             ActiveRunDescriptor(id: $0.id, provider: $0.provider, startedAt: $0.startedAt)
         }
@@ -544,8 +614,59 @@ final class AppController: ObservableObject {
             usageSnapshots: usageSnapshots,
             paceDecisions: paceDecisions,
             hostMetrics: host,
-            activeRuns: descriptors
+            activeRuns: descriptors,
+            wasHostThrottled: wasThrottled
         )
+    }
+
+    func sampleHostAndMonitor() async {
+        let wasThrottled = concurrencyPlan.hostThrottled
+        recomputeConcurrencyPlan(freshSample: true)
+
+        if concurrencyPlan.autoTrimRecommended {
+            consecutiveCriticalMemoryTicks += 1
+            if consecutiveCriticalMemoryTicks >= 2 {
+                consecutiveCriticalMemoryTicks = 0
+                checkpointAndTrimNewestDrainingRun()
+            }
+        } else {
+            consecutiveCriticalMemoryTicks = 0
+        }
+
+        if !activeRuns.isEmpty {
+            let runSnapshots = activeRuns.values.map { (id: $0.id, path: $0.worktreePath) }.filter { !$0.path.isEmpty }
+            if !runSnapshots.isEmpty {
+                let stats = await Task.detached(priority: .utility) { () -> [UUID: (Int, Int)] in
+                    var map: [UUID: (Int, Int)] = [:]
+                    for item in runSnapshots {
+                        map[item.id] = await AgentRunner.quickWorktreeStats(worktreePath: item.path)
+                    }
+                    return map
+                }.value
+                for (id, pair) in stats {
+                    activeRuns[id]?.changedFilesCount = pair.0
+                    activeRuns[id]?.commitsAhead = pair.1
+                }
+            }
+        }
+
+        if config.masterEnabled && !concurrencyPlan.hostThrottled && wasThrottled {
+            await evaluateScheduleIfEnabled()
+        }
+    }
+
+    private func applyStreamUpdate(_ update: ParsedStreamUpdate, to runID: UUID) {
+        guard activeRuns[runID] != nil else { return }
+        if let phase = update.phase, !phase.isEmpty {
+            activeRuns[runID]?.currentPhase = phase
+        }
+        if let detail = update.detailLine, !detail.isEmpty {
+            activeRuns[runID]?.lastOutputLine = detail
+        }
+        if let waiting = update.waitingOnLakeLock {
+            activeRuns[runID]?.waitingOnLakeLock = waiting
+        }
+        activeRuns[runID]?.lastActivityAt = Date()
     }
 
     // MARK: - Controls & Live Concurrency
@@ -613,6 +734,35 @@ final class AppController: ObservableObject {
         }
         for run in candidates {
             checkpointAndStopRun(id: run.id)
+        }
+    }
+
+    func checkpointAndTrimNewestDrainingRun() {
+        guard let newest = activeRunsList.last(where: { concurrencyPlan.drainingRunIDs.contains($0.id) }) else {
+            return
+        }
+        checkpointAndStopRun(id: newest.id)
+    }
+
+    func setMaxHostCPUPct(_ newValue: Double) {
+        let clamped = min(95.0, max(40.0, newValue))
+        let previous = config.maxHostCPUPct
+        updateConfig { $0.maxHostCPUPct = clamped }
+        if clamped > previous && config.masterEnabled {
+            Task { @MainActor [weak self] in
+                await self?.evaluateScheduleIfEnabled(bypassCooldown: true)
+            }
+        }
+    }
+
+    func setMaxHostMemoryPct(_ newValue: Double) {
+        let clamped = min(95.0, max(60.0, newValue))
+        let previous = config.maxHostMemoryPct
+        updateConfig { $0.maxHostMemoryPct = clamped }
+        if clamped > previous && config.masterEnabled {
+            Task { @MainActor [weak self] in
+                await self?.evaluateScheduleIfEnabled(bypassCooldown: true)
+            }
         }
     }
 
@@ -1380,6 +1530,8 @@ final class AppController: ObservableObject {
                 assignment: assignment,
                 startedAt: startedAt,
                 logFilePath: logURL.path,
+                worktreePath: worktreePath,
+                currentPhase: pendingCheckpoint != nil ? "Resuming relay" : "Starting",
                 lastOutputLine: initialStatusLine
             )
             recomputeConcurrencyPlan()
@@ -1396,9 +1548,9 @@ final class AppController: ObservableObject {
                 locksDirectory: configStore.locksDirectory,
                 maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
                 handle: handle
-            ) { [weak self] line in
+            ) { [weak self] update in
                 Task { @MainActor [weak self] in
-                    self?.activeRuns[stepRunID]?.lastOutputLine = line
+                    self?.applyStreamUpdate(update, to: stepRunID)
                 }
             }
 
@@ -1614,6 +1766,8 @@ final class AppController: ObservableObject {
                     assignment: assignment,
                     startedAt: readerStart,
                     logFilePath: readerLogURL.path,
+                    worktreePath: worktreePath,
+                    currentPhase: "Blind 2nd reader",
                     lastOutputLine: "Blind second reading on \(assignment.blockID)..."
                 )
                 recomputeConcurrencyPlan()
@@ -1630,9 +1784,9 @@ final class AppController: ObservableObject {
                     locksDirectory: configStore.locksDirectory,
                     maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
                     handle: readerHandle
-                ) { [weak self] line in
+                ) { [weak self] update in
                     Task { @MainActor [weak self] in
-                        self?.activeRuns[readerRunID]?.lastOutputLine = line
+                        self?.applyStreamUpdate(update, to: readerRunID)
                     }
                 }
 

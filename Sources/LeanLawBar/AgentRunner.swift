@@ -7,7 +7,13 @@ struct ActiveRunState: Identifiable, Sendable {
     let assignment: WorkAssignment
     let startedAt: Date
     let logFilePath: String
+    let worktreePath: String
+    var currentPhase: String
     var lastOutputLine: String
+    var lastActivityAt: Date
+    var changedFilesCount: Int
+    var commitsAhead: Int
+    var waitingOnLakeLock: Bool
 
     init(
         id: UUID = UUID(),
@@ -15,14 +21,26 @@ struct ActiveRunState: Identifiable, Sendable {
         assignment: WorkAssignment,
         startedAt: Date,
         logFilePath: String,
-        lastOutputLine: String
+        worktreePath: String = "",
+        currentPhase: String = "Starting",
+        lastOutputLine: String,
+        lastActivityAt: Date? = nil,
+        changedFilesCount: Int = 0,
+        commitsAhead: Int = 0,
+        waitingOnLakeLock: Bool = false
     ) {
         self.id = id
         self.provider = provider
         self.assignment = assignment
         self.startedAt = startedAt
         self.logFilePath = logFilePath
+        self.worktreePath = worktreePath
+        self.currentPhase = currentPhase
         self.lastOutputLine = lastOutputLine
+        self.lastActivityAt = lastActivityAt ?? startedAt
+        self.changedFilesCount = changedFilesCount
+        self.commitsAhead = commitsAhead
+        self.waitingOnLakeLock = waitingOnLakeLock
     }
 }
 
@@ -950,7 +968,8 @@ enum AgentRunner {
             var args = [
                 "-p", prompt,
                 "--permission-mode", providerConfig.permissionProfile == .auto ? "auto" : "acceptEdits",
-                "--output-format", "text"
+                "--output-format", "stream-json",
+                "--verbose"
             ]
             if !plan.primaryModel.isEmpty {
                 args.append(contentsOf: ["--model", plan.primaryModel])
@@ -970,7 +989,7 @@ enum AgentRunner {
             var args = [
                 "-p", prompt,
                 "--mode", providerConfig.permissionProfile == .auto ? "auto" : "accept-edits",
-                "--output-format", "text"
+                "--output-format", "stream-json"
             ]
             if !plan.primaryModel.isEmpty {
                 args.append(contentsOf: ["--model", plan.primaryModel])
@@ -1053,6 +1072,7 @@ enum AgentRunner {
         trap 'cleanup; exit 143' INT TERM HUP
         trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
 
+        announced_wait=0
         while [ -z "$acquired" ]; do
           i=0
           while [ "$i" -lt "$MAX_SLOTS" ]; do
@@ -1075,8 +1095,17 @@ enum AgentRunner {
             fi
             i=$((i + 1))
           done
-          [ -z "$acquired" ] && sleep 1
+          if [ -z "$acquired" ]; then
+            if [ "$announced_wait" -eq 0 ]; then
+              echo "[LeanLawBar] Waiting for lake build slot ($MAX_SLOTS max)..." >&2
+              announced_wait=1
+            fi
+            sleep 1
+          fi
         done
+        if [ "$announced_wait" -eq 1 ]; then
+          echo "[LeanLawBar] Acquired lake build slot" >&2
+        fi
 
         if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
           /usr/sbin/taskpolicy -c utility /usr/bin/nice -n 10 "$REAL_LAKE" "$@" &
@@ -1122,7 +1151,7 @@ enum AgentRunner {
         locksDirectory: URL? = nil,
         maxConcurrentLakeBuilds: Int = 1,
         handle: ActiveProcessHandle,
-        onLine: @escaping @Sendable (String) -> Void
+        onUpdate: @escaping @Sendable (ParsedStreamUpdate) -> Void
     ) async -> HeadlessExecutionResult {
         guard let exePath = ShellHelper.resolveExecutable(
             named: provider.defaultExecutableName,
@@ -1189,48 +1218,105 @@ enum AgentRunner {
 
             final class TailTracker: @unchecked Sendable {
                 private let lock = NSLock()
+                private let provider: ProviderID
                 private var lastLines: [String] = []
-                func append(data: Data, logHandle: FileHandle?, onLine: @Sendable (String) -> Void) {
+                private var finalSummary: String?
+                private var outBuffer = Data()
+                private var errBuffer = Data()
+
+                init(provider: ProviderID) {
+                    self.provider = provider
+                }
+
+                func append(
+                    data: Data,
+                    isErrorPipe: Bool,
+                    flushRemainder: Bool = false,
+                    logHandle: FileHandle?,
+                    onUpdate: @Sendable (ParsedStreamUpdate) -> Void
+                ) {
+                    var pendingLines: [String] = []
                     lock.lock()
-                    logHandle?.write(data)
-                    if let s = String(data: data, encoding: .utf8) {
-                        for line in s.split(separator: "\n", omittingEmptySubsequences: true) {
-                            let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !clean.isEmpty {
-                                lastLines.append(clean)
-                                if lastLines.count > 25 {
-                                    lastLines.removeFirst(lastLines.count - 25)
-                                }
-                                onLine(clean)
+                    if isErrorPipe {
+                        errBuffer.append(data)
+                        pendingLines = drainLines(from: &errBuffer, flushRemainder: flushRemainder)
+                    } else {
+                        outBuffer.append(data)
+                        pendingLines = drainLines(from: &outBuffer, flushRemainder: flushRemainder)
+                    }
+                    for clean in pendingLines {
+                        let parsed = StreamEventParser.parseLine(clean, provider: provider)
+                        if let logText = parsed.logLine, !logText.isEmpty,
+                           let d = (logText + "\n").data(using: .utf8) {
+                            logHandle?.write(d)
+                        }
+                        if let summaryLine = parsed.finalSummary, !summaryLine.isEmpty {
+                            finalSummary = summaryLine
+                        }
+                        let recordedLine = parsed.detailLine ?? parsed.logLine
+                        if let recordedLine, !recordedLine.isEmpty {
+                            lastLines.append(recordedLine)
+                            if lastLines.count > 25 {
+                                lastLines.removeFirst(lastLines.count - 25)
                             }
+                        }
+                        if parsed.phase != nil || parsed.detailLine != nil || parsed.waitingOnLakeLock != nil {
+                            onUpdate(parsed)
                         }
                     }
                     lock.unlock()
                 }
+
+                private func drainLines(from buffer: inout Data, flushRemainder: Bool) -> [String] {
+                    var result: [String] = []
+                    let newline = UInt8(ascii: "\n")
+                    while let idx = buffer.firstIndex(of: newline) {
+                        let slice = buffer.subdata(in: buffer.startIndex..<idx)
+                        buffer.removeSubrange(buffer.startIndex...idx)
+                        if let s = String(data: slice, encoding: .utf8) {
+                            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !clean.isEmpty {
+                                result.append(clean)
+                            }
+                        }
+                    }
+                    if flushRemainder && !buffer.isEmpty {
+                        if let s = String(data: buffer, encoding: .utf8) {
+                            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !clean.isEmpty {
+                                result.append(clean)
+                            }
+                        }
+                        buffer.removeAll()
+                    }
+                    return result
+                }
+
                 func snapshot() -> [String] {
                     lock.lock()
                     defer { lock.unlock() }
                     return lastLines
                 }
+
                 func summary(exitCode: Int32) -> String {
                     lock.lock()
                     defer { lock.unlock() }
-                    let tail = lastLines.last ?? (exitCode == 0 ? "Completed" : "Exited with status \(exitCode)")
+                    let tail = finalSummary ?? lastLines.last ?? (exitCode == 0 ? "Completed" : "Exited with status \(exitCode)")
                     return String(tail.prefix(160))
                 }
             }
 
-            let tracker = TailTracker()
+            let tracker = TailTracker(provider: provider)
             outPipe.fileHandleForReading.readabilityHandler = { fh in
                 let chunk = fh.availableData
                 if !chunk.isEmpty {
-                    tracker.append(data: chunk, logHandle: logHandle, onLine: onLine)
+                    tracker.append(data: chunk, isErrorPipe: false, logHandle: logHandle, onUpdate: onUpdate)
                 }
             }
             errPipe.fileHandleForReading.readabilityHandler = { fh in
                 let chunk = fh.availableData
                 if !chunk.isEmpty {
-                    tracker.append(data: chunk, logHandle: logHandle, onLine: onLine)
+                    tracker.append(data: chunk, isErrorPipe: true, logHandle: logHandle, onUpdate: onUpdate)
                 }
             }
 
@@ -1285,13 +1371,9 @@ enum AgentRunner {
             errPipe.fileHandleForReading.readabilityHandler = nil
 
             let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-            if !remOut.isEmpty {
-                tracker.append(data: remOut, logHandle: logHandle, onLine: onLine)
-            }
+            tracker.append(data: remOut, isErrorPipe: false, flushRemainder: true, logHandle: logHandle, onUpdate: onUpdate)
             let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-            if !remErr.isEmpty {
-                tracker.append(data: remErr, logHandle: logHandle, onLine: onLine)
-            }
+            tracker.append(data: remErr, isErrorPipe: true, flushRemainder: true, logHandle: logHandle, onUpdate: onUpdate)
 
             let recent = tracker.snapshot()
             if handle.isCancelled {
@@ -1362,6 +1444,32 @@ enum AgentRunner {
 
         let hasProgress = !statusText.isEmpty || !aheadText.isEmpty
         return (hasProgress, statusText, diffText, aheadText)
+    }
+
+    static func quickWorktreeStats(worktreePath: String) async -> (changedFiles: Int, commitsAhead: Int) {
+        guard !worktreePath.isEmpty else { return (0, 0) }
+        let statusRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "status", "--porcelain"],
+            timeoutSeconds: 5
+        )
+        let changed = statusRes.succeeded
+            ? statusRes.stdout.split(separator: "\n", omittingEmptySubsequences: true).count
+            : 0
+        var ahead = 0
+        for baseRef in ["upstream/main", "origin/main", "main"] {
+            let aheadRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", worktreePath, "rev-list", "--count", "\(baseRef)..HEAD"],
+                timeoutSeconds: 5
+            )
+            if aheadRes.succeeded,
+               let parsed = Int(aheadRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                ahead = parsed
+                break
+            }
+        }
+        return (changed, ahead)
     }
 
     static func linkSrcDataIfNeeded(

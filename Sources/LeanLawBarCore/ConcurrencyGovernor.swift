@@ -1,18 +1,41 @@
 import Foundation
 
+public enum HostThrottleLevel: String, Codable, Equatable, Sendable {
+    case none
+    case soft
+    case critical
+}
+
 public struct HostLoadSnapshot: Equatable, Sendable {
     public var loadAvg1m: Double
     public var logicalCores: Int
     public var physicalMemoryGB: Double
+    public var cpuUsagePct: Double
+    public var memoryUsedPct: Double
+    public var memoryPressureLevel: Int
 
     public init(
         loadAvg1m: Double,
         logicalCores: Int,
-        physicalMemoryGB: Double
+        physicalMemoryGB: Double,
+        cpuUsagePct: Double = 0.0,
+        memoryUsedPct: Double = 0.0,
+        memoryPressureLevel: Int = 1
     ) {
         self.loadAvg1m = max(0.0, loadAvg1m)
         self.logicalCores = max(1, logicalCores)
         self.physicalMemoryGB = max(1.0, physicalMemoryGB)
+        self.cpuUsagePct = min(100.0, max(0.0, cpuUsagePct))
+        self.memoryUsedPct = min(100.0, max(0.0, memoryUsedPct))
+        self.memoryPressureLevel = max(1, memoryPressureLevel)
+    }
+
+    public var memoryPressureLabel: String {
+        switch memoryPressureLevel {
+        case 4...: return "Critical"
+        case 2..<4: return "Warning"
+        default: return "Normal"
+        }
     }
 
     public var softLoadLimit: Double {
@@ -61,8 +84,9 @@ public struct ConcurrencyPlan: Equatable, Sendable {
     public var configuredGlobalMax: Int
     public var effectiveGlobalTarget: Int
     public var activeCount: Int
-    public var hostThrottled: Bool
+    public var hostThrottleLevel: HostThrottleLevel
     public var hostLoadReason: String?
+    public var autoTrimRecommended: Bool
     public var providerTargets: [ProviderID: ProviderConcurrencyTarget]
     public var drainingRunIDs: Set<UUID>
 
@@ -70,18 +94,24 @@ public struct ConcurrencyPlan: Equatable, Sendable {
         configuredGlobalMax: Int,
         effectiveGlobalTarget: Int,
         activeCount: Int,
-        hostThrottled: Bool,
-        hostLoadReason: String?,
+        hostThrottleLevel: HostThrottleLevel = .none,
+        hostLoadReason: String? = nil,
+        autoTrimRecommended: Bool = false,
         providerTargets: [ProviderID: ProviderConcurrencyTarget],
         drainingRunIDs: Set<UUID>
     ) {
         self.configuredGlobalMax = configuredGlobalMax
         self.effectiveGlobalTarget = effectiveGlobalTarget
         self.activeCount = activeCount
-        self.hostThrottled = hostThrottled
+        self.hostThrottleLevel = hostThrottleLevel
         self.hostLoadReason = hostLoadReason
+        self.autoTrimRecommended = autoTrimRecommended
         self.providerTargets = providerTargets
         self.drainingRunIDs = drainingRunIDs
+    }
+
+    public var hostThrottled: Bool {
+        hostThrottleLevel != .none
     }
 
     public var isDraining: Bool {
@@ -233,6 +263,7 @@ public enum ConcurrencyGovernor {
         paceDecisions: [ProviderID: PaceDecision],
         hostMetrics: HostLoadSnapshot,
         activeRuns: [ActiveRunDescriptor],
+        wasHostThrottled: Bool = false,
         now: Date = Date()
     ) -> ConcurrencyPlan {
         var perProviderTargets: [ProviderID: (target: Int, reason: String)] = [:]
@@ -253,19 +284,62 @@ public enum ConcurrencyGovernor {
             providerCaps[provider] = config.masterEnabled ? res.target : 0
         }
 
-        let hostThrottled = config.hostLoadGuardEnabled && hostMetrics.loadAvg1m >= hostMetrics.softLoadLimit
-        let hostLoadReason: String? = hostThrottled
-            ? String(format: "Load %.1f >= %.1f soft cap (%d cores)", hostMetrics.loadAvg1m, hostMetrics.softLoadLimit, hostMetrics.logicalCores)
-            : nil
+        let cpuBudget = min(95.0, max(40.0, config.maxHostCPUPct))
+        let memBudget = min(95.0, max(60.0, config.maxHostMemoryPct))
+        let criticalCPU = min(96.0, cpuBudget + 15.0)
+
+        var hostThrottleLevel: HostThrottleLevel = .none
+        var hostLoadReason: String?
+        var hostCap = config.maxConcurrentProviders
+        var autoTrimRecommended = false
+
+        if config.hostLoadGuardEnabled {
+            if hostMetrics.cpuUsagePct >= criticalCPU || hostMetrics.memoryPressureLevel >= 4 {
+                hostThrottleLevel = .critical
+                if activeRuns.count > 1 {
+                    hostCap = max(1, activeRuns.count / 2)
+                } else {
+                    hostCap = max(1, activeRuns.count)
+                }
+                autoTrimRecommended = (hostMetrics.memoryPressureLevel >= 4 && activeRuns.count > 1)
+                hostLoadReason = String(
+                    format: "Critical host load (CPU %.0f%%/%.0f%% · RAM %.0f%% %@) — stepping down to %d",
+                    hostMetrics.cpuUsagePct,
+                    cpuBudget,
+                    hostMetrics.memoryUsedPct,
+                    hostMetrics.memoryPressureLabel,
+                    hostCap
+                )
+            } else if hostMetrics.cpuUsagePct > cpuBudget || hostMetrics.memoryUsedPct > memBudget || hostMetrics.memoryPressureLevel >= 2 {
+                hostThrottleLevel = .soft
+                hostCap = activeRuns.count > 1 ? (activeRuns.count - 1) : 1
+                hostLoadReason = String(
+                    format: "Over %.0f%% CPU / %.0f%% RAM budget (now %.0f%% / %.0f%%) — throttling to %d",
+                    cpuBudget,
+                    memBudget,
+                    hostMetrics.cpuUsagePct,
+                    hostMetrics.memoryUsedPct,
+                    hostCap
+                )
+            } else if wasHostThrottled && (hostMetrics.cpuUsagePct > max(20.0, cpuBudget - 8.0) || hostMetrics.memoryUsedPct > max(40.0, memBudget - 5.0)) {
+                // Recovery hysteresis: keep holding new spawns without draining active runs until headroom settles
+                hostThrottleLevel = .soft
+                hostCap = max(1, activeRuns.count)
+                hostLoadReason = String(
+                    format: "Cooling down near budget (CPU %.0f%% · RAM %.0f%%) — holding new spawns",
+                    hostMetrics.cpuUsagePct,
+                    hostMetrics.memoryUsedPct
+                )
+            }
+        }
 
         let sumProviderTargets = perProviderTargets.values.reduce(0) { $0 + $1.target }
-        let effectiveGlobalTarget = config.masterEnabled
-            ? min(config.maxConcurrentProviders, sumProviderTargets)
-            : 0
+        let effectiveGlobalCap = config.masterEnabled ? min(config.maxConcurrentProviders, hostCap) : 0
+        let effectiveGlobalTarget = config.masterEnabled ? min(effectiveGlobalCap, sumProviderTargets) : 0
 
         let draining = computeDrainingRunIDs(
             activeRuns: activeRuns,
-            globalCap: config.masterEnabled ? config.maxConcurrentProviders : 0,
+            globalCap: effectiveGlobalCap,
             providerCaps: providerCaps
         )
 
@@ -289,8 +363,9 @@ public enum ConcurrencyGovernor {
             configuredGlobalMax: config.maxConcurrentProviders,
             effectiveGlobalTarget: effectiveGlobalTarget,
             activeCount: activeRuns.count,
-            hostThrottled: hostThrottled,
+            hostThrottleLevel: hostThrottleLevel,
             hostLoadReason: hostLoadReason,
+            autoTrimRecommended: autoTrimRecommended,
             providerTargets: targetsMap,
             drainingRunIDs: draining
         )
