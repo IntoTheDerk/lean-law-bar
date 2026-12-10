@@ -12,6 +12,31 @@ public struct ClaudeBurnStatus: Equatable, Sendable {
     }
 }
 
+public struct ClaudeUsageBridgePayload: Codable, Equatable, Sendable {
+    public var weeklyPercent: Double
+    public var weeklyResetsAt: Date?
+    public var fiveHourPercent: Double?
+    public var fiveHourResetsAt: Date?
+    public var updatedAt: Date
+    public var source: String?
+
+    public init(
+        weeklyPercent: Double,
+        weeklyResetsAt: Date? = nil,
+        fiveHourPercent: Double? = nil,
+        fiveHourResetsAt: Date? = nil,
+        updatedAt: Date = Date(),
+        source: String? = nil
+    ) {
+        self.weeklyPercent = weeklyPercent
+        self.weeklyResetsAt = weeklyResetsAt
+        self.fiveHourPercent = fiveHourPercent
+        self.fiveHourResetsAt = fiveHourResetsAt
+        self.updatedAt = updatedAt
+        self.source = source
+    }
+}
+
 public enum UsageTelemetry {
     public static func defaultClaudeProjectsDir(fileManager: FileManager = .default) -> URL {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
@@ -27,6 +52,34 @@ public enum UsageTelemetry {
 
     public static func defaultAntigravityBrainDir(fileManager: FileManager = .default) -> URL {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
+    }
+
+    public static func defaultClaudeUsageBridgeURL(fileManager: FileManager = .default) -> URL {
+        ConfigStore.defaultBaseDirectory(fileManager: fileManager)
+            .appendingPathComponent("claude-usage-bridge.json", isDirectory: false)
+    }
+
+    public static func parseClaudeUsageBridge(_ data: Data) -> ClaudeUsageBridgePayload? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let weeklyPct = obj["weeklyPercent"] as? Double ?? (obj["weeklyPercent"] as? NSNumber)?.doubleValue,
+              let updatedStr = obj["updatedAt"] as? String,
+              let updatedAt = parseISO8601(updatedStr) else {
+            return nil
+        }
+
+        let weeklyResetsAt = parseISO8601(obj["weeklyResetsAt"] as? String)
+        let fiveHourPct = obj["fiveHourPercent"] as? Double ?? (obj["fiveHourPercent"] as? NSNumber)?.doubleValue
+        let fiveHourResetsAt = parseISO8601(obj["fiveHourResetsAt"] as? String)
+        let source = obj["source"] as? String
+
+        return ClaudeUsageBridgePayload(
+            weeklyPercent: weeklyPct,
+            weeklyResetsAt: weeklyResetsAt,
+            fiveHourPercent: fiveHourPct,
+            fiveHourResetsAt: fiveHourResetsAt,
+            updatedAt: updatedAt,
+            source: source
+        )
     }
 
     // MARK: - Antigravity CLI (`agy usage --json`)
@@ -364,7 +417,8 @@ public enum UsageTelemetry {
         projectsDir: URL = defaultClaudeProjectsDir(),
         providerConfig: ProviderConfig,
         timeZone: TimeZone,
-        now: Date = Date()
+        now: Date = Date(),
+        bridgeURL: URL = defaultClaudeUsageBridgeURL()
     ) -> UsageSnapshot {
         let window = PaceEngine.weekWindow(
             resetWeekday: providerConfig.resetWeekday,
@@ -396,6 +450,42 @@ public enum UsageTelemetry {
                         sessionFiles += 1
                     }
                 }
+            }
+        }
+
+        if let bridgeData = try? Data(contentsOf: bridgeURL),
+           let bridge = parseClaudeUsageBridge(bridgeData) {
+            let notExpired = bridge.weeklyResetsAt == nil || bridge.weeklyResetsAt! > now
+            let ageSeconds = now.timeIntervalSince(bridge.updatedAt)
+            if notExpired && ageSeconds >= -300 && ageSeconds <= 3 * 3600 {
+                let burn = round2(min(100.0, max(0.0, bridge.weeklyPercent)))
+                let elapsed: Double
+                if let resetsAt = bridge.weeklyResetsAt {
+                    elapsed = PaceEngine.elapsedPercent(
+                        resetsAt: resetsAt,
+                        windowSeconds: PaceEngine.weekSeconds,
+                        now: now
+                    )
+                } else {
+                    elapsed = window.elapsedPct
+                }
+                let minsAgo = max(0, Int((ageSeconds / 60.0).rounded()))
+                let fh = bridge.fiveHourPercent.map { round2(min(100.0, max(0.0, $0))) }
+                let fhNote = fh.map { String(format: " · 5h %.0f%%", $0) } ?? ""
+                let detail = String(format: "Claude live bridge: %.1f%% weekly (synced %dm ago)%@", burn, minsAgo, fhNote)
+
+                return UsageSnapshot(
+                    provider: .claude,
+                    burnPct: burn,
+                    elapsedPct: elapsed,
+                    resetsAt: bridge.weeklyResetsAt ?? window.weekEnd,
+                    fiveHourBurnPct: fh,
+                    fiveHourResetsAt: bridge.fiveHourResetsAt,
+                    source: .liveServerQuota,
+                    rawUnitsThisWeek: weightedTokens,
+                    detailLine: detail,
+                    measuredAt: now
+                )
             }
         }
 

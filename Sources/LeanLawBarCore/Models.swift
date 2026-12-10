@@ -988,6 +988,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var pinnedBlockID: String?
     public var timezoneIdentifier: String
     public var syncClaudeBurnDir: Bool
+    public var enforceSingleHub: Bool
     public var efficiencyPreset: EfficiencyPreset
     public var enableAdvisorSubagents: Bool
     public var crossFamilyAdvisorEnabled: Bool
@@ -1007,6 +1008,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case pinnedBlockID
         case timezoneIdentifier
         case syncClaudeBurnDir
+        case enforceSingleHub
         case efficiencyPreset
         case enableAdvisorSubagents
         case crossFamilyAdvisorEnabled
@@ -1047,6 +1049,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             pinnedBlockID: nil,
             timezoneIdentifier: TimeZone.current.identifier,
             syncClaudeBurnDir: true,
+            enforceSingleHub: true,
             efficiencyPreset: .balanced,
             enableAdvisorSubagents: true,
             crossFamilyAdvisorEnabled: true,
@@ -1068,6 +1071,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         pinnedBlockID: String? = nil,
         timezoneIdentifier: String = TimeZone.current.identifier,
         syncClaudeBurnDir: Bool = true,
+        enforceSingleHub: Bool = true,
         efficiencyPreset: EfficiencyPreset = .balanced,
         enableAdvisorSubagents: Bool = true,
         crossFamilyAdvisorEnabled: Bool = true,
@@ -1086,6 +1090,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.pinnedBlockID = pinnedBlockID
         self.timezoneIdentifier = timezoneIdentifier
         self.syncClaudeBurnDir = syncClaudeBurnDir
+        self.enforceSingleHub = enforceSingleHub
         self.efficiencyPreset = efficiencyPreset
         self.enableAdvisorSubagents = enableAdvisorSubagents
         self.crossFamilyAdvisorEnabled = crossFamilyAdvisorEnabled
@@ -1116,6 +1121,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.pinnedBlockID = try c.decodeIfPresent(String.self, forKey: .pinnedBlockID)
         self.timezoneIdentifier = try c.decodeIfPresent(String.self, forKey: .timezoneIdentifier) ?? TimeZone.current.identifier
         self.syncClaudeBurnDir = try c.decodeIfPresent(Bool.self, forKey: .syncClaudeBurnDir) ?? true
+        self.enforceSingleHub = try c.decodeIfPresent(Bool.self, forKey: .enforceSingleHub) ?? true
         self.efficiencyPreset = try c.decodeIfPresent(EfficiencyPreset.self, forKey: .efficiencyPreset) ?? .balanced
         self.enableAdvisorSubagents = try c.decodeIfPresent(Bool.self, forKey: .enableAdvisorSubagents) ?? true
         self.crossFamilyAdvisorEnabled = try c.decodeIfPresent(Bool.self, forKey: .crossFamilyAdvisorEnabled) ?? true

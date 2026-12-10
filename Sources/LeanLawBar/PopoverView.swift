@@ -57,11 +57,27 @@ struct PopoverView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    private var headerIconState: GavelIconState {
+        if !controller.activeRuns.isEmpty {
+            return .running
+        }
+        if !controller.hubAudit.isUnifiedHub {
+            return .conflict
+        }
+        return controller.config.masterEnabled ? .armed : .paused
+    }
+
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "scale.3d")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(controller.config.masterEnabled ? Color.accentColor : Color.secondary)
+            Image(nsImage: MenuBarIcon.headerImage(state: headerIconState))
+                .renderingMode(.template)
+                .resizable()
+                .frame(width: 20, height: 20)
+                .foregroundStyle(
+                    !controller.hubAudit.isUnifiedHub
+                        ? Color.orange
+                        : (controller.config.masterEnabled ? Color.accentColor : Color.secondary)
+                )
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("LeanLawBar")
@@ -146,14 +162,41 @@ struct PopoverView: View {
             return "Running: \(names)"
         }
         if controller.config.masterEnabled {
-            return "Auto-running under pace every \(controller.config.runIntervalMinutes)m"
+            return "Hub active · every \(controller.config.runIntervalMinutes)m"
         }
-        return "Paused (0 token burn)"
+        return "Hub paused (0 token burn)"
     }
 
     @ViewBuilder
     private var statusBannerSection: some View {
+        let conflicts = controller.hubAudit.activeConflicts
         VStack(spacing: 6) {
+            if !conflicts.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.shield.fill")
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 13))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("External runner conflict (\(conflicts.count))")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(conflicts.map(\.title).joined(separator: " · "))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Button("Take Over as Hub") {
+                        controller.takeOverAsHub()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let err = controller.lastErrorMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -240,7 +283,7 @@ struct PopoverView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, (controller.lastErrorMessage != nil || !controller.myOpenClaims.isEmpty || !controller.myOpenPRs.isEmpty) ? 8 : 0)
+        .padding(.top, (!conflicts.isEmpty || controller.lastErrorMessage != nil || !controller.myOpenClaims.isEmpty || !controller.myOpenPRs.isEmpty) ? 8 : 0)
     }
 }
 

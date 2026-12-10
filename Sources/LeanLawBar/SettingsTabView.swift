@@ -244,11 +244,23 @@ struct SettingsTabView: View {
                             .frame(width: 90)
                         }
 
+                        Toggle("Enforce single-hub control (auto-park external runners on Start)", isOn: Binding(
+                            get: { controller.config.enforceSingleHub },
+                            set: { val in controller.updateConfig { $0.enforceSingleHub = val } }
+                        ))
+                        .font(.system(size: 11))
+
                         Toggle("Launch at login (LaunchAgent)", isOn: Binding(
                             get: { controller.launchAtLogin },
                             set: { _ in controller.toggleLaunchAtLogin() }
                         ))
                         .font(.system(size: 11.5))
+
+                        Text(controller.launchAtLogin
+                            ? "Starts automatically when macOS boots (~/Library/LaunchAgents/com.intothederk.leanlawbar.plist)"
+                            : "Auto-start is disabled — toggle on to launch LeanLawBar on login.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
                 }

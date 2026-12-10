@@ -127,7 +127,92 @@ enum AgentRunner {
             try? fm.createSymbolicLink(at: wtSrcData, withDestinationURL: mainSrcData)
         }
 
+        // Carry over matching Stage-1/Stage-2 drafts from ~/.claude/burn non-destructively
+        let burnDrafts = UsageTelemetry.defaultClaudeBurnDir()
+            .appendingPathComponent("work/lean-canadian-law/docs/drafts", isDirectory: true)
+        if let files = try? fm.contentsOfDirectory(at: burnDrafts, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            let matching = files.filter { $0.lastPathComponent.localizedCaseInsensitiveContains(assignment.blockID) }
+            if !matching.isEmpty {
+                let wtDrafts = worktreeURL.appendingPathComponent("docs/drafts", isDirectory: true)
+                try? fm.createDirectory(at: wtDrafts, withIntermediateDirectories: true)
+                for src in matching {
+                    let dst = wtDrafts.appendingPathComponent(src.lastPathComponent, isDirectory: false)
+                    if !fm.fileExists(atPath: dst.path) {
+                        try? fm.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+        }
+
         return .success(worktreeURL.path)
+    }
+
+    static func adoptBurnWork(
+        intoRepoDirectory repoDirectory: String,
+        burnRepoDirectory: URL = UsageTelemetry.defaultClaudeBurnDir().appendingPathComponent("work/lean-canadian-law", isDirectory: true)
+    ) async -> [String] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: repoDirectory), fm.fileExists(atPath: burnRepoDirectory.path) else {
+            return []
+        }
+        var imported: [String] = []
+
+        // 1. Non-destructively copy draft markdown/files into <repo>/docs/drafts/
+        let burnDrafts = burnRepoDirectory.appendingPathComponent("docs/drafts", isDirectory: true)
+        if let files = try? fm.contentsOfDirectory(
+            at: burnDrafts,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let dstDrafts = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+                .appendingPathComponent("docs/drafts", isDirectory: true)
+            for src in files {
+                guard (try? src.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                try? fm.createDirectory(at: dstDrafts, withIntermediateDirectories: true)
+                let dst = dstDrafts.appendingPathComponent(src.lastPathComponent, isDirectory: false)
+                if !fm.fileExists(atPath: dst.path) {
+                    if (try? fm.copyItem(at: src, to: dst)) != nil {
+                        imported.append("Copied draft \(src.lastPathComponent)")
+                    }
+                }
+            }
+        }
+
+        // 2. Fetch non-main burn branches that have commits ahead of main into refs/heads/burn-import/*
+        let branchesRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", burnRepoDirectory.path, "branch", "--format=%(refname:short)"],
+            timeoutSeconds: 10
+        )
+        if branchesRes.succeeded {
+            let branches = branchesRes.stdout
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0 != "main" && !$0.hasPrefix("burn-import/") }
+
+            for branch in branches {
+                let aheadRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", burnRepoDirectory.path, "rev-list", "--count", "main..\(branch)"],
+                    timeoutSeconds: 10
+                )
+                let ahead = Int(aheadRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                guard ahead > 0 else { continue }
+
+                let safeBranch = branch.replacingOccurrences(of: " ", with: "-")
+                let targetRef = "refs/heads/burn-import/\(safeBranch)"
+                let fetchRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "fetch", burnRepoDirectory.path, "\(branch):\(targetRef)"],
+                    timeoutSeconds: 20
+                )
+                if fetchRes.succeeded {
+                    imported.append("Imported branch burn-import/\(safeBranch) (+\(ahead) commit\(ahead == 1 ? "" : "s"))")
+                }
+            }
+        }
+
+        return imported
     }
 
     static func commandArguments(

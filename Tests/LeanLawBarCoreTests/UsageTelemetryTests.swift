@@ -88,14 +88,59 @@ final class UsageTelemetryTests: XCTestCase {
         try jsonl.write(to: proj.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
 
         var cfg = ProviderConfig.defaultConfig(for: .claude) // 20M budget
-        let snapUncal = UsageTelemetry.scanClaudeUsage(projectsDir: tmp, providerConfig: cfg, timeZone: tz, now: now)
+        let snapUncal = UsageTelemetry.scanClaudeUsage(projectsDir: tmp, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: tmp.appendingPathComponent("missing-bridge.json"))
         XCTAssertEqual(snapUncal.burnPct, 10.0, accuracy: 0.05) // 2M / 20M = 10%
         XCTAssertEqual(snapUncal.source, .localTokenLog)
 
         let window = PaceEngine.weekWindow(resetWeekday: cfg.resetWeekday, resetHour: cfg.resetHour, timeZone: tz, now: now)
         cfg.reportedUsage = ReportedUsageSnapshot(pct: 40.0, recordedAt: now, weekID: window.weekID, baselineRawUnits: 1_000_000)
-        let snapCal = UsageTelemetry.scanClaudeUsage(projectsDir: tmp, providerConfig: cfg, timeZone: tz, now: now)
+        let snapCal = UsageTelemetry.scanClaudeUsage(projectsDir: tmp, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: tmp.appendingPathComponent("missing-bridge.json"))
         XCTAssertEqual(snapCal.burnPct, 45.0, accuracy: 0.05) // 40% + (1M/20M)*100 = 45%
         XCTAssertEqual(snapCal.source, .calibratedLocal)
+    }
+
+    func testScanClaudeUsageUsesFreshBridgeAndFallsBackWhenStale() throws {
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let now = UsageTelemetry.parseISO8601("2026-12-10T18:00:00Z")!
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("claude-bridge-test-\(UUID().uuidString)")
+        let proj = tmp.appendingPathComponent("proj1", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let jsonl = """
+        {"timestamp":"2026-12-09T12:00:00Z","message":{"usage":{"input_tokens":1000000,"output_tokens":200000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+        """
+        try jsonl.write(to: proj.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
+
+        let bridgeURL = tmp.appendingPathComponent("claude-usage-bridge.json")
+        let freshBridge = """
+        {
+          "weeklyPercent": 42.5,
+          "weeklyResetsAt": "2026-12-14T00:00:00Z",
+          "fiveHourPercent": 18.0,
+          "updatedAt": "2026-12-10T17:45:00Z",
+          "source": "claude-desktop-mcp"
+        }
+        """
+        try freshBridge.write(to: bridgeURL, atomically: true, encoding: .utf8)
+
+        let cfg = ProviderConfig.defaultConfig(for: .claude)
+        let liveSnap = UsageTelemetry.scanClaudeUsage(projectsDir: proj, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: bridgeURL)
+        XCTAssertEqual(liveSnap.source, .liveServerQuota)
+        XCTAssertEqual(liveSnap.burnPct, 42.5, accuracy: 0.01)
+        XCTAssertEqual(liveSnap.fiveHourBurnPct ?? -1, 18.0, accuracy: 0.01)
+
+        // Stale (> 3h old) bridge falls back to local token calculation (2M / 20M = 10%)
+        let staleBridge = """
+        {
+          "weeklyPercent": 42.5,
+          "weeklyResetsAt": "2026-12-14T00:00:00Z",
+          "updatedAt": "2026-12-10T10:00:00Z"
+        }
+        """
+        try staleBridge.write(to: bridgeURL, atomically: true, encoding: .utf8)
+        let fallbackSnap = UsageTelemetry.scanClaudeUsage(projectsDir: proj, providerConfig: cfg, timeZone: tz, now: now, bridgeURL: bridgeURL)
+        XCTAssertEqual(fallbackSnap.source, .localTokenLog)
+        XCTAssertEqual(fallbackSnap.burnPct, 10.0, accuracy: 0.05)
     }
 }

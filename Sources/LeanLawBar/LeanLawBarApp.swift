@@ -69,18 +69,25 @@ final class LeanLawBarApp: NSObject, NSApplicationDelegate {
     private func updateStatusItemAppearance() {
         guard let button = statusItem?.button, let controller else { return }
 
-        let symbolName: String
+        let iconState: GavelIconState
+        let toolTip: String
         if !controller.activeRuns.isEmpty {
-            symbolName = "bolt.horizontal.circle.fill"
-        } else if !controller.config.masterEnabled {
-            symbolName = "scale.3d"
+            iconState = .running
+            let names = controller.activeRuns.keys.map(\.displayName).sorted().joined(separator: ", ")
+            toolTip = "LeanLawBar — Running: \(names)"
+        } else if !controller.hubAudit.isUnifiedHub {
+            iconState = .conflict
+            toolTip = "LeanLawBar — External runner conflict detected"
+        } else if controller.config.masterEnabled {
+            iconState = .armed
+            toolTip = "LeanLawBar — Hub active (every \(controller.config.runIntervalMinutes)m)"
         } else {
-            symbolName = "checkmark.seal.fill"
+            iconState = .paused
+            toolTip = "LeanLawBar — Hub paused (0 token burn)"
         }
 
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "LeanLawBar")
-        image?.isTemplate = true
-        button.image = image
+        button.image = MenuBarIcon.statusBarImage(state: iconState)
+        button.toolTip = toolTip
 
         if let badge = controller.menuBarBadgeText {
             button.title = " \(badge)"

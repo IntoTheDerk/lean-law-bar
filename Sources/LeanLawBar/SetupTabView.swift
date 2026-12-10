@@ -50,12 +50,66 @@ struct SetupTabView: View {
                     .padding(.vertical, 2)
                 }
 
-                if let burn = controller.claudeBurnStatus {
-                    GroupBox("Claude Burn Workspace (~/.claude/burn)") {
-                        VStack(alignment: .leading, spacing: 4) {
+                GroupBox("Single-Hub Integration (Claude, Gemini & Codex)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: controller.hubAudit.isUnifiedHub ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(controller.hubAudit.isUnifiedHub ? .green : .orange)
+                                .font(.system(size: 12))
+                            Text(controller.hubAudit.summaryLine)
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(2)
+                            Spacer()
+                            if !controller.hubAudit.isUnifiedHub {
+                                Button("Take Over as Hub") {
+                                    controller.takeOverAsHub()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                                .controlSize(.mini)
+                            }
+                            if controller.hubAudit.burnHasWorkToAdopt {
+                                Button("Import Burn Work") {
+                                    controller.adoptClaudeBurnWork()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            Image(systemName: controller.hubAudit.claudeBridgeFresh ? "waveform.path.ecg" : "clock.arrow.circlepath")
+                                .foregroundStyle(controller.hubAudit.claudeBridgeFresh ? .teal : .secondary)
+                                .font(.system(size: 10.5))
+                            Text(controller.hubAudit.claudeBridgeFresh
+                                ? "Claude live usage bridge: active"
+                                : "Claude live usage bridge: awaiting sync (using local tokens / calibrate)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        ForEach(controller.hubAudit.items) { runner in
+                            HStack(spacing: 6) {
+                                Image(systemName: runnerIcon(for: runner.severity))
+                                    .foregroundStyle(runnerColor(for: runner.severity))
+                                    .font(.system(size: 10.5))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(runner.title)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Text(runner.detail)
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        if let burn = controller.claudeBurnStatus {
+                            Divider()
                             HStack {
-                                Text("Mode: \(burn.mode)")
-                                    .font(.system(size: 11, weight: .semibold))
+                                Text("~/.claude/burn mode: \(burn.mode)")
+                                    .font(.system(size: 10.5, weight: .semibold))
                                 Spacer()
                                 if let url = burn.claimURL {
                                     Button("Open Claim") {
@@ -66,12 +120,12 @@ struct SetupTabView: View {
                                 }
                             }
                             Text(burn.currentSummary)
-                                .font(.system(size: 10))
+                                .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
-                        .padding(.vertical, 2)
                     }
+                    .padding(.vertical, 2)
                 }
 
                 GroupBox("Project Links") {
@@ -134,8 +188,41 @@ struct SetupTabView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.mini)
             .disabled(controller.isSettingUpRepo)
+        case "hub":
+            if !item.ready {
+                Button("Take Over") {
+                    controller.takeOverAsHub()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.mini)
+            }
+        case "startup":
+            if !item.ready {
+                Button("Enable") {
+                    controller.toggleLaunchAtLogin()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
         default:
             EmptyView()
+        }
+    }
+
+    private func runnerIcon(for severity: ExternalRunnerSeverity) -> String {
+        switch severity {
+        case .conflict: return "exclamationmark.triangle.fill"
+        case .hubManaged: return "checkmark.circle.fill"
+        case .info: return "info.circle.fill"
+        }
+    }
+
+    private func runnerColor(for severity: ExternalRunnerSeverity) -> Color {
+        switch severity {
+        case .conflict: return .orange
+        case .hubManaged: return .green
+        case .info: return .blue
         }
     }
 }

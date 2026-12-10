@@ -243,12 +243,13 @@ struct ActivityTabView: View {
                 }
 
                 if let burn = controller.claudeBurnStatus {
+                    let isParked = burn.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "off"
                     HStack(spacing: 8) {
-                        Image(systemName: "flame.fill")
-                            .foregroundStyle(.orange)
+                        Image(systemName: isParked ? "checkmark.shield.fill" : "flame.fill")
+                            .foregroundStyle(isParked ? .green : .orange)
                             .font(.system(size: 11))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Claude Burn (\(burn.mode))")
+                            Text(isParked ? "Claude Burn (Parked by Hub)" : "Claude Burn (\(burn.mode))")
                                 .font(.system(size: 10.5, weight: .semibold))
                             Text(burn.currentSummary)
                                 .font(.system(size: 9.5))

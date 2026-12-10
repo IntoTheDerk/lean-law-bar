@@ -7,6 +7,7 @@ public final class ConfigStore {
     public let logsDirectory: URL
     public let worktreesDirectory: URL
     public let promptsDirectory: URL
+    public let claudeUsageBridgeURL: URL
     private let fileManager: FileManager
 
     public init(
@@ -19,6 +20,7 @@ public final class ConfigStore {
         self.logsDirectory = baseDirectory.appendingPathComponent("logs", isDirectory: true)
         self.worktreesDirectory = baseDirectory.appendingPathComponent("worktrees", isDirectory: true)
         self.promptsDirectory = baseDirectory.appendingPathComponent("prompts", isDirectory: true)
+        self.claudeUsageBridgeURL = baseDirectory.appendingPathComponent("claude-usage-bridge.json", isDirectory: false)
         self.fileManager = fileManager
     }
 

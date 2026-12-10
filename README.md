@@ -16,7 +16,13 @@ LeanLawBar keeps a single toggle in your macOS menu bar so you can pause or resu
 - **Burn vs. Weekly Pace Guard (`Run only when under pace`)**
   - **Gemini (`agy`)**: Reads live quota and reset windows directly from `agy usage --json` (with metadata-only local transcript size fallback when offline or API-key billed).
   - **Codex**: Reads the latest server `rate_limits` (`used_percent`, `window_minutes`, `resets_at`) emitted in `~/.codex/sessions/`.
-  - **Claude**: Computes weighted weekly token burn from `~/.claude/projects/*/*.jsonl` and supports 1-click percentage calibration (`baseline + delta`) plus read-only `~/.claude/burn/` status display.
+  - **Claude**: Computes weighted weekly token burn from `~/.claude/projects/*/*.jsonl`, supports 1-click percentage calibration (`baseline + delta`), and accepts live quota sync via `claude-usage-bridge.json`.
+- **Single-Hub Control & Conflict Guard**
+  - Detects and parks standalone runners targeting `lean-canadian-law` so multiple agents never collide on claims or worktrees: `~/.claude/burn/state.json`, standalone `~/.claude/skills/burn/SKILL.md`, active `lean-canadian-law` Antigravity sidecars, Codex automations, and competing LaunchAgents.
+  - One-click **Take Over as Hub** (also automatic on **Start** when enabled) parks `~/.claude/burn/state.json`, converts `/burn` into a passive usage bridge back to `LeanLawBar`, disables competing `lean-canadian-law` Gemini sidecars while leaving unrelated tasks untouched, and adopts in-progress drafts/branches safely.
+- **Native Gavel Menu Bar Icon & System Startup**
+  - Custom template vector gavel + sounding block icon in the macOS menu bar (with distinct paused, armed, active strike, and conflict indicators) plus a matching `AppIcon.icns`.
+  - Runs automatically on login via `~/Library/LaunchAgents/com.intothederk.leanlawbar.plist` (`RunAtLoad = true`).
   - Each provider shows a visual burn bar against the current **Week Elapsed %** marker and a configurable reserve cap (default `85%`, preserving `15%` headroom for interactive work).
   - Per-provider toggles let you enforce **Run only under pace**, grant timed (`2h`, `6h`, `24h`) or permanent overrides, or trigger **Run Now** manually.
 

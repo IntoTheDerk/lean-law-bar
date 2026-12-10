@@ -60,6 +60,7 @@ final class LaunchAgentManager {
 
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: plistURL, options: .atomic)
+        _ = runLaunchctl(["enable", "gui/\(getuid())/\(Self.label)"])
         return true
     }
 

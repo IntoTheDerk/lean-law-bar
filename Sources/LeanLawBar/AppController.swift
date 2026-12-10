@@ -29,6 +29,7 @@ final class AppController: ObservableObject {
     @Published var lastRefreshAt: Date?
     @Published var discoveredAgyModels: [ModelCatalogEntry] = []
     @Published var onACPower: Bool = PowerMonitor.isOnACPower()
+    @Published var hubAudit: HubAuditReport = HubAuditReport(items: [], burnHasWorkToAdopt: false, claudeBridgeFresh: false)
 
     private let configStore: ConfigStore
     private let promptStore: PromptStore
@@ -82,6 +83,9 @@ final class AppController: ObservableObject {
     var menuBarBadgeText: String? {
         if !activeRuns.isEmpty {
             return "\(activeRuns.count) RUN"
+        }
+        if !hubAudit.isUnifiedHub {
+            return "HUB!"
         }
         if config.masterEnabled {
             let ready = ProviderID.allCases.filter { paceDecisions[$0]?.canRun == true }.count
@@ -160,6 +164,7 @@ final class AppController: ObservableObject {
     func refreshTelemetryAndSetup() async {
         let currentConfig = config
         let tz = TimeZone(identifier: currentConfig.timezoneIdentifier) ?? .current
+        let bridgeURL = configStore.claudeUsageBridgeURL
 
         async let geminiSnapTask = fetchGeminiUsage(config: currentConfig, timeZone: tz)
         async let codexSnapTask = Task.detached(priority: .utility) {
@@ -171,13 +176,16 @@ final class AppController: ObservableObject {
         async let claudeSnapTask = Task.detached(priority: .utility) {
             UsageTelemetry.scanClaudeUsage(
                 providerConfig: currentConfig.providers[.claude] ?? ProviderConfig.defaultConfig(for: .claude),
-                timeZone: tz
+                timeZone: tz,
+                bridgeURL: bridgeURL
             )
         }.value
         async let claudeBurnTask = Task.detached(priority: .utility) {
             UsageTelemetry.readClaudeBurnSummary()
         }.value
-        async let setupTask = computeSetupChecks(config: currentConfig)
+        async let hubAuditTask = Task.detached(priority: .utility) {
+            HubControl.audit(bridgeURL: bridgeURL)
+        }.value
         async let agyModelsTask = fetchAgyModels(config: currentConfig)
         let wtDir = configStore.worktreesDirectory
         let claudeBurnRepo = UsageTelemetry.defaultClaudeBurnDir()
@@ -191,7 +199,9 @@ final class AppController: ObservableObject {
         let codexSnap = await codexSnapTask
         let claudeSnap = await claudeSnapTask
         self.claudeBurnStatus = await claudeBurnTask
-        self.setupChecks = await setupTask
+        let audit = await hubAuditTask
+        self.hubAudit = audit
+        self.setupChecks = await computeSetupChecks(config: currentConfig, hubAudit: audit)
         let parsedModels = await agyModelsTask
         if !parsedModels.isEmpty {
             self.discoveredAgyModels = parsedModels
@@ -268,7 +278,7 @@ final class AppController: ObservableObject {
         }.value
     }
 
-    private func computeSetupChecks(config: AppConfig) async -> [SetupCheckItem] {
+    private func computeSetupChecks(config: AppConfig, hubAudit: HubAuditReport) async -> [SetupCheckItem] {
         var items: [SetupCheckItem] = []
 
         for provider in ProviderID.allCases {
@@ -335,6 +345,23 @@ final class AppController: ObservableObject {
         }
         items.append(SetupCheckItem(id: "repo", title: "lean-canadian-law Repo", ready: repoReady, detail: repoDetail, executablePath: config.repoDirectory))
 
+        items.append(SetupCheckItem(
+            id: "hub",
+            title: "Single-Hub Control",
+            ready: hubAudit.isUnifiedHub,
+            detail: hubAudit.summaryLine,
+            executablePath: nil
+        ))
+
+        let startupReady = launchAgentManager.isInstalled()
+        items.append(SetupCheckItem(
+            id: "startup",
+            title: "Starts with macOS",
+            ready: startupReady,
+            detail: startupReady ? "LaunchAgent installed (RunAtLoad)" : "Not enabled — click Enable",
+            executablePath: launchAgentManager.plistURL.path
+        ))
+
         return items
     }
 
@@ -379,10 +406,47 @@ final class AppController: ObservableObject {
     func toggleMaster() {
         updateConfig { $0.masterEnabled.toggle() }
         if config.masterEnabled {
+            if config.enforceSingleHub && !hubAudit.isUnifiedHub {
+                let res = HubControl.takeOverAsHub(bridgeURL: configStore.claudeUsageBridgeURL)
+                if !res.warnings.isEmpty {
+                    lastErrorMessage = res.warnings.joined(separator: "; ")
+                }
+                if !res.actionsTaken.isEmpty {
+                    setupProgressMessage = res.actionsTaken.joined(separator: " · ")
+                }
+            }
             Task {
                 await refreshAll()
                 await evaluateScheduleIfEnabled()
             }
+        }
+    }
+
+    func takeOverAsHub() {
+        let res = HubControl.takeOverAsHub(bridgeURL: configStore.claudeUsageBridgeURL)
+        if !res.warnings.isEmpty {
+            lastErrorMessage = res.warnings.joined(separator: "; ")
+        }
+        if !res.actionsTaken.isEmpty {
+            setupProgressMessage = res.actionsTaken.joined(separator: " · ")
+        } else {
+            setupProgressMessage = "Verified: LeanLawBar is already the active hub."
+        }
+        Task {
+            await refreshTelemetryAndSetup()
+        }
+    }
+
+    func adoptClaudeBurnWork() {
+        let repoDir = config.repoDirectory
+        Task {
+            let imported = await AgentRunner.adoptBurnWork(intoRepoDirectory: repoDir)
+            if imported.isEmpty {
+                setupProgressMessage = "No new drafts or branches found in ~/.claude/burn/work/."
+            } else {
+                setupProgressMessage = imported.joined(separator: " · ")
+            }
+            await refreshTelemetryAndSetup()
         }
     }
 
