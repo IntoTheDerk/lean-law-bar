@@ -11,19 +11,14 @@ struct ProviderBrandIcon: View {
             switch provider {
             case .claude:
                 ClaudeStarburstShape()
-                    .fill(isEnabled ? claudeTerracotta : BrandTheme.inkSoft.opacity(0.55))
+                    .fill(claudeOrange)
             case .gemini:
-                if isEnabled {
-                    GeminiSparkleShape()
-                        .fill(geminiGradient)
-                } else {
-                    GeminiSparkleShape()
-                        .fill(BrandTheme.inkSoft.opacity(0.55))
-                }
+                GeminiSparkleShape()
+                    .fill(geminiGradient)
             case .codex:
                 OpenAIBlossomShape()
                     .stroke(
-                        isEnabled ? BrandTheme.ink : BrandTheme.inkSoft.opacity(0.55),
+                        BrandTheme.ink,
                         style: StrokeStyle(
                             lineWidth: max(1.05, size * 0.088),
                             lineCap: .round,
@@ -32,12 +27,13 @@ struct ProviderBrandIcon: View {
                     )
             }
         }
+        .opacity(isEnabled ? 1.0 : 0.48)
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
-    private var claudeTerracotta: Color {
-        Color(red: 0.851, green: 0.467, blue: 0.341) // Anthropic Claude terracotta #D97757
+    private var claudeOrange: Color {
+        Color(red: 0.902, green: 0.443, blue: 0.220) // Claude brand orange #E67138
     }
 
     private var geminiGradient: LinearGradient {
