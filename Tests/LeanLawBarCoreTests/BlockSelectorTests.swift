@@ -347,4 +347,232 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertTrue(cfg.enabledWorkModes.contains(.findingDetermination))
         XCTAssertTrue(cfg.enabledWorkModes.contains(.adversarialBilingual))
     }
+
+    func testCleanOpenPRSkipsFeedbackSpinAndPreventsDuplicateJudge() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .crossFamilyJudging]
+        let doneBlocks = [
+            RulesBlock(
+                id: "ita-corp-basics",
+                title: "Corporate basics",
+                act: "Income Tax Act",
+                status: "done",
+                verifications: [BlockVerification(who: "Muse family")]
+            ),
+            RulesBlock(
+                id: "pilot-cc",
+                title: "Criminal Code Pilot",
+                act: "Criminal Code",
+                status: "done",
+                verifications: [BlockVerification(who: "Anthropic Claude")]
+            )
+        ]
+        let cleanPR = GitHubPRInfo(
+            number: 125,
+            title: "Verification: second reading of ita-corp-basics (Google Gemini)",
+            authorLogin: "IntoTheDerk",
+            headRefName: "judge/ita-corp-basics-gemini",
+            reviewDecision: "",
+            hasFailingChecks: false,
+            hasMergeConflicts: false,
+            hasUnaddressedFeedback: false
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: doneBlocks,
+            openClaims: [],
+            openPRs: [cleanPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(pick?.kind, .crossFamilyJudge)
+        XCTAssertEqual(pick?.blockID, "pilot-cc")
+
+        cfg.steeringProfile.workBias = .maintenanceOnly
+        let maintPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: doneBlocks,
+            openClaims: [],
+            openPRs: [cleanPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertNil(maintPick)
+    }
+
+    func testActionableOpenPRsPrioritizeFeedbackWithNormalizedBlockID() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .crossFamilyJudging]
+        let blocks = [
+            RulesBlock(id: "ita-corp-basics", title: "Corporate basics", act: "Income Tax Act", status: "done"),
+            RulesBlock(id: "pilot-cc", title: "Criminal Code Pilot", act: "Criminal Code", status: "done")
+        ]
+
+        let triggers: [GitHubPRInfo] = [
+            GitHubPRInfo(
+                number: 125,
+                title: "Verification: second reading of ita-corp-basics",
+                authorLogin: "IntoTheDerk",
+                headRefName: "judge/ita-corp-basics-gemini",
+                hasFailingChecks: true
+            ),
+            GitHubPRInfo(
+                number: 125,
+                title: "Verification: second reading of ita-corp-basics",
+                authorLogin: "IntoTheDerk",
+                headRefName: "judge/ita-corp-basics-gemini",
+                hasMergeConflicts: true
+            ),
+            GitHubPRInfo(
+                number: 125,
+                title: "Verification: second reading of ita-corp-basics",
+                authorLogin: "IntoTheDerk",
+                headRefName: "judge/ita-corp-basics-gemini",
+                reviewDecision: "CHANGES_REQUESTED"
+            ),
+            GitHubPRInfo(
+                number: 125,
+                title: "Verification: second reading of ita-corp-basics",
+                authorLogin: "IntoTheDerk",
+                headRefName: "judge/ita-corp-basics-gemini",
+                hasUnaddressedFeedback: true
+            )
+        ]
+
+        for pr in triggers {
+            let pick = BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: blocks,
+                openClaims: [],
+                openPRs: [pr],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: []
+            )
+            XCTAssertEqual(pick?.kind, .prFeedback)
+            XCTAssertEqual(pick?.blockID, "ita-corp-basics")
+            XCTAssertEqual(pick?.briefURL, "https://law.nshipyard.com/b/ita-corp-basics/agent.txt")
+        }
+    }
+
+    func testEvaluateUnaddressedFeedbackTimestampsAndTakeoverHandling() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let t1 = Date(timeIntervalSince1970: 2_000)
+        let t2 = Date(timeIntervalSince1970: 3_000)
+        let t3 = Date(timeIntervalSince1970: 4_000)
+
+        // Author-only comment -> false
+        XCTAssertFalse(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [PRFeedbackEvent(authorLogin: "IntoTheDerk", body: "Maintenance check", date: t1)],
+                reviews: [],
+                latestCommitDate: t0
+            )
+        )
+
+        // External Steward comment newer than author commit/comment -> true
+        XCTAssertTrue(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [
+                    PRFeedbackEvent(authorLogin: "IntoTheDerk", body: "Ready", date: t1),
+                    PRFeedbackEvent(authorLogin: "richardsondx", body: "One point blocks merge", date: t2)
+                ],
+                reviews: [],
+                latestCommitDate: t0
+            )
+        )
+
+        // Author pushes commit AFTER Steward comment -> false
+        XCTAssertFalse(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [PRFeedbackEvent(authorLogin: "richardsondx", body: "Fix sub-counts", date: t1)],
+                reviews: [],
+                latestCommitDate: t2
+            )
+        )
+
+        // Author replies AFTER Steward comment -> false
+        XCTAssertFalse(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [
+                    PRFeedbackEvent(authorLogin: "richardsondx", body: "Fix sub-counts", date: t1),
+                    PRFeedbackEvent(authorLogin: "IntoTheDerk", body: "Fixed", date: t2)
+                ],
+                reviews: [],
+                latestCommitDate: t0
+            )
+        )
+
+        // New Steward comment after author reply -> true
+        XCTAssertTrue(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [
+                    PRFeedbackEvent(authorLogin: "richardsondx", body: "Fix sub-counts", date: t1),
+                    PRFeedbackEvent(authorLogin: "IntoTheDerk", body: "Fixed", date: t2),
+                    PRFeedbackEvent(authorLogin: "richardsondx", body: "Still mismatched", date: t3)
+                ],
+                reviews: [],
+                latestCommitDate: t0
+            )
+        )
+
+        // Steward takeover / no-action comment -> false
+        XCTAssertFalse(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [
+                    PRFeedbackEvent(
+                        authorLogin: "richardsondx",
+                        body: "I am taking this fix on myself. You do not need to do anything on this point.",
+                        date: t2
+                    )
+                ],
+                reviews: [],
+                latestCommitDate: t0
+            )
+        )
+
+        // Empty APPROVED review -> false
+        XCTAssertFalse(
+            GitHubPRInfo.evaluateUnaddressedFeedback(
+                authorLogin: "IntoTheDerk",
+                comments: [],
+                reviews: [PRFeedbackEvent(authorLogin: "richardsondx", body: "  \n", date: t2, state: "APPROVED")],
+                latestCommitDate: t0
+            )
+        )
+    }
+
+    func testInferBlockIDStripsProviderSuffixesAndAvoidsPrefixCollisions() {
+        let blocks = [
+            RulesBlock(id: "ita-corp", title: "Short prefix", act: "Income Tax Act", status: "done"),
+            RulesBlock(id: "ita-corp-basics", title: "Corporate basics", act: "Income Tax Act", status: "done"),
+            RulesBlock(id: "pilot-cc", title: "Criminal Code Pilot", act: "Criminal Code", status: "done")
+        ]
+
+        XCTAssertEqual(
+            BlockSelector.inferBlockID(fromTitle: "Verification: pilot-cc", headRef: "judge/pilot-cc-gemini", blocks: blocks),
+            "pilot-cc"
+        )
+        XCTAssertEqual(
+            BlockSelector.inferBlockID(fromTitle: "Verification: ita-corp-basics", headRef: "judge/ita-corp-basics-gemini", blocks: blocks),
+            "ita-corp-basics"
+        )
+        XCTAssertEqual(
+            BlockSelector.inferBlockID(fromTitle: "Verification: pilot-cc", headRef: "judge/pilot-cc-gemini"),
+            "pilot-cc"
+        )
+        XCTAssertEqual(
+            BlockSelector.inferBlockID(fromTitle: "Verification: ita-corp-basics", headRef: "judge/ita-corp-basics-gemini"),
+            "ita-corp-basics"
+        )
+    }
 }

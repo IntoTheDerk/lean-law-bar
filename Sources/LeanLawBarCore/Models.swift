@@ -1796,6 +1796,20 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct PRFeedbackEvent: Codable, Equatable, Sendable {
+    public var authorLogin: String
+    public var body: String
+    public var date: Date?
+    public var state: String?
+
+    public init(authorLogin: String, body: String, date: Date? = nil, state: String? = nil) {
+        self.authorLogin = authorLogin
+        self.body = body
+        self.date = date
+        self.state = state
+    }
+}
+
 public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var number: Int
     public var title: String
@@ -1803,10 +1817,33 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var headRefName: String
     public var reviewDecision: String?
     public var hasFailingChecks: Bool
+    public var hasMergeConflicts: Bool
+    public var hasUnaddressedFeedback: Bool
     public var updatedAt: Date?
     public var url: String
 
     public var id: Int { number }
+
+    public var needsAttention: Bool {
+        hasFailingChecks
+            || reviewDecision?.uppercased() == "CHANGES_REQUESTED"
+            || hasMergeConflicts
+            || hasUnaddressedFeedback
+    }
+
+    public var statusBadgeText: String {
+        if hasFailingChecks { return "CI Failing" }
+        if hasMergeConflicts { return "Conflicts" }
+        if reviewDecision?.uppercased() == "CHANGES_REQUESTED" { return "Changes Requested" }
+        if hasUnaddressedFeedback { return "Feedback" }
+        return "Awaiting Review"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case number, title, authorLogin, headRefName, reviewDecision
+        case hasFailingChecks, hasMergeConflicts, hasUnaddressedFeedback
+        case updatedAt, url
+    }
 
     public init(
         number: Int,
@@ -1815,6 +1852,8 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         headRefName: String = "",
         reviewDecision: String? = nil,
         hasFailingChecks: Bool = false,
+        hasMergeConflicts: Bool = false,
+        hasUnaddressedFeedback: Bool = false,
         updatedAt: Date? = nil,
         url: String = ""
     ) {
@@ -1824,8 +1863,70 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         self.headRefName = headRefName
         self.reviewDecision = reviewDecision
         self.hasFailingChecks = hasFailingChecks
+        self.hasMergeConflicts = hasMergeConflicts
+        self.hasUnaddressedFeedback = hasUnaddressedFeedback
         self.updatedAt = updatedAt
         self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        number = try container.decode(Int.self, forKey: .number)
+        title = try container.decode(String.self, forKey: .title)
+        authorLogin = try container.decode(String.self, forKey: .authorLogin)
+        headRefName = try container.decodeIfPresent(String.self, forKey: .headRefName) ?? ""
+        reviewDecision = try container.decodeIfPresent(String.self, forKey: .reviewDecision)
+        hasFailingChecks = try container.decodeIfPresent(Bool.self, forKey: .hasFailingChecks) ?? false
+        hasMergeConflicts = try container.decodeIfPresent(Bool.self, forKey: .hasMergeConflicts) ?? false
+        hasUnaddressedFeedback = try container.decodeIfPresent(Bool.self, forKey: .hasUnaddressedFeedback) ?? false
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
+    }
+
+    public static func evaluateUnaddressedFeedback(
+        authorLogin: String,
+        comments: [PRFeedbackEvent],
+        reviews: [PRFeedbackEvent],
+        latestCommitDate: Date?
+    ) -> Bool {
+        let authorLower = authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allEvents = comments + reviews
+
+        let authorDates = allEvents.compactMap { event -> Date? in
+            event.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == authorLower
+                ? event.date
+                : nil
+        }
+        let latestAuthorActivityDate = ([latestCommitDate].compactMap { $0 } + authorDates).max()
+
+        let externalEvents = allEvents.filter { event in
+            let login = event.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !login.isEmpty && login != authorLower
+        }
+
+        let newExternalEvents: [PRFeedbackEvent]
+        if let latestAuthorActivityDate {
+            newExternalEvents = externalEvents.filter { event in
+                event.date.map { $0 > latestAuthorActivityDate } ?? false
+            }
+        } else {
+            newExternalEvents = externalEvents
+        }
+
+        let sorted = newExternalEvents.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+        guard let latest = sorted.last else { return false }
+
+        if latest.body.localizedCaseInsensitiveContains("you do not need to do anything")
+            || latest.body.localizedCaseInsensitiveContains("i am taking this fix on myself") {
+            return false
+        }
+
+        if latest.state?.uppercased() == "APPROVED",
+           latest.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+
+        return true
     }
 }
 

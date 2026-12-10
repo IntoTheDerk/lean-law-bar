@@ -175,37 +175,23 @@ struct ActivityTabView: View {
 
                 // 2. User open PRs
                 ForEach(controller.myOpenPRs) { pr in
+                    let isCrimson = pr.hasFailingChecks || pr.hasMergeConflicts
+                    let isAmber = !isCrimson && (pr.reviewDecision?.uppercased() == "CHANGES_REQUESTED" || pr.hasUnaddressedFeedback)
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.pull")
-                            .foregroundStyle(pr.hasFailingChecks || pr.reviewDecision == "CHANGES_REQUESTED" ? BrandTheme.crimson : BrandTheme.overrideBlue)
+                            .foregroundStyle(isCrimson ? BrandTheme.crimson : (isAmber ? BrandTheme.amberFill : BrandTheme.overrideBlue))
                             .font(.system(size: 11.5))
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text("PR #\(pr.number)")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(BrandTheme.ink)
-                                if pr.hasFailingChecks {
-                                    BrandPill(
-                                        text: "CI Failing",
-                                        foreground: BrandTheme.crimsonBadgeText,
-                                        background: BrandTheme.crimsonFaint,
-                                        border: BrandTheme.crimson.opacity(0.28)
-                                    )
-                                } else if pr.reviewDecision == "CHANGES_REQUESTED" {
-                                    BrandPill(
-                                        text: "Changes Requested",
-                                        foreground: BrandTheme.amberText,
-                                        background: BrandTheme.amberBg,
-                                        border: BrandTheme.amberFill.opacity(0.32)
-                                    )
-                                } else {
-                                    BrandPill(
-                                        text: "Open",
-                                        foreground: BrandTheme.overrideBlue,
-                                        background: BrandTheme.overrideBlue.opacity(0.14),
-                                        border: BrandTheme.overrideBlue.opacity(0.28)
-                                    )
-                                }
+                                BrandPill(
+                                    text: pr.statusBadgeText,
+                                    foreground: isCrimson ? BrandTheme.crimsonBadgeText : (isAmber ? BrandTheme.amberText : BrandTheme.overrideBlue),
+                                    background: isCrimson ? BrandTheme.crimsonFaint : (isAmber ? BrandTheme.amberBg : BrandTheme.overrideBlue.opacity(0.14)),
+                                    border: (isCrimson ? BrandTheme.crimson : (isAmber ? BrandTheme.amberFill : BrandTheme.overrideBlue)).opacity(0.30)
+                                )
                             }
                             Text(pr.title)
                                 .font(.system(size: 10))

@@ -32,13 +32,37 @@ enum GitHubClient {
         let status: String?
     }
 
+    private struct GHCommentItem: Decodable {
+        let author: GHAuthor?
+        let body: String?
+        let createdAt: String?
+    }
+
+    private struct GHReviewItem: Decodable {
+        let author: GHAuthor?
+        let body: String?
+        let state: String?
+        let submittedAt: String?
+        let createdAt: String?
+    }
+
+    private struct GHCommitItem: Decodable {
+        let committedDate: String?
+        let authoredDate: String?
+    }
+
     private struct GHPRItem: Decodable {
         let number: Int
         let title: String
         let author: GHAuthor?
         let headRefName: String?
         let reviewDecision: String?
+        let mergeable: String?
+        let mergeStateStatus: String?
         let statusCheckRollup: [GHRollupItem]?
+        let comments: [GHCommentItem]?
+        let reviews: [GHReviewItem]?
+        let commits: [GHCommitItem]?
         let updatedAt: String?
         let mergedAt: String?
         let url: String?
@@ -91,9 +115,9 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,reviewDecision,statusCheckRollup,updatedAt,url"
+                "--json", "number,title,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews,commits,updatedAt,url"
             ],
-            timeoutSeconds: 15
+            timeoutSeconds: 20
         )
 
         async let mergedPRsTask: [CompletedPRInfo] = {
@@ -196,15 +220,44 @@ enum GitHubClient {
             prs = decoded.map { item in
                 let failing = (item.statusCheckRollup ?? []).contains { check in
                     let c = (check.conclusion ?? check.state ?? "").uppercased()
-                    return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT"
+                    return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
                 }
+                let hasConflicts = (item.mergeable?.uppercased() == "CONFLICTING")
+                    || (item.mergeStateStatus?.uppercased() == "DIRTY")
+                let authorLogin = item.author?.login ?? ""
+                let commentEvents = (item.comments ?? []).map { comment in
+                    PRFeedbackEvent(
+                        authorLogin: comment.author?.login ?? "",
+                        body: comment.body ?? "",
+                        date: UsageTelemetry.parseISO8601(comment.createdAt)
+                    )
+                }
+                let reviewEvents = (item.reviews ?? []).map { review in
+                    PRFeedbackEvent(
+                        authorLogin: review.author?.login ?? "",
+                        body: review.body ?? "",
+                        date: UsageTelemetry.parseISO8601(review.submittedAt ?? review.createdAt),
+                        state: review.state
+                    )
+                }
+                let latestCommitDate = (item.commits ?? []).compactMap { commit in
+                    UsageTelemetry.parseISO8601(commit.committedDate ?? commit.authoredDate)
+                }.max()
+                let hasFeedback = GitHubPRInfo.evaluateUnaddressedFeedback(
+                    authorLogin: authorLogin,
+                    comments: commentEvents,
+                    reviews: reviewEvents,
+                    latestCommitDate: latestCommitDate
+                )
                 return GitHubPRInfo(
                     number: item.number,
                     title: item.title,
-                    authorLogin: item.author?.login ?? "",
+                    authorLogin: authorLogin,
                     headRefName: item.headRefName ?? "",
                     reviewDecision: item.reviewDecision,
                     hasFailingChecks: failing,
+                    hasMergeConflicts: hasConflicts,
+                    hasUnaddressedFeedback: hasFeedback,
                     updatedAt: UsageTelemetry.parseISO8601(item.updatedAt),
                     url: item.url ?? ""
                 )

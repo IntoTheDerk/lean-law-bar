@@ -472,11 +472,13 @@ struct PopoverView: View {
                 }
 
                 if !controller.myOpenPRs.isEmpty {
-                    let urgentPR = controller.myOpenPRs.first(where: { $0.hasFailingChecks || $0.reviewDecision == "CHANGES_REQUESTED" })
-                    AccentBannerCard(accentColor: urgentPR != nil ? BrandTheme.crimson : BrandTheme.overrideBlue) {
+                    let urgentPR = controller.myOpenPRs.first(where: { $0.needsAttention })
+                    let isCrimson = urgentPR.map { $0.hasFailingChecks || $0.hasMergeConflicts } ?? false
+                    let accent = urgentPR != nil ? (isCrimson ? BrandTheme.crimson : BrandTheme.amberFill) : BrandTheme.overrideBlue
+                    AccentBannerCard(accentColor: accent) {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.pull")
-                                .foregroundStyle(urgentPR != nil ? BrandTheme.crimson : BrandTheme.overrideBlue)
+                                .foregroundStyle(accent)
                                 .font(.system(size: 12))
                             Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
                                 .font(.system(size: 11, weight: .medium))
@@ -484,10 +486,17 @@ struct PopoverView: View {
                                 .lineLimit(1)
                             if let urgentPR {
                                 BrandPill(
-                                    text: urgentPR.hasFailingChecks ? "CI Failing" : "Changes Requested",
-                                    foreground: BrandTheme.crimsonBadgeText,
-                                    background: BrandTheme.crimsonFaint,
-                                    border: BrandTheme.crimson.opacity(0.28)
+                                    text: urgentPR.statusBadgeText,
+                                    foreground: isCrimson ? BrandTheme.crimsonBadgeText : BrandTheme.amberText,
+                                    background: isCrimson ? BrandTheme.crimsonFaint : BrandTheme.amberBg,
+                                    border: accent.opacity(0.32)
+                                )
+                            } else {
+                                BrandPill(
+                                    text: "Awaiting Review",
+                                    foreground: BrandTheme.overrideBlue,
+                                    background: BrandTheme.overrideBlue.opacity(0.14),
+                                    border: BrandTheme.overrideBlue.opacity(0.28)
                                 )
                             }
                             Spacer(minLength: 4)
