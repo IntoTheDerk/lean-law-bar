@@ -135,47 +135,45 @@ struct ActivityTabView: View {
                 }
 
                 // 1. Live running agent sessions
-                ForEach(ProviderID.allCases) { provider in
-                    if let run = controller.activeRuns[provider] {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("\(provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(BrandTheme.ink)
-                                    .lineLimit(1)
-                                Spacer()
-                                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                                    Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
-                                        .font(.system(size: 10, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(BrandTheme.inkSoft)
-                                }
-                                Button("Log") {
-                                    controller.openLogFile(path: run.logFilePath)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                Button("Stop") {
-                                    controller.stopRun(for: provider)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(BrandTheme.crimsonFill)
-                                .controlSize(.mini)
-                            }
-                            Text(run.lastOutputLine)
-                                .font(.system(size: 10))
-                                .foregroundStyle(BrandTheme.inkSoft)
+                ForEach(controller.activeRunsList) { run in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("\(run.provider.displayName) · \(run.assignment.kind.label): \(run.assignment.blockID)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(BrandTheme.ink)
                                 .lineLimit(1)
+                            Spacer()
+                            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                                Text(ActivityAggregator.formatDuration(ctx.date.timeIntervalSince(run.startedAt)))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                            }
+                            Button("Log") {
+                                controller.openLogFile(path: run.logFilePath)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Button("Stop") {
+                                controller.stopRun(id: run.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(BrandTheme.crimsonFill)
+                            .controlSize(.mini)
                         }
-                        .padding(8)
-                        .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
-                                .stroke(BrandTheme.line, lineWidth: 1)
-                        )
+                        Text(run.lastOutputLine)
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .lineLimit(1)
                     }
+                    .padding(8)
+                    .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BrandTheme.controlRadius)
+                            .stroke(BrandTheme.line, lineWidth: 1)
+                    )
                 }
 
                 // 2. User open PRs

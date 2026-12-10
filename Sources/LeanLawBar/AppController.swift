@@ -22,7 +22,7 @@ final class AppController: ObservableObject {
     @Published var githubLogin: String?
     @Published var hasFork: Bool = false
     @Published var githubError: String?
-    @Published var activeRuns: [ProviderID: ActiveRunState] = [:]
+    @Published var activeRuns: [UUID: ActiveRunState] = [:]
     @Published var runHistory: [RunLogEntry] = []
     @Published var launchAtLogin: Bool = false
     @Published var isRefreshing: Bool = false
@@ -41,8 +41,11 @@ final class AppController: ObservableObject {
     private let configStore: ConfigStore
     private let promptStore: PromptStore
     private let launchAgentManager: LaunchAgentManager
-    private var processHandles: [ProviderID: ActiveProcessHandle] = [:]
-    private var pendingStarts: Set<ProviderID> = []
+    private var processHandles: [UUID: ActiveProcessHandle] = [:]
+    private var pendingStartsByProvider: [ProviderID: Int] = [:]
+    private var activeWorktreePathsByRun: [UUID: String] = [:]
+    private var inFlightReservedBlockIDs: Set<String> = []
+    private var inFlightClaimRunIDs: Set<UUID> = []
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
     private var consecutiveFailures: [ProviderID: Int] = [:]
     private var failureBackoffUntil: [ProviderID: Date] = [:]
@@ -273,7 +276,7 @@ final class AppController: ObservableObject {
 
         if currentConfig.autoDragPolicy.autoMaintainRepo,
            activeRuns.isEmpty,
-           pendingStarts.isEmpty,
+           totalPendingStarts == 0,
            (lastRepoMaintenanceAt == nil || Date().timeIntervalSince(lastRepoMaintenanceAt!) >= 3600) {
             lastRepoMaintenanceAt = Date()
             let wtDir = configStore.worktreesDirectory
@@ -907,7 +910,7 @@ final class AppController: ObservableObject {
             return
         }
 
-        if !activeRuns.isEmpty || !pendingStarts.isEmpty {
+        if !activeRuns.isEmpty || totalPendingStarts > 0 {
             updateState = .waitingForIdle(target, stagedAppPath: stagedAppPath)
             return
         }
@@ -940,8 +943,48 @@ final class AppController: ObservableObject {
         openLogFile(path: updaterLogURL.path)
     }
 
+    var activeRunsList: [ActiveRunState] {
+        activeRuns.values.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    func activeRuns(for provider: ProviderID) -> [ActiveRunState] {
+        activeRuns.values
+            .filter { $0.provider == provider }
+            .sorted { $0.startedAt < $1.startedAt }
+    }
+
+    func runningCount(for provider: ProviderID) -> Int {
+        activeRuns.values.count { $0.provider == provider } + (pendingStartsByProvider[provider] ?? 0)
+    }
+
+    var totalPendingStarts: Int {
+        pendingStartsByProvider.values.reduce(0, +)
+    }
+
+    var totalBusyRuns: Int {
+        activeRuns.count + totalPendingStarts
+    }
+
+    var activeRunSummaryText: String {
+        ProviderID.allCases.compactMap { provider in
+            let count = activeRuns.values.count { $0.provider == provider }
+            guard count > 0 else { return nil }
+            return count > 1 ? "\(provider.displayName) ×\(count)" : provider.displayName
+        }.joined(separator: ", ")
+    }
+
+    func canStartAdditionalRun(for provider: ProviderID, respectGlobalCap: Bool = true) -> Bool {
+        let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        guard pcfg.enabled else { return false }
+        guard runningCount(for: provider) < pcfg.maxConcurrentRuns else { return false }
+        if respectGlobalCap {
+            return totalBusyRuns < config.maxConcurrentProviders
+        }
+        return true
+    }
+
     func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
-        let reserved = Set(activeRuns.values.map(\.assignment.blockID))
+        let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
         return BlockSelector.selectNextAssignment(
             for: provider,
             config: config,
@@ -969,47 +1012,81 @@ final class AppController: ObservableObject {
     func evaluateScheduleIfEnabled() async {
         guard config.masterEnabled else { return }
         if case .installing = updateState { return }
-        let busyCount = activeRuns.count + pendingStarts.count
-        guard busyCount < config.maxConcurrentProviders else { return }
+        guard totalBusyRuns < config.maxConcurrentProviders else { return }
 
         let cooldownSeconds = TimeInterval(min(config.runIntervalMinutes, config.autoDragPolicy.chainDelayMinutes) * 60)
         let now = Date()
-        var currentBusy = busyCount
+        var currentBusy = totalBusyRuns
+        var plannedCounts: [ProviderID: Int] = [:]
+        var madeProgress = true
+
+        // Round-robin across under-pace providers up to both per-provider and global concurrency limits
+        while currentBusy < config.maxConcurrentProviders && madeProgress {
+            madeProgress = false
+            for provider in ProviderID.allCases {
+                guard currentBusy < config.maxConcurrentProviders else { break }
+                let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+                guard paceDecisions[provider]?.canRun == true else { continue }
+                let occupied = runningCount(for: provider) + (plannedCounts[provider] ?? 0)
+                guard occupied < pcfg.maxConcurrentRuns else { continue }
+                if occupied == 0,
+                   let last = lastAutoRunAttempt[provider],
+                   now.timeIntervalSince(last) < cooldownSeconds {
+                    continue
+                }
+                plannedCounts[provider, default: 0] += 1
+                currentBusy += 1
+                madeProgress = true
+            }
+        }
 
         for provider in ProviderID.allCases {
-            guard currentBusy < config.maxConcurrentProviders else { break }
-            guard activeRuns[provider] == nil, !pendingStarts.contains(provider) else { continue }
-            guard paceDecisions[provider]?.canRun == true else { continue }
-            if let last = lastAutoRunAttempt[provider], now.timeIntervalSince(last) < cooldownSeconds {
-                continue
-            }
+            let count = plannedCounts[provider] ?? 0
+            guard count > 0 else { continue }
             lastAutoRunAttempt[provider] = now
-            pendingStarts.insert(provider)
-            currentBusy += 1
-            Task { @MainActor [weak self] in
-                await self?.startRun(for: provider)
+            for _ in 0..<count {
+                pendingStartsByProvider[provider, default: 0] += 1
+                Task { @MainActor [weak self] in
+                    await self?.startRun(for: provider)
+                }
             }
         }
     }
 
     func triggerRunNow(for provider: ProviderID) {
-        guard activeRuns[provider] == nil, !pendingStarts.contains(provider) else { return }
+        let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        guard runningCount(for: provider) < pcfg.maxConcurrentRuns else { return }
         consecutiveFailures[provider] = 0
         failureBackoffUntil.removeValue(forKey: provider)
-        pendingStarts.insert(provider)
+        pendingStartsByProvider[provider, default: 0] += 1
         Task { @MainActor [weak self] in
             await self?.startRun(for: provider, manualTrigger: true)
         }
     }
 
+    func stopRun(id: UUID) {
+        processHandles[id]?.terminateNow()
+    }
+
     func stopRun(for provider: ProviderID) {
-        processHandles[provider]?.terminateNow()
+        for run in activeRuns(for: provider) {
+            processHandles[run.id]?.terminateNow()
+        }
     }
 
     private func startRun(for provider: ProviderID, manualTrigger: Bool = false) async {
-        defer { pendingStarts.remove(provider) }
-        guard activeRuns[provider] == nil else { return }
+        defer {
+            let current = pendingStartsByProvider[provider] ?? 0
+            if current <= 1 {
+                pendingStartsByProvider.removeValue(forKey: provider)
+            } else {
+                pendingStartsByProvider[provider] = current - 1
+            }
+        }
+
         let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+        let activeForProvider = activeRuns.values.count { $0.provider == provider }
+        guard activeForProvider < pcfg.maxConcurrentRuns else { return }
 
         if !manualTrigger && paceDecisions[provider]?.canRun != true {
             return
@@ -1025,10 +1102,19 @@ final class AppController: ObservableObject {
         await refreshGitHub()
         self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
 
-        let reserved = Set(activeRuns.values.map(\.assignment.blockID))
+        let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
+        let hasClaimInFlight = activeRuns.values.contains(where: {
+            $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
+        }) || !inFlightClaimRunIDs.isEmpty
+
+        var selectionConfig = config
+        if hasClaimInFlight {
+            selectionConfig.steeringProfile.allowOpeningNewClaims = false
+        }
+
         guard let assignment = BlockSelector.selectNextAssignment(
             for: provider,
-            config: config,
+            config: selectionConfig,
             blocks: blocks,
             openClaims: openClaims,
             openPRs: openPRs,
@@ -1048,15 +1134,28 @@ final class AppController: ObservableObject {
             pinBlock(nil)
         }
 
+        let runID = UUID()
+        inFlightReservedBlockIDs.insert(assignment.blockID)
+        let isClaimKind = assignment.kind == .claimAndEncode || assignment.kind == .activeClaim
+        if isClaimKind {
+            inFlightClaimRunIDs.insert(runID)
+        }
+        defer {
+            inFlightReservedBlockIDs.remove(assignment.blockID)
+            inFlightClaimRunIDs.remove(runID)
+        }
+
         try? configStore.ensureDirectories()
         let stamp = Int(Date().timeIntervalSince1970)
-        let logURL = configStore.logsDirectory.appendingPathComponent("\(provider.rawValue)-\(assignment.blockID)-\(stamp).log")
+        let logURL = configStore.logsDirectory.appendingPathComponent("\(provider.rawValue)-\(assignment.blockID)-\(stamp)-\(runID.uuidString.prefix(4).lowercased()).log")
 
+        let occupiedWT = Set(activeWorktreePathsByRun.values)
         let wtResult = await AgentRunner.prepareWorktree(
             repoDirectory: config.repoDirectory,
             worktreesDirectory: configStore.worktreesDirectory,
             assignment: assignment,
-            provider: provider
+            provider: provider,
+            occupiedWorktreePaths: occupiedWT
         )
 
         let worktreePath: String
@@ -1077,16 +1176,22 @@ final class AppController: ObservableObject {
             promptStore: promptStore
         )
         let handle = ActiveProcessHandle()
-        processHandles[provider] = handle
+        processHandles[runID] = handle
+        activeWorktreePathsByRun[runID] = worktreePath
         let startedAt = Date()
 
-        activeRuns[provider] = ActiveRunState(
+        activeRuns[runID] = ActiveRunState(
+            id: runID,
             provider: provider,
             assignment: assignment,
             startedAt: startedAt,
             logFilePath: logURL.path,
             lastOutputLine: "Starting \(provider.displayName) (\(plan.shortBadgeLabel)) on \(assignment.blockID)..."
         )
+
+        // Release pre-start locks now that activeRuns tracks both blockID and active claim status
+        inFlightReservedBlockIDs.remove(assignment.blockID)
+        inFlightClaimRunIDs.remove(runID)
 
         let result = await AgentRunner.executeHeadless(
             provider: provider,
@@ -1099,12 +1204,13 @@ final class AppController: ObservableObject {
             handle: handle
         ) { [weak self] line in
             Task { @MainActor [weak self] in
-                self?.activeRuns[provider]?.lastOutputLine = line
+                self?.activeRuns[runID]?.lastOutputLine = line
             }
         }
 
-        activeRuns.removeValue(forKey: provider)
-        processHandles.removeValue(forKey: provider)
+        activeRuns.removeValue(forKey: runID)
+        processHandles.removeValue(forKey: runID)
+        activeWorktreePathsByRun.removeValue(forKey: runID)
 
         if result.succeeded {
             consecutiveFailures[provider] = 0
@@ -1137,82 +1243,87 @@ final class AppController: ObservableObject {
         if result.succeeded,
            config.autoSecondReaderPass,
            (assignment.kind == .claimAndEncode || assignment.kind == .activeClaim),
-           let readerProvider = plan.secondReaderProvider,
-           activeRuns[readerProvider] == nil {
+           let readerProvider = plan.secondReaderProvider {
             var readerCfg = config.providers[readerProvider] ?? ProviderConfig.defaultConfig(for: readerProvider)
-            if let readerModel = plan.secondReaderModel, !readerModel.isEmpty {
-                readerCfg.modelOverride = readerModel
-            }
-            readerCfg.effort = plan.secondReaderEffort
-            readerCfg.strategy = .direct
-
-            let readerPlan = ResolvedExecutionPlan(
-                provider: readerProvider,
-                strategy: .direct,
-                primaryModel: readerCfg.modelOverride,
-                primaryEffort: readerCfg.effort,
-                fallbackModel: "",
-                advisorModel: "",
-                advisorEffort: .default,
-                shortBadgeLabel: "Blind 2nd Reader"
-            )
-            let readerPrompt = PromptBuilder.buildSecondReaderPrompt(
-                for: assignment,
-                secondReaderProvider: readerProvider,
-                config: config,
-                promptStore: promptStore
-            )
-            let readerStamp = Int(Date().timeIntervalSince1970)
-            let readerLogURL = configStore.logsDirectory.appendingPathComponent("\(readerProvider.rawValue)-\(assignment.blockID)-second-reader-\(readerStamp).log")
-            let readerHandle = ActiveProcessHandle()
-            processHandles[readerProvider] = readerHandle
-            let readerStart = Date()
-
-            activeRuns[readerProvider] = ActiveRunState(
-                provider: readerProvider,
-                assignment: assignment,
-                startedAt: readerStart,
-                logFilePath: readerLogURL.path,
-                lastOutputLine: "Blind second reading on \(assignment.blockID)..."
-            )
-
-            let readerRes = await AgentRunner.executeHeadless(
-                provider: readerProvider,
-                providerConfig: readerCfg,
-                plan: readerPlan,
-                worktreePath: worktreePath,
-                prompt: readerPrompt,
-                logURL: readerLogURL,
-                maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
-                handle: readerHandle
-            ) { [weak self] line in
-                Task { @MainActor [weak self] in
-                    self?.activeRuns[readerProvider]?.lastOutputLine = line
+            if runningCount(for: readerProvider) < readerCfg.maxConcurrentRuns {
+                if let readerModel = plan.secondReaderModel, !readerModel.isEmpty {
+                    readerCfg.modelOverride = readerModel
                 }
-            }
+                readerCfg.effort = plan.secondReaderEffort
+                readerCfg.strategy = .direct
 
-            activeRuns.removeValue(forKey: readerProvider)
-            processHandles.removeValue(forKey: readerProvider)
+                let readerPlan = ResolvedExecutionPlan(
+                    provider: readerProvider,
+                    strategy: .direct,
+                    primaryModel: readerCfg.modelOverride,
+                    primaryEffort: readerCfg.effort,
+                    fallbackModel: "",
+                    advisorModel: "",
+                    advisorEffort: .default,
+                    shortBadgeLabel: "Blind 2nd Reader"
+                )
+                let readerPrompt = PromptBuilder.buildSecondReaderPrompt(
+                    for: assignment,
+                    secondReaderProvider: readerProvider,
+                    config: config,
+                    promptStore: promptStore
+                )
+                let readerRunID = UUID()
+                let readerStamp = Int(Date().timeIntervalSince1970)
+                let readerLogURL = configStore.logsDirectory.appendingPathComponent("\(readerProvider.rawValue)-\(assignment.blockID)-second-reader-\(readerStamp).log")
+                let readerHandle = ActiveProcessHandle()
+                processHandles[readerRunID] = readerHandle
+                activeWorktreePathsByRun[readerRunID] = worktreePath
+                let readerStart = Date()
 
-            let readerEntry = RunLogEntry(
-                timestamp: readerStart,
-                provider: readerProvider,
-                assignmentKind: .crossFamilyJudge,
-                blockID: assignment.blockID,
-                succeeded: readerRes.succeeded,
-                durationSeconds: Date().timeIntervalSince(readerStart),
-                summary: "2nd Reader: \(readerRes.summary)",
-                logFilePath: readerLogURL.path
-            )
-            runHistory.insert(readerEntry, at: 0)
-            if runHistory.count > 100 {
-                runHistory = Array(runHistory.prefix(100))
+                activeRuns[readerRunID] = ActiveRunState(
+                    id: readerRunID,
+                    provider: readerProvider,
+                    assignment: assignment,
+                    startedAt: readerStart,
+                    logFilePath: readerLogURL.path,
+                    lastOutputLine: "Blind second reading on \(assignment.blockID)..."
+                )
+
+                let readerRes = await AgentRunner.executeHeadless(
+                    provider: readerProvider,
+                    providerConfig: readerCfg,
+                    plan: readerPlan,
+                    worktreePath: worktreePath,
+                    prompt: readerPrompt,
+                    logURL: readerLogURL,
+                    maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
+                    handle: readerHandle
+                ) { [weak self] line in
+                    Task { @MainActor [weak self] in
+                        self?.activeRuns[readerRunID]?.lastOutputLine = line
+                    }
+                }
+
+                activeRuns.removeValue(forKey: readerRunID)
+                processHandles.removeValue(forKey: readerRunID)
+                activeWorktreePathsByRun.removeValue(forKey: readerRunID)
+
+                let readerEntry = RunLogEntry(
+                    timestamp: readerStart,
+                    provider: readerProvider,
+                    assignmentKind: .crossFamilyJudge,
+                    blockID: assignment.blockID,
+                    succeeded: readerRes.succeeded,
+                    durationSeconds: Date().timeIntervalSince(readerStart),
+                    summary: "2nd Reader: \(readerRes.summary)",
+                    logFilePath: readerLogURL.path
+                )
+                runHistory.insert(readerEntry, at: 0)
+                if runHistory.count > 100 {
+                    runHistory = Array(runHistory.prefix(100))
+                }
+                try? configStore.saveHistory(runHistory)
             }
-            try? configStore.saveHistory(runHistory)
         }
 
         await refreshAll()
-        if activeRuns.isEmpty && pendingStarts.isEmpty, case .waitingForIdle = updateState {
+        if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
         }
     }

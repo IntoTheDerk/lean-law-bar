@@ -2,13 +2,28 @@ import Foundation
 import LeanLawBarCore
 
 struct ActiveRunState: Identifiable, Sendable {
+    let id: UUID
     let provider: ProviderID
     let assignment: WorkAssignment
     let startedAt: Date
     let logFilePath: String
     var lastOutputLine: String
 
-    var id: ProviderID { provider }
+    init(
+        id: UUID = UUID(),
+        provider: ProviderID,
+        assignment: WorkAssignment,
+        startedAt: Date,
+        logFilePath: String,
+        lastOutputLine: String
+    ) {
+        self.id = id
+        self.provider = provider
+        self.assignment = assignment
+        self.startedAt = startedAt
+        self.logFilePath = logFilePath
+        self.lastOutputLine = lastOutputLine
+    }
 }
 
 final class ActiveProcessHandle: @unchecked Sendable {
@@ -46,7 +61,8 @@ enum AgentRunner {
         repoDirectory: String,
         worktreesDirectory: URL,
         assignment: WorkAssignment,
-        provider: ProviderID
+        provider: ProviderID,
+        occupiedWorktreePaths: Set<String> = []
     ) async -> Result<String, NSError> {
         let fm = FileManager.default
         if !fm.fileExists(atPath: worktreesDirectory.path) {
@@ -102,9 +118,19 @@ enum AgentRunner {
         }
 
         let safeBranch = assignment.branchName.replacingOccurrences(of: "/", with: "-")
-        let worktreeURL = worktreesDirectory.appendingPathComponent("\(provider.rawValue)-\(safeBranch)", isDirectory: true)
+        let candidateURL = worktreesDirectory.appendingPathComponent("\(provider.rawValue)-\(safeBranch)", isDirectory: true)
+        let worktreeURL: URL
+        let effectiveBranchName: String
+        if occupiedWorktreePaths.contains(candidateURL.path) {
+            let suffix = String(UUID().uuidString.prefix(6).lowercased())
+            worktreeURL = worktreesDirectory.appendingPathComponent("\(provider.rawValue)-\(safeBranch)-\(suffix)", isDirectory: true)
+            effectiveBranchName = "\(assignment.branchName)-\(suffix)"
+        } else {
+            worktreeURL = candidateURL
+            effectiveBranchName = assignment.branchName
+        }
 
-        if fm.fileExists(atPath: worktreeURL.path) {
+        if fm.fileExists(atPath: worktreeURL.path) && !occupiedWorktreePaths.contains(worktreeURL.path) {
             // Re-use clean worktree or verify it's a valid git worktree
             let checkRes = await ShellHelper.run(
                 executable: "git",
@@ -149,15 +175,15 @@ enum AgentRunner {
 
         let branchExists = await ShellHelper.run(
             executable: "git",
-            arguments: ["-C", effectiveRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/\(assignment.branchName)"],
+            arguments: ["-C", effectiveRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/\(effectiveBranchName)"],
             timeoutSeconds: 5
         )
 
         let wtArgs: [String]
         if branchExists.succeeded {
-            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", worktreeURL.path, assignment.branchName]
+            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", worktreeURL.path, effectiveBranchName]
         } else {
-            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", "-b", assignment.branchName, worktreeURL.path, baseRef]
+            wtArgs = ["-C", effectiveRepoDir, "worktree", "add", "-b", effectiveBranchName, worktreeURL.path, baseRef]
         }
 
         let addRes = await ShellHelper.run(executable: "git", arguments: wtArgs, timeoutSeconds: 30)

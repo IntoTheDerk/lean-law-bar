@@ -150,10 +150,10 @@ private struct ProviderModelCard: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text("Model")
+                    Text("Runner")
                         .font(.system(size: 10.5))
                         .foregroundStyle(BrandTheme.inkSoft)
-                        .frame(width: 52, alignment: .leading)
+                        .frame(width: 58, alignment: .leading)
 
                     Picker("", selection: Binding(
                         get: {
@@ -190,7 +190,7 @@ private struct ProviderModelCard: View {
                     Text("Custom ID")
                         .font(.system(size: 10))
                         .foregroundStyle(BrandTheme.inkSoft)
-                        .frame(width: 52, alignment: .leading)
+                        .frame(width: 58, alignment: .leading)
                     TextField("Leave blank for CLI default", text: Binding(
                         get: { pcfg.modelOverride },
                         set: { val in updateProvider { $0.modelOverride = val } }
@@ -200,17 +200,31 @@ private struct ProviderModelCard: View {
                 }
 
                 if pcfg.strategy != .direct {
+                    let advisorTitle = provider == .gemini ? "Orch / Adv" : "Advisor"
                     HStack(spacing: 6) {
-                        Text("Advisor")
+                        Text(advisorTitle)
                             .font(.system(size: 10.5))
                             .foregroundStyle(BrandTheme.inkSoft)
-                            .frame(width: 52, alignment: .leading)
-                        TextField("Advisor model ID", text: Binding(
-                            get: { pcfg.advisorModel },
-                            set: { val in updateProvider { $0.advisorModel = val } }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 10.5))
+                            .frame(width: 58, alignment: .leading)
+
+                        Picker("", selection: Binding(
+                            get: {
+                                catalog.contains(where: { $0.id == pcfg.advisorModel }) ? pcfg.advisorModel : "__custom__"
+                            },
+                            set: { picked in
+                                if picked != "__custom__" {
+                                    updateProvider { $0.advisorModel = picked }
+                                }
+                            }
+                        )) {
+                            ForEach(catalog) { entry in
+                                Text(entry.displayName).tag(entry.id)
+                            }
+                            if !catalog.contains(where: { $0.id == pcfg.advisorModel }) {
+                                Text("Custom (\(pcfg.advisorModel.isEmpty ? "none" : pcfg.advisorModel))").tag("__custom__")
+                            }
+                        }
+                        .labelsHidden()
 
                         Picker("", selection: Binding(
                             get: { pcfg.advisorEffort },
@@ -223,6 +237,44 @@ private struct ProviderModelCard: View {
                         .labelsHidden()
                         .frame(width: 82)
                     }
+
+                    HStack(spacing: 6) {
+                        Text("Advisor ID")
+                            .font(.system(size: 10))
+                            .foregroundStyle(BrandTheme.inkSoft)
+                            .frame(width: 58, alignment: .leading)
+                        TextField("Advisor / orchestrator model ID", text: Binding(
+                            get: { pcfg.advisorModel },
+                            set: { val in updateProvider { $0.advisorModel = val } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 10.5))
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text("Max workers")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                        .frame(width: 72, alignment: .leading)
+                    Stepper(
+                        "\(pcfg.maxConcurrentRuns)",
+                        value: Binding(
+                            get: { pcfg.maxConcurrentRuns },
+                            set: { val in
+                                controller.updateConfig { cfg in
+                                    var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+                                    p.maxConcurrentRuns = val
+                                    cfg.providers[provider] = p
+                                }
+                            }
+                        ),
+                        in: 1...6,
+                        step: 1
+                    )
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    Spacer()
                 }
 
                 if provider == .claude {
@@ -230,7 +282,7 @@ private struct ProviderModelCard: View {
                         Text("Fallback")
                             .font(.system(size: 10.5))
                             .foregroundStyle(BrandTheme.inkSoft)
-                            .frame(width: 52, alignment: .leading)
+                            .frame(width: 58, alignment: .leading)
                         TextField("Optional --fallback-model", text: Binding(
                             get: { pcfg.fallbackModel },
                             set: { val in updateProvider { $0.fallbackModel = val } }

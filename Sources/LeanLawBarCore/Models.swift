@@ -205,7 +205,7 @@ public enum EfficiencyPreset: String, CaseIterable, Codable, Identifiable, Senda
     public var description: String {
         switch self {
         case .balanced:
-            return "Haiku + Sonnet, Hydrogen + Neon, and Luna + Sol Worker + Advisor pairs"
+            return "Haiku + Sonnet advisors (Claude), Hydrogen + Neon orch (Gemini), Luna + Sol advisor (Codex)"
         case .quotaSaver:
             return "Lightweight workers & lower reasoning effort to stretch weekly quota"
         case .maxRigor:
@@ -376,6 +376,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
     public var advisorEffort: ReasoningEffort
     public var fallbackModel: String
     public var roleOverrides: [TaskRole: RoleModelOverride]
+    public var maxConcurrentRuns: Int
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -396,6 +397,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         case advisorEffort
         case fallbackModel
         case roleOverrides
+        case maxConcurrentRuns
     }
 
     public init(
@@ -416,7 +418,8 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         advisorModel: String = "",
         advisorEffort: ReasoningEffort = .high,
         fallbackModel: String = "",
-        roleOverrides: [TaskRole: RoleModelOverride] = [:]
+        roleOverrides: [TaskRole: RoleModelOverride] = [:],
+        maxConcurrentRuns: Int = 1
     ) {
         self.enabled = enabled
         self.runOnlyWhenUnderPace = runOnlyWhenUnderPace
@@ -436,6 +439,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.advisorEffort = advisorEffort
         self.fallbackModel = fallbackModel
         self.roleOverrides = roleOverrides
+        self.maxConcurrentRuns = min(6, max(1, maxConcurrentRuns))
     }
 
     public init(from decoder: Decoder) throws {
@@ -472,6 +476,8 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         } else {
             self.roleOverrides = (try? c.decodeIfPresent([TaskRole: RoleModelOverride].self, forKey: .roleOverrides)) ?? [:]
         }
+        let rawRuns = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentRuns) ?? 1
+        self.maxConcurrentRuns = min(6, max(1, rawRuns))
     }
 
     public static func defaultConfig(for provider: ProviderID) -> ProviderConfig {
@@ -484,7 +490,8 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
                 effort: .medium,
                 advisorModel: "sonnet",
                 advisorEffort: .high,
-                roleOverrides: [.judging: RoleModelOverride(model: "sonnet", effort: .high)]
+                roleOverrides: [:],
+                maxConcurrentRuns: 1
             )
         case .gemini:
             return ProviderConfig(
@@ -492,9 +499,10 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
                 modelOverride: "gemini-4-hydrogen-high",
                 strategy: .workerPlusAdvisor,
                 effort: .default,
-                advisorModel: "gemini-4-neon-high",
+                advisorModel: "gemini-pro-orchestrator-neon",
                 advisorEffort: .default,
-                roleOverrides: [.judging: RoleModelOverride(model: "gemini-4-neon-high", effort: .default)]
+                roleOverrides: [:],
+                maxConcurrentRuns: 1
             )
         case .codex:
             return ProviderConfig(
@@ -504,7 +512,8 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
                 effort: .medium,
                 advisorModel: "gpt-6.2-sol",
                 advisorEffort: .high,
-                roleOverrides: [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .high)]
+                roleOverrides: [:],
+                maxConcurrentRuns: 1
             )
         }
     }
@@ -1366,7 +1375,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     ) {
         self.masterEnabled = masterEnabled
         self.runIntervalMinutes = min(240, max(5, runIntervalMinutes))
-        self.maxConcurrentProviders = min(3, max(1, maxConcurrentProviders))
+        self.maxConcurrentProviders = min(12, max(1, maxConcurrentProviders))
         self.repoDirectory = repoDirectory
         self.selectedJurisdictions = selectedJurisdictions.isEmpty ? [.federal] : selectedJurisdictions
         self.areasOfInterest = areasOfInterest
@@ -1395,7 +1404,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         let rawInterval = try c.decodeIfPresent(Int.self, forKey: .runIntervalMinutes) ?? 30
         self.runIntervalMinutes = min(240, max(5, rawInterval))
         let rawConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentProviders) ?? 1
-        self.maxConcurrentProviders = min(3, max(1, rawConcurrent))
+        self.maxConcurrentProviders = min(12, max(1, rawConcurrent))
         self.repoDirectory = try c.decodeIfPresent(String.self, forKey: .repoDirectory) ?? AppConfig.defaultRepoDirectory()
         let rawJurisdictions = try c.decodeIfPresent([JurisdictionID].self, forKey: .selectedJurisdictions) ?? [.federal]
         self.selectedJurisdictions = rawJurisdictions.isEmpty ? [.federal] : rawJurisdictions
@@ -1433,7 +1442,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public func normalized() -> AppConfig {
         var copy = self
         copy.runIntervalMinutes = min(240, max(5, copy.runIntervalMinutes))
-        copy.maxConcurrentProviders = min(3, max(1, copy.maxConcurrentProviders))
+        copy.maxConcurrentProviders = min(12, max(1, copy.maxConcurrentProviders))
         if copy.selectedJurisdictions.isEmpty {
             copy.selectedJurisdictions = [.federal]
         }
@@ -1448,6 +1457,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             pc.weeklyBudgetUnits = max(1.0, pc.weeklyBudgetUnits)
             pc.reserveHeadroomPct = min(90.0, max(0.0, pc.reserveHeadroomPct))
             pc.paceSlackPct = min(50.0, max(-25.0, pc.paceSlackPct))
+            pc.maxConcurrentRuns = min(6, max(1, pc.maxConcurrentRuns))
             copy.providers[p] = pc
         }
         return copy

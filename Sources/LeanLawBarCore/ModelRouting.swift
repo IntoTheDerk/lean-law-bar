@@ -162,23 +162,23 @@ public enum ModelRouting {
             gemini.strategy = .workerPlusAdvisor
             gemini.modelOverride = "gemini-4-hydrogen-high"
             gemini.effort = .default
-            gemini.advisorModel = "gemini-4-neon-high"
+            gemini.advisorModel = "gemini-pro-orchestrator-neon"
             gemini.advisorEffort = .default
-            gemini.roleOverrides = [.judging: RoleModelOverride(model: "gemini-4-neon-high", effort: .default)]
+            gemini.roleOverrides = [:]
 
             claude.strategy = .workerPlusAdvisor
             claude.modelOverride = "haiku"
             claude.effort = .medium
             claude.advisorModel = "sonnet"
             claude.advisorEffort = .high
-            claude.roleOverrides = [.judging: RoleModelOverride(model: "sonnet", effort: .high)]
+            claude.roleOverrides = [:]
 
             codex.strategy = .workerPlusAdvisor
             codex.modelOverride = "gpt-6-luna"
             codex.effort = .medium
             codex.advisorModel = "gpt-6.2-sol"
             codex.advisorEffort = .high
-            codex.roleOverrides = [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .high)]
+            codex.roleOverrides = [:]
 
             config.enableAdvisorSubagents = true
             config.crossFamilyAdvisorEnabled = true
@@ -187,23 +187,23 @@ public enum ModelRouting {
             gemini.strategy = .workerPlusAdvisor
             gemini.modelOverride = "gemini-4-hydrogen-medium"
             gemini.effort = .default
-            gemini.advisorModel = "gemini-4-neon-medium"
+            gemini.advisorModel = "gemini-pro-orchestrator-neon"
             gemini.advisorEffort = .default
-            gemini.roleOverrides = [.judging: RoleModelOverride(model: "gemini-4-neon-medium", effort: .default)]
+            gemini.roleOverrides = [:]
 
             claude.strategy = .workerPlusAdvisor
             claude.modelOverride = "haiku"
             claude.effort = .low
             claude.advisorModel = "sonnet"
             claude.advisorEffort = .medium
-            claude.roleOverrides = [.judging: RoleModelOverride(model: "sonnet", effort: .medium)]
+            claude.roleOverrides = [:]
 
             codex.strategy = .workerPlusAdvisor
             codex.modelOverride = "gpt-6-luna"
             codex.effort = .low
             codex.advisorModel = "gpt-6.2-sol"
             codex.advisorEffort = .medium
-            codex.roleOverrides = [.judging: RoleModelOverride(model: "gpt-6.2-sol", effort: .medium)]
+            codex.roleOverrides = [:]
 
             config.enableAdvisorSubagents = true
 
@@ -375,8 +375,11 @@ public enum ModelRouting {
         advisorModel: String
     ) -> String {
         let primaryShort = compactModelName(primaryModel, fallback: "default")
-        if strategy == .workerPlusAdvisor, !advisorModel.isEmpty {
+        if strategy != .direct, !advisorModel.isEmpty {
             let advisorShort = compactModelName(advisorModel, fallback: advisorModel)
+            if advisorModel.lowercased().contains("orchestrator") {
+                return "\(primaryShort) · \(advisorShort)"
+            }
             return "\(primaryShort) · \(advisorShort) advisor"
         }
         if primaryEffort != .default {
@@ -393,9 +396,12 @@ public enum ModelRouting {
         if lower == "sonnet" { return "Sonnet" }
         if lower == "opus" { return "Opus" }
         if lower.contains("hydrogen") { return "Hydrogen" }
-        if lower.contains("neon") { return lower.contains("orchestrator") ? "Orch Neon" : "Neon" }
-        if lower.contains("carbon") { return lower.contains("orchestrator") ? "Orch Carbon" : "Carbon" }
-        if lower.contains("argon") { return lower.contains("orchestrator") ? "Orch Argon" : "Argon" }
+        if lower == "gemini-pro-orchestrator-neon" { return "Neon orch" }
+        if lower == "gemini-pro-orchestrator" { return "Carbon orch" }
+        if lower == "gemini-pro-orchestrator-argon" { return "Argon orch" }
+        if lower.contains("neon") { return lower.contains("orchestrator") ? "Neon orch" : "Neon" }
+        if lower.contains("carbon") { return lower.contains("orchestrator") ? "Carbon orch" : "Carbon" }
+        if lower.contains("argon") { return lower.contains("orchestrator") ? "Argon orch" : "Argon" }
         if lower.contains("luna") { return "Luna" }
         if lower.contains("sol") { return "Sol" }
         if lower.contains("astra") { return "Astra" }

@@ -251,8 +251,10 @@ struct PopoverView: View {
 
     private var headerSubtitle: String {
         if !controller.activeRuns.isEmpty {
-            let names = controller.activeRuns.keys.map(\.displayName).sorted().joined(separator: ", ")
-            return "Running: \(names)"
+            let summary = controller.activeRunSummaryText
+            return controller.activeRuns.count > 1
+                ? "Running \(controller.activeRuns.count): \(summary)"
+                : "Running: \(summary)"
         }
         if controller.config.masterEnabled {
             return "Hub active · every \(controller.config.runIntervalMinutes)m"
@@ -951,7 +953,7 @@ private struct ProviderCardView: View {
             detailLine: "No data"
         )
         let decision = controller.paceDecisions[provider]
-        let activeRun = controller.activeRuns[provider]
+        let providerRuns = controller.activeRuns(for: provider)
         let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
         let assignment = controller.previewNextAssignment(for: provider)
         let plan = controller.resolvedPlan(for: provider, assignment: assignment)
@@ -965,7 +967,7 @@ private struct ProviderCardView: View {
                         pcfg: pcfg,
                         snap: snap,
                         decision: decision,
-                        activeRun: activeRun,
+                        providerRuns: providerRuns,
                         reserveCap: reserveCap,
                         assignment: assignment,
                         modelBadge: plan.shortBadgeLabel,
@@ -977,7 +979,7 @@ private struct ProviderCardView: View {
                     pcfg: pcfg,
                     snap: snap,
                     decision: decision,
-                    activeRun: activeRun,
+                    providerRuns: providerRuns,
                     reserveCap: reserveCap,
                     assignment: assignment,
                     modelBadge: plan.shortBadgeLabel,
@@ -993,7 +995,7 @@ private struct ProviderCardView: View {
         pcfg: ProviderConfig,
         snap: UsageSnapshot,
         decision: PaceDecision?,
-        activeRun: ActiveRunState?,
+        providerRuns: [ActiveRunState],
         reserveCap: Double,
         assignment: WorkAssignment?,
         modelBadge: String,
@@ -1064,8 +1066,8 @@ private struct ProviderCardView: View {
                 }
             }
 
-            // Active Run Bar (shown whenever provider is executing)
-            if let activeRun {
+            // Active Run Bars (shown whenever one or more workers are executing on this provider)
+            ForEach(providerRuns) { activeRun in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         ProgressView()
@@ -1081,7 +1083,7 @@ private struct ProviderCardView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         Button("Stop") {
-                            controller.stopRun(for: provider)
+                            controller.stopRun(id: activeRun.id)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(BrandTheme.crimsonFill)
@@ -1096,8 +1098,8 @@ private struct ProviderCardView: View {
                 .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: BrandTheme.controlRadius))
             }
 
-            // Expandable Inline Drawer (hidden when collapsed unless active run needs Log/Stop above)
-            if isExpanded && activeRun == nil {
+            // Expandable Inline Drawer (stays accessible even while a worker is active so you can launch +1 or adjust)
+            if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
                     ViewThatFits(in: .horizontal) {
                         // Wide 1-row drawer toolbar
@@ -1108,7 +1110,7 @@ private struct ProviderCardView: View {
                             if showsCalibrate(snap: snap) {
                                 calibrateButton(snap: snap)
                             }
-                            runNowButton(pcfg: pcfg)
+                            runNowButton(pcfg: pcfg, runningCount: providerRuns.count)
                         }
 
                         // Compact 2x2 wrap drawer toolbar (<410px)
@@ -1123,8 +1125,18 @@ private struct ProviderCardView: View {
                                     calibrateButton(snap: snap)
                                 }
                                 Spacer()
-                                runNowButton(pcfg: pcfg)
+                                runNowButton(pcfg: pcfg, runningCount: providerRuns.count)
                             }
+                        }
+                    }
+
+                    if pcfg.maxConcurrentRuns > 1 || !providerRuns.isEmpty {
+                        HStack(spacing: 6) {
+                            Text("Slots: \(providerRuns.count)/\(pcfg.maxConcurrentRuns) active")
+                                .font(.system(size: 10, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
                         }
                     }
 
@@ -1352,13 +1364,14 @@ private struct ProviderCardView: View {
         .controlSize(.mini)
     }
 
-    private func runNowButton(pcfg: ProviderConfig) -> some View {
-        Button("Run Now") {
+    private func runNowButton(pcfg: ProviderConfig, runningCount: Int) -> some View {
+        let label = runningCount > 0 ? "Run +1" : "Run Now"
+        return Button(label) {
             controller.triggerRunNow(for: provider)
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .disabled(!pcfg.enabled)
-        .help("Run one assignment manually now (ignores paused scheduler; enforces reserve cap)")
+        .disabled(!pcfg.enabled || controller.runningCount(for: provider) >= pcfg.maxConcurrentRuns)
+        .help("Run one assignment manually now (up to \(pcfg.maxConcurrentRuns) concurrent workers; enforces reserve cap)")
     }
 }

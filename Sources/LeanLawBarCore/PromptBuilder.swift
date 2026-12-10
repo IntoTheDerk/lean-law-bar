@@ -116,18 +116,26 @@ public enum PromptBuilder {
             - Delegate bulk reading or isolated second-reading verification to fresh subagents with bounded scope and only escalate true statutory ambiguities.
             """
         case .workerPlusAdvisor:
+            let workerLabel = plan.primaryModel.isEmpty ? "the configured runner model" : "`\(plan.primaryModel)`"
+            let advisorLabel = plan.advisorModel.isEmpty ? "the configured advisor model" : "`\(plan.advisorModel)`"
             if provider == .claude && config.enableAdvisorSubagents {
                 return """
-                EXECUTION STRATEGY (Worker + Advisor):
-                - Execute routine file/XML lookups, Python checks, and `lake` commands yourself.
-                - Use the preconfigured `legal-advisor` subagent (`\(plan.advisorModel.isEmpty ? "default" : plan.advisorModel)`) sparingly for hard statutory interpretation calls, rule-kind boundaries, and final sanity checks.
-                - Use the preconfigured `blind-second-reader` subagent for independent blind Layer 3 second readings (pass ONLY draft rule data, full provision text, and `docs/rule-shape.md` — never your drafting reasoning).
+                EXECUTION STRATEGY (Runner + Advisors):
+                - You are the \(workerLabel) runner executing routine file/XML lookups, Python checks, and `lake` commands yourself.
+                - Use the preconfigured `legal-advisor` subagent (\(advisorLabel)) sparingly for hard statutory interpretation calls, rule-kind boundaries, and final sanity checks.
+                - Use the preconfigured `blind-second-reader` subagent (\(advisorLabel)) for independent blind Layer 3 second readings (pass ONLY draft rule data, full provision text, and `docs/rule-shape.md` — never your drafting reasoning).
                 """
             }
-            let advisorLabel = plan.advisorModel.isEmpty ? "the configured advisor model" : "`\(plan.advisorModel)`"
+            if provider == .gemini {
+                return """
+                EXECUTION STRATEGY (Runner + Neon Orchestrator / Advisor):
+                - Execute routine XML lookups, Python checks, and `lake` builds directly with the \(workerLabel) runner first.
+                - Escalate hard statutory calls, borderline rule kinds, orchestration, or independent second readings to an isolated subagent using \(advisorLabel) (seeing only draft data, statutory text, and `docs/rule-shape.md`).
+                """
+            }
             return """
-            EXECUTION STRATEGY (Worker + Advisor):
-            - Execute routine XML lookups, Python checks, and `lake` builds directly with the worker model first.
+            EXECUTION STRATEGY (Runner + Advisor):
+            - Execute routine XML lookups, Python checks, and `lake` builds directly with the \(workerLabel) runner first.
             - Escalate hard statutory calls, borderline rule kinds, or independent second readings to an isolated subagent using \(advisorLabel) (seeing only draft data, statutory text, and `docs/rule-shape.md`).
             """
         }

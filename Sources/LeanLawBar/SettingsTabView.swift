@@ -235,20 +235,21 @@ struct SettingsTabView: View {
                         }
 
                         HStack {
-                            Text("Max parallel providers")
+                            Text("Max total parallel runs")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(BrandTheme.ink)
                             Spacer()
-                            Picker("", selection: Binding(
-                                get: { controller.config.maxConcurrentProviders },
-                                set: { val in controller.updateConfig { $0.maxConcurrentProviders = val } }
-                            )) {
-                                Text("1").tag(1)
-                                Text("2").tag(2)
-                                Text("3").tag(3)
-                            }
-                            .labelsHidden()
-                            .frame(width: 90)
+                            Stepper(
+                                "\(controller.config.maxConcurrentProviders)",
+                                value: Binding(
+                                    get: { controller.config.maxConcurrentProviders },
+                                    set: { val in controller.updateConfig { $0.maxConcurrentProviders = val } }
+                                ),
+                                in: 1...12,
+                                step: 1
+                            )
+                            .font(.system(size: 11))
+                            .monospacedDigit()
                         }
 
                         Toggle("Enforce single-hub control (auto-park external runners on Start)", isOn: Binding(
@@ -440,6 +441,30 @@ struct SettingsTabView: View {
                                     }
                                     .labelsHidden()
                                     .frame(width: 72)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Text("Max workers:")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(BrandTheme.inkSoft)
+                                    Stepper(
+                                        "\(pcfg.maxConcurrentRuns)",
+                                        value: Binding(
+                                            get: { pcfg.maxConcurrentRuns },
+                                            set: { val in
+                                                controller.updateConfig { cfg in
+                                                    var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+                                                    p.maxConcurrentRuns = val
+                                                    cfg.providers[provider] = p
+                                                }
+                                            }
+                                        ),
+                                        in: 1...6,
+                                        step: 1
+                                    )
+                                    .font(.system(size: 10.5))
+                                    .monospacedDigit()
+                                    Spacer()
                                 }
                             }
                             if provider != ProviderID.allCases.last {

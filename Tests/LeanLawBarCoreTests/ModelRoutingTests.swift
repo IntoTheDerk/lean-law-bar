@@ -34,7 +34,7 @@ final class ModelRoutingTests: XCTestCase {
         ModelRouting.applyPreset(.balanced, to: &cfg)
         XCTAssertEqual(cfg.providers[.gemini]?.strategy, .workerPlusAdvisor)
         XCTAssertEqual(cfg.providers[.gemini]?.modelOverride, "gemini-4-hydrogen-high")
-        XCTAssertEqual(cfg.providers[.gemini]?.advisorModel, "gemini-4-neon-high")
+        XCTAssertEqual(cfg.providers[.gemini]?.advisorModel, "gemini-pro-orchestrator-neon")
         XCTAssertEqual(cfg.providers[.claude]?.strategy, .workerPlusAdvisor)
         XCTAssertEqual(cfg.providers[.claude]?.modelOverride, "haiku")
         XCTAssertEqual(cfg.providers[.claude]?.advisorModel, "sonnet")
@@ -76,15 +76,22 @@ final class ModelRoutingTests: XCTestCase {
             config: cfg,
             underPaceProviders: [.claude, .gemini]
         )
-        // Balanced preset sets judging override -> sonnet / high and haiku + sonnet advisor
-        XCTAssertEqual(claudePlan.primaryModel, "sonnet")
-        XCTAssertEqual(claudePlan.primaryEffort, .high)
+        // Balanced preset keeps haiku runner + sonnet advisors across roles (including judging)
+        XCTAssertEqual(claudePlan.primaryModel, "haiku")
+        XCTAssertEqual(claudePlan.primaryEffort, .medium)
+        XCTAssertEqual(claudePlan.advisorModel, "sonnet")
         XCTAssertEqual(claudePlan.secondReaderProvider, .gemini)
         XCTAssertNotNil(claudePlan.claudeAgentsJSON)
         let agentsData = claudePlan.claudeAgentsJSON!.data(using: .utf8)!
         let agentsObj = try! JSONSerialization.jsonObject(with: agentsData) as! [String: [String: String]]
         XCTAssertEqual(agentsObj["legal-advisor"]?["model"], "sonnet")
         XCTAssertEqual(agentsObj["blind-second-reader"]?["model"], "sonnet")
+
+        // Explicit custom per-role override still overrides runner when configured
+        cfg.providers[.claude]?.roleOverrides[.judging] = RoleModelOverride(model: "sonnet", effort: .high)
+        let customJudgePlan = ModelRouting.resolveExecutionPlan(for: .claude, assignment: judgeAssignment, config: cfg)
+        XCTAssertEqual(customJudgePlan.primaryModel, "sonnet")
+        XCTAssertEqual(customJudgePlan.primaryEffort, .high)
 
         let encodePlan = ModelRouting.resolveExecutionPlan(
             for: .claude,
@@ -94,13 +101,29 @@ final class ModelRoutingTests: XCTestCase {
         XCTAssertEqual(encodePlan.shortBadgeLabel, "Haiku · Sonnet advisor")
 
         let geminiPlan = ModelRouting.resolveExecutionPlan(for: .gemini, assignment: nil, config: cfg)
-        XCTAssertEqual(geminiPlan.shortBadgeLabel, "Hydrogen · Neon advisor")
+        XCTAssertEqual(geminiPlan.shortBadgeLabel, "Hydrogen · Neon orch")
 
         let codexPlan = ModelRouting.resolveExecutionPlan(for: .codex, assignment: nil, config: cfg)
         XCTAssertEqual(codexPlan.shortBadgeLabel, "Luna · Sol advisor")
+
+        // Prompt guidance mentions runner and advisor/orchestrator cleanly
+        let gemPrompt = PromptBuilder.buildPrompt(for: judgeAssignment, provider: .gemini, config: cfg, plan: geminiPlan)
+        XCTAssertTrue(gemPrompt.contains("gemini-4-hydrogen-high"))
+        XCTAssertTrue(gemPrompt.contains("gemini-pro-orchestrator-neon"))
     }
 
-    func testBackwardCompatibleV1ConfigDecoding() throws {
+    func testConcurrencyClampingAndBackwardCompatibleDefaults() throws {
+        var cfg = AppConfig.default()
+        cfg.maxConcurrentProviders = 99
+        cfg.providers[.claude]?.maxConcurrentRuns = 99
+        cfg.providers[.gemini]?.maxConcurrentRuns = 0
+        cfg.providers[.codex]?.maxConcurrentRuns = 4
+        let normalized = cfg.normalized()
+        XCTAssertEqual(normalized.maxConcurrentProviders, 12)
+        XCTAssertEqual(normalized.providers[.claude]?.maxConcurrentRuns, 6)
+        XCTAssertEqual(normalized.providers[.gemini]?.maxConcurrentRuns, 1)
+        XCTAssertEqual(normalized.providers[.codex]?.maxConcurrentRuns, 4)
+
         let v1JSON = """
         {
           "masterEnabled": true,
@@ -135,6 +158,7 @@ final class ModelRoutingTests: XCTestCase {
         XCTAssertTrue(decoded.masterEnabled)
         XCTAssertEqual(decoded.efficiencyPreset, .balanced)
         XCTAssertTrue(decoded.enableAdvisorSubagents)
+        XCTAssertEqual(decoded.providers[.claude]?.maxConcurrentRuns, 1)
         XCTAssertNotNil(decoded.providers[.gemini])
         XCTAssertNotNil(decoded.providers[.codex])
     }
