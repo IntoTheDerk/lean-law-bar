@@ -280,6 +280,7 @@ public enum BlockSelector {
             for claim in myOpenClaims {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
+                if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
                 if blockID.hasPrefix("lean-"), let j = JurisdictionID.allCases.first(where: { "lean-\($0.siteSlug)-law" == blockID }) {
                     return WorkAssignment(
                         kind: .provincialBuild,
@@ -405,7 +406,7 @@ public enum BlockSelector {
 
         // 4. Layer 5 Adversarial / EN-FR bilingual check on done blocks that still need French or adversarial coverage
         if let advPick = pickAdversarialBilingual(
-            for: provider, config: config, blocks: blocks, openPRs: openPRs, githubUser: githubUser,
+            for: provider, config: config, blocks: blocks, openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
             reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
         ) {
             return advPick
@@ -687,6 +688,7 @@ public enum BlockSelector {
         config: AppConfig,
         blocks: [RulesBlock],
         openPRs: [GitHubPRInfo],
+        myMergedPRs: [CompletedPRInfo],
         githubUser: String?,
         reservedBlockIDs: Set<String>,
         excluded: Set<String>,
@@ -698,7 +700,9 @@ public enum BlockSelector {
             .filter { $0.status == "done" }
             .filter { !excluded.contains($0.id) }
             .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
             .filter { block in
                 let needsFrench = block.verifications.contains {
                     $0.notChecked.contains(where: { $0.localizedCaseInsensitiveContains("french") })
@@ -706,7 +710,7 @@ public enum BlockSelector {
                 let hasAdversarial = block.verifications.contains {
                     ($0.layer ?? "").lowercased().contains("adversarial")
                 }
-                return needsFrench || (!block.verifications.isEmpty && !hasAdversarial && !hasVerification(block: block, from: provider))
+                return needsFrench || (!block.verifications.isEmpty && !hasAdversarial)
             }
             .sorted { lhs, rhs in
                 let ls = priorityScore(block: lhs, areas: config.areasOfInterest, steering: steering)

@@ -220,13 +220,26 @@ enum GitHubClient {
             openIssueNumbers = Set(decoded.map(\.number))
             claims = decoded
                 .filter { $0.title.hasPrefix("Claim:") }
-                .map {
-                    GitHubClaimInfo(
-                        number: $0.number,
-                        title: $0.title,
-                        authorLogin: $0.author?.login ?? "",
-                        updatedAt: UsageTelemetry.parseISO8601($0.updatedAt),
-                        url: $0.url ?? ""
+                .map { issue in
+                    let authorLogin = issue.author?.login ?? ""
+                    let commentEvents = (issue.comments ?? []).map { comment in
+                        PRFeedbackEvent(
+                            authorLogin: comment.author?.login ?? "",
+                            body: comment.body ?? "",
+                            date: UsageTelemetry.parseISO8601(comment.createdAt)
+                        )
+                    }
+                    let awaitingSteward = GitHubClaimInfo.evaluateAwaitingSteward(
+                        authorLogin: authorLogin,
+                        comments: commentEvents
+                    )
+                    return GitHubClaimInfo(
+                        number: issue.number,
+                        title: issue.title,
+                        authorLogin: authorLogin,
+                        isAwaitingSteward: awaitingSteward,
+                        updatedAt: UsageTelemetry.parseISO8601(issue.updatedAt),
+                        url: issue.url ?? ""
                     )
                 }
 

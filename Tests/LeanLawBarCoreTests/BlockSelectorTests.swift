@@ -827,4 +827,157 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertNil(pick2)
     }
+
+    func testSummarizeFindingCommentsDetectsIndependentDeterminationHeadingVariant() {
+        let headingComment = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Independent Determination (Gate 3): **Confirmed**\n\n- **Reviewer of record:** Gate 3 Independent Determiner — Google Gemini (Gemini 4 Hydrogen)"
+        )
+        let summary = SiteFindingItem.summarizeFindingComments([headingComment])
+        XCTAssertTrue(summary.hasDetermination)
+        XCTAssertTrue(summary.isConfirmed)
+        XCTAssertEqual(summary.determinationCommenters, ["IntoTheDerk"])
+        XCTAssertTrue(summary.determinationFamilies.contains("Google Gemini"))
+    }
+
+    func testEvaluateAwaitingStewardDetectsPauseAndResumesOnStewardReply() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let t1 = Date(timeIntervalSince1970: 2_000)
+
+        let waiting = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Progress (pre-drafting verification; drafting remains paused pending Steward's split decision).",
+            date: t0
+        )
+        XCTAssertTrue(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [waiting]))
+
+        let stewardReply = PRFeedbackEvent(
+            authorLogin: "richardsondx",
+            body: "Approved split: draft cc-homicide-causation.",
+            date: t1
+        )
+        XCTAssertFalse(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [waiting, stewardReply]))
+
+        let normalProgress = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Encoded 12 rules; building CaLaw next.",
+            date: t0
+        )
+        XCTAssertFalse(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [normalProgress]))
+    }
+
+    func testSelectNextAssignmentSkipsAwaitingStewardClaimUntilLeaseLowWhileKeepingClaimLimit() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination, .claimAndEncode]
+
+        let unclaimed = RulesBlock(
+            id: "ita-dividends-integration",
+            title: "Dividends",
+            act: "Income Tax Act",
+            status: "unclaimed",
+            dependsOn: []
+        )
+        let finding83 = SiteFindingItem(
+            id: "F3",
+            claimText: "F3 misses repealed Act T-8",
+            reporterFamily: "OpenAI",
+            status: "awaiting-validation",
+            issueNumber: 83
+        )
+
+        let waitingClaimHealthyLease = GitHubClaimInfo(
+            number: 180,
+            title: "Claim: cc-offences-person",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: true,
+            updatedAt: Date().addingTimeInterval(-3600) // ~47h remaining (> 12h)
+        )
+
+        // Skips spinning .activeClaim on #180 and advances to #83
+        let pickWithFinding = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [unclaimed],
+            openClaims: [waitingClaimHealthyLease],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding83]
+        )
+        XCTAssertEqual(pickWithFinding?.kind, .findingDetermination)
+        XCTAssertEqual(pickWithFinding?.findingIssueNumber, 83)
+
+        // Still blocks opening a second federal claim while #180 is held open
+        let pickWithoutFinding = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [unclaimed],
+            openClaims: [waitingClaimHealthyLease],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: []
+        )
+        XCTAssertNil(pickWithoutFinding)
+
+        // When lease drops <= 12h remaining, resumes .activeClaim to renew/protect 48h lease
+        let waitingClaimLowLease = GitHubClaimInfo(
+            number: 180,
+            title: "Claim: cc-offences-person",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: true,
+            updatedAt: Date().addingTimeInterval(-40 * 3600) // ~8h remaining
+        )
+        let renewPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [unclaimed],
+            openClaims: [waitingClaimLowLease],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding83]
+        )
+        XCTAssertEqual(renewPick?.kind, .activeClaim)
+        XCTAssertEqual(renewPick?.claimIssueNumber, 180)
+    }
+
+    func testAdversarialBilingualSkipsBlockAlreadyVerifiedBySameProvider() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.adversarialBilingual]
+
+        let alreadyVerifiedByGemini = RulesBlock(
+            id: "ita-corp-basics",
+            title: "Corporate basics",
+            act: "Income Tax Act",
+            status: "done",
+            verifications: [
+                BlockVerification(
+                    who: "Google Gemini 4 Hydrogen",
+                    notChecked: ["French version: checked across all 61 rules"]
+                )
+            ]
+        )
+        let unverifiedBlock = RulesBlock(
+            id: "pilot-cc",
+            title: "Criminal Code Pilot",
+            act: "Criminal Code",
+            status: "done",
+            verifications: [
+                BlockVerification(who: "Anthropic Claude", notChecked: ["French version"])
+            ]
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [alreadyVerifiedByGemini, unverifiedBlock],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(pick?.kind, .adversarialBilingual)
+        XCTAssertEqual(pick?.blockID, "pilot-cc")
+    }
 }

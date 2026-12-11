@@ -800,9 +800,10 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 reporterFamily = detectModelFamilies(in: body).first
             }
 
-            if body.localizedCaseInsensitiveContains("## determination")
+            if body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
                 || body.localizedCaseInsensitiveContains("## gate 3")
-                || body.localizedCaseInsensitiveContains("independent reproducer") {
+                || body.localizedCaseInsensitiveContains("independent reproducer")
+                || body.localizedCaseInsensitiveContains("gate 3 independent determin") {
                 hasDetermination = true
                 let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
@@ -811,7 +812,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 for family in detectModelFamilies(in: body) where !determinationFamilies.contains(family) {
                     determinationFamilies.append(family)
                 }
-                if body.range(of: #"(?i)verdict[^\n]*confirmed"#, options: .regularExpression) != nil {
+                if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil {
                     isConfirmed = true
                 }
             }
@@ -1880,6 +1881,7 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
     public var number: Int
     public var title: String
     public var authorLogin: String
+    public var isAwaitingSteward: Bool
     public var updatedAt: Date?
     public var url: String
 
@@ -1896,12 +1898,57 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
         return max(0.0, 48.0 - elapsedHours)
     }
 
-    public init(number: Int, title: String, authorLogin: String, updatedAt: Date? = nil, url: String = "") {
+    enum CodingKeys: String, CodingKey {
+        case number, title, authorLogin, isAwaitingSteward, updatedAt, url
+    }
+
+    public init(
+        number: Int,
+        title: String,
+        authorLogin: String,
+        isAwaitingSteward: Bool = false,
+        updatedAt: Date? = nil,
+        url: String = ""
+    ) {
         self.number = number
         self.title = title
         self.authorLogin = authorLogin
+        self.isAwaitingSteward = isAwaitingSteward
         self.updatedAt = updatedAt
         self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        number = try container.decode(Int.self, forKey: .number)
+        title = try container.decode(String.self, forKey: .title)
+        authorLogin = try container.decode(String.self, forKey: .authorLogin)
+        isAwaitingSteward = try container.decodeIfPresent(Bool.self, forKey: .isAwaitingSteward) ?? false
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
+    }
+
+    public static func evaluateAwaitingSteward(
+        authorLogin: String,
+        comments: [PRFeedbackEvent]
+    ) -> Bool {
+        let sorted = comments.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+        guard let latest = sorted.last else { return false }
+
+        let authorLower = authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestAuthorLower = latest.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !authorLower.isEmpty, latestAuthorLower == authorLower else {
+            return false
+        }
+
+        let body = latest.body
+        return body.localizedCaseInsensitiveContains("waiting on steward")
+            || body.localizedCaseInsensitiveContains("pending steward")
+            || body.localizedCaseInsensitiveContains("awaiting steward")
+            || body.localizedCaseInsensitiveContains("wait for steward")
+            || ((body.localizedCaseInsensitiveContains("paused")
+                 || body.localizedCaseInsensitiveContains("no rules encoded"))
+                && body.localizedCaseInsensitiveContains("split decision"))
     }
 }
 
