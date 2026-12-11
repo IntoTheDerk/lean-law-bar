@@ -1989,6 +1989,28 @@ public struct PRCheckResult: Codable, Equatable, Sendable {
     }
 }
 
+public struct PRStatusDetail: Equatable, Sendable {
+    public var number: Int
+    public var reviewDecision: String?
+    public var mergeable: String?
+    public var mergeStateStatus: String?
+    public var checks: [PRCheckResult]
+
+    public init(
+        number: Int,
+        reviewDecision: String? = nil,
+        mergeable: String? = nil,
+        mergeStateStatus: String? = nil,
+        checks: [PRCheckResult] = []
+    ) {
+        self.number = number
+        self.reviewDecision = reviewDecision
+        self.mergeable = mergeable
+        self.mergeStateStatus = mergeStateStatus
+        self.checks = checks
+    }
+}
+
 public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var number: Int
     public var title: String
@@ -2149,6 +2171,106 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
             let c = (check.conclusion ?? check.state ?? "").uppercased()
             return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
         }
+    }
+
+    private struct GraphQLStatusPage: Decodable {
+        let data: GraphQLStatusData?
+    }
+
+    private struct GraphQLStatusData: Decodable {
+        let search: GraphQLStatusSearch?
+    }
+
+    private struct GraphQLStatusSearch: Decodable {
+        let nodes: [GraphQLStatusPRNode?]?
+    }
+
+    private struct GraphQLStatusPRNode: Decodable {
+        let number: Int?
+        let reviewDecision: String?
+        let mergeable: String?
+        let mergeStateStatus: String?
+        let commits: GraphQLStatusCommits?
+    }
+
+    private struct GraphQLStatusCommits: Decodable {
+        let nodes: [GraphQLStatusCommitNode?]?
+    }
+
+    private struct GraphQLStatusCommitNode: Decodable {
+        let commit: GraphQLStatusCommit?
+    }
+
+    private struct GraphQLStatusCommit: Decodable {
+        let statusCheckRollup: GraphQLStatusRollup?
+    }
+
+    private struct GraphQLStatusRollup: Decodable {
+        let contexts: GraphQLStatusContexts?
+    }
+
+    private struct GraphQLStatusContexts: Decodable {
+        let nodes: [GraphQLStatusContextNode?]?
+    }
+
+    private struct GraphQLStatusContextNode: Decodable {
+        let name: String?
+        let context: String?
+        let conclusion: String?
+        let status: String?
+        let state: String?
+        let checkSuite: GraphQLStatusCheckSuite?
+    }
+
+    private struct GraphQLStatusCheckSuite: Decodable {
+        let workflowRun: GraphQLStatusWorkflowRun?
+    }
+
+    private struct GraphQLStatusWorkflowRun: Decodable {
+        let workflow: GraphQLStatusWorkflow?
+    }
+
+    private struct GraphQLStatusWorkflow: Decodable {
+        let name: String?
+    }
+
+    public static func parsePaginatedGraphQLPRStatuses(_ data: Data) -> [Int: PRStatusDetail]? {
+        let decoder = JSONDecoder()
+        let pages: [GraphQLStatusPage]
+        if let decodedPages = try? decoder.decode([GraphQLStatusPage].self, from: data) {
+            pages = decodedPages
+        } else if let singlePage = try? decoder.decode(GraphQLStatusPage.self, from: data) {
+            pages = [singlePage]
+        } else {
+            return nil
+        }
+
+        var result: [Int: PRStatusDetail] = [:]
+        for page in pages {
+            guard let nodes = page.data?.search?.nodes else { continue }
+            for node in nodes {
+                guard let node, let number = node.number else { continue }
+                let contextNodes = node.commits?.nodes?.compactMap { $0 }
+                    .last?.commit?.statusCheckRollup?.contexts?.nodes?.compactMap { $0 } ?? []
+                let checks = contextNodes.map { ctx in
+                    PRCheckResult(
+                        name: ctx.name ?? ctx.context,
+                        workflowName: ctx.checkSuite?.workflowRun?.workflow?.name,
+                        conclusion: ctx.conclusion,
+                        state: ctx.state,
+                        status: ctx.status
+                    )
+                }
+                result[number] = PRStatusDetail(
+                    number: number,
+                    reviewDecision: node.reviewDecision,
+                    mergeable: node.mergeable,
+                    mergeStateStatus: node.mergeStateStatus,
+                    checks: checks
+                )
+            }
+        }
+        return result
     }
 }
 

@@ -1162,4 +1162,109 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick4?.kind, .prFeedback)
         XCTAssertEqual(pick4?.prNumber, 363)
     }
+
+    func testParsePaginatedGraphQLPRStatusesExtractsChecksWorkflowsAndConflicts() {
+        let payload = """
+        [
+          {
+            "data": {
+              "search": {
+                "nodes": [
+                  {
+                    "number": 288,
+                    "reviewDecision": null,
+                    "mergeable": "MERGEABLE",
+                    "mergeStateStatus": "CLEAN",
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "statusCheckRollup": {
+                              "contexts": {
+                                "nodes": [
+                                  {
+                                    "name": "publish",
+                                    "conclusion": "FAILURE",
+                                    "status": "COMPLETED",
+                                    "checkSuite": { "workflowRun": { "workflow": { "name": "Publish site data JSON" } } }
+                                  },
+                                  {
+                                    "name": "build",
+                                    "conclusion": "SUCCESS",
+                                    "status": "COMPLETED",
+                                    "checkSuite": { "workflowRun": { "workflow": { "name": "lean" } } }
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  null,
+                  {}
+                ]
+              }
+            }
+          },
+          {
+            "data": {
+              "search": {
+                "nodes": [
+                  {
+                    "number": 410,
+                    "reviewDecision": "CHANGES_REQUESTED",
+                    "mergeable": "CONFLICTING",
+                    "mergeStateStatus": "DIRTY",
+                    "commits": {
+                      "nodes": [
+                        {
+                          "commit": {
+                            "statusCheckRollup": {
+                              "contexts": {
+                                "nodes": [
+                                  {
+                                    "name": "build",
+                                    "conclusion": "FAILURE",
+                                    "status": "COMPLETED",
+                                    "checkSuite": { "workflowRun": { "workflow": { "name": "lean" } } }
+                                  },
+                                  {
+                                    "context": "ci/lint",
+                                    "state": "SUCCESS"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let parsed = GitHubPRInfo.parsePaginatedGraphQLPRStatuses(payload)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.count, 2)
+
+        let pr288 = parsed?[288]
+        XCTAssertEqual(pr288?.mergeable, "MERGEABLE")
+        XCTAssertEqual(pr288?.checks.count, 2)
+        XCTAssertFalse(GitHubPRInfo.evaluateHasFailingChecks(pr288?.checks ?? []))
+
+        let pr410 = parsed?[410]
+        XCTAssertEqual(pr410?.reviewDecision, "CHANGES_REQUESTED")
+        XCTAssertEqual(pr410?.mergeable, "CONFLICTING")
+        XCTAssertEqual(pr410?.mergeStateStatus, "DIRTY")
+        XCTAssertTrue(GitHubPRInfo.evaluateHasFailingChecks(pr410?.checks ?? []))
+        XCTAssertEqual(pr410?.checks.last?.name, "ci/lint")
+
+        XCTAssertNil(GitHubPRInfo.parsePaginatedGraphQLPRStatuses("not json".data(using: .utf8)!))
+    }
 }

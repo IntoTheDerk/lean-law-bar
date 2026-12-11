@@ -30,15 +30,6 @@ enum GitHubClient {
         let url: String?
     }
 
-    private struct GHRollupItem: Decodable {
-        let name: String?
-        let context: String?
-        let workflowName: String?
-        let conclusion: String?
-        let state: String?
-        let status: String?
-    }
-
     private struct GHCommentItem: Decodable {
         let author: GHAuthor?
         let body: String?
@@ -73,14 +64,6 @@ enum GitHubClient {
         let body: String?
         let updated_at: String?
         let html_url: String?
-    }
-
-    private struct GHPRStatusItem: Decodable {
-        let number: Int
-        let reviewDecision: String?
-        let mergeable: String?
-        let mergeStateStatus: String?
-        let statusCheckRollup: [GHRollupItem]?
     }
 
     private struct GHPRFeedbackItem: Decodable {
@@ -129,10 +112,10 @@ enum GitHubClient {
         async let openIssuesTask = ShellHelper.run(
             executable: "gh",
             arguments: [
-                "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "300",
+                "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "500",
                 "--json", "number,title,author,comments,updatedAt,url"
             ],
-            timeoutSeconds: 25
+            timeoutSeconds: 35
         )
 
         async let openPRsTask = ShellHelper.run(
@@ -144,22 +127,60 @@ enum GitHubClient {
             timeoutSeconds: 20
         )
 
-        async let myPRStatusTask: [Int: GHPRStatusItem] = {
+        async let myPRStatusTask: [Int: PRStatusDetail] = {
             guard let login, !login.isEmpty else { return [:] }
+            let query = """
+            query($q: String!, $endCursor: String) {
+              search(query: $q, type: ISSUE, first: 25, after: $endCursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  ... on PullRequest {
+                    number
+                    reviewDecision
+                    mergeable
+                    mergeStateStatus
+                    commits(last: 1) {
+                      nodes {
+                        commit {
+                          statusCheckRollup {
+                            contexts(first: 25) {
+                              nodes {
+                                ... on CheckRun {
+                                  name
+                                  conclusion
+                                  status
+                                  checkSuite { workflowRun { workflow { name } } }
+                                }
+                                ... on StatusContext {
+                                  context
+                                  state
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """
             let res = await ShellHelper.run(
                 executable: "gh",
                 arguments: [
-                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "100",
-                    "--json", "number,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup"
+                    "api", "graphql", "--paginate", "--slurp",
+                    "-f", "query=\(query)",
+                    "-f", "q=repo:\(repoSlug) is:pr is:open author:\(login)"
                 ],
-                timeoutSeconds: 20
+                timeoutSeconds: 60
             )
             guard res.succeeded,
                   let data = res.stdout.data(using: .utf8),
-                  let decoded = try? JSONDecoder().decode([GHPRStatusItem].self, from: data) else {
+                  let parsed = GitHubPRInfo.parsePaginatedGraphQLPRStatuses(data) else {
                 return [:]
             }
-            return Dictionary(uniqueKeysWithValues: decoded.map { ($0.number, $0) })
+            return parsed
         }()
 
         async let myPRFeedbackTask: [Int: GHPRFeedbackItem] = {
@@ -167,10 +188,10 @@ enum GitHubClient {
             let res = await ShellHelper.run(
                 executable: "gh",
                 arguments: [
-                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "100",
+                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "300",
                     "--json", "number,comments,reviews"
                 ],
-                timeoutSeconds: 20
+                timeoutSeconds: 30
             )
             guard res.succeeded,
                   let data = res.stdout.data(using: .utf8),
@@ -318,16 +339,7 @@ enum GitHubClient {
                 openPRsLoaded = true
                 prs = decoded.map { item in
                     let statusItem = myPRStatus[item.number]
-                    let checkResults = (statusItem?.statusCheckRollup ?? []).map { check in
-                        PRCheckResult(
-                            name: check.name ?? check.context,
-                            workflowName: check.workflowName,
-                            conclusion: check.conclusion,
-                            state: check.state,
-                            status: check.status
-                        )
-                    }
-                    let failing = GitHubPRInfo.evaluateHasFailingChecks(checkResults)
+                    let failing = GitHubPRInfo.evaluateHasFailingChecks(statusItem?.checks ?? [])
                     let hasConflicts = (statusItem?.mergeable?.uppercased() == "CONFLICTING")
                         || (statusItem?.mergeStateStatus?.uppercased() == "DIRTY")
                     let authorLogin = item.user?.login ?? ""
