@@ -7,6 +7,7 @@ struct GitHubSnapshot: Sendable {
     let openClaims: [GitHubClaimInfo]
     let openPRs: [GitHubPRInfo]
     let openIssueNumbers: Set<Int>
+    let openIssuesComplete: Bool
     let openClaimsLoaded: Bool
     let openPRsLoaded: Bool
     let openFindings: [SiteFindingItem]
@@ -82,6 +83,7 @@ enum GitHubClient {
                 openClaims: [],
                 openPRs: [],
                 openIssueNumbers: [],
+                openIssuesComplete: false,
                 openClaimsLoaded: false,
                 openPRsLoaded: false,
                 openFindings: [],
@@ -268,9 +270,11 @@ enum GitHubClient {
         var findings: [SiteFindingItem] = []
         var openIssueNumbers = Set<Int>()
         var openClaimsLoaded = false
+        var openIssuesComplete = false
         if issuesRes.succeeded, let data = issuesRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) {
             openClaimsLoaded = true
+            openIssuesComplete = decoded.count < 500
             openIssueNumbers = Set(decoded.map(\.number))
             claims = decoded
                 .filter { $0.title.hasPrefix("Claim:") }
@@ -321,13 +325,14 @@ enum GitHubClient {
                         jurisdiction: "Federal",
                         reporterGithub: issue.author?.login,
                         reporterFamily: summary.reporterFamily,
-                        status: summary.isConfirmed ? "confirmed" : "awaiting-validation",
+                        status: summary.isConfirmed ? "confirmed" : (summary.negativeVerdict ?? "awaiting-validation"),
                         issueNumber: issue.number,
                         issueUrl: issue.url,
                         briefUrl: "https://law.nshipyard.com/report.txt",
                         hasExistingDetermination: summary.hasDetermination,
                         determinationCommenters: summary.determinationCommenters,
-                        determinationFamilies: summary.determinationFamilies
+                        determinationFamilies: summary.determinationFamilies,
+                        confirmedAt: summary.confirmedAt
                     )
                 }
         }
@@ -421,6 +426,7 @@ enum GitHubClient {
             openClaims: claims,
             openPRs: prs,
             openIssueNumbers: openIssueNumbers,
+            openIssuesComplete: openIssuesComplete,
             openClaimsLoaded: openClaimsLoaded,
             openPRsLoaded: openPRsLoaded,
             openFindings: findings,

@@ -36,6 +36,18 @@ public enum PromptBuilder {
             5. Push any updates to `origin \(assignment.branchName)`, update PR #\(prNum)'s body (`gh pr edit \(prNum) -R \(assignment.targetRepoSlug)`) to remove "awaiting independent determination" and cite the Gate 3 confirmation, and **mark the PR ready for review with `gh pr ready \(prNum) -R \(assignment.targetRepoSlug)`**.
             6. Do NOT open a duplicate PR or a separate `Claim:` issue when Draft PR #\(prNum) already implements the fix cleanly.
             """
+        } else if assignment.kind == .prFeedback,
+                  let prNum = assignment.prNumber, prNum > 0,
+                  assignment.reason.localizedCaseInsensitiveContains("close Draft PR") {
+            rendered += """
+
+
+            ORPHANED / REJECTED DRAFT PR CLEANUP (Finding Protocol Step 5):
+            1. Inspect PR #\(prNum) (`gh pr view \(prNum) -R \(assignment.targetRepoSlug) --json number,title,body,state,isDraft,comments`) and its linked Finding issue(s).
+            2. Confirm that the linked Finding issue(s) have closed without confirmation OR carry a terminal Gate 3 determination (`Already known`, `Out of scope`, or adjudicated `Not reproduced`), AND that PR #\(prNum) is still an unmerged Draft.
+            3. If confirmed (and never otherwise), close Draft PR #\(prNum) cleanly citing the Finding outcome (`gh pr close \(prNum) -R \(assignment.targetRepoSlug) --comment "Closing pre-prepared Draft fix PR per Finding Protocol Step 5: linked Finding #<n> closed/resolved without confirmation." --delete-branch`).
+            4. If the finding is actually active/confirmed or another contributor's work depends on it, leave it open and report clearly.
+            """
         }
         return rendered
     }

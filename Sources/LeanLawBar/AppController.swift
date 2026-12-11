@@ -68,6 +68,8 @@ final class AppController: ObservableObject {
     private var activeGitHubRefreshTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date?
     private var lastDisabledTelemetryScanAt: Date?
+    private var openIssueNumbers: Set<Int> = []
+    private var openIssuesComplete: Bool = false
     private var recentDraftPromotionCooldown: [Int: Date] = [:]
     private var consecutiveCriticalMemoryTicks: Int = 0
     private var telemetryTimer: Timer?
@@ -433,6 +435,8 @@ final class AppController: ObservableObject {
         self.hasFork = gh.hasFork
         if gh.openClaimsLoaded {
             self.openClaims = gh.openClaims
+            self.openIssueNumbers = gh.openIssueNumbers
+            self.openIssuesComplete = gh.openIssuesComplete
         }
         if gh.openPRsLoaded {
             self.openPRs = gh.openPRs
@@ -1317,7 +1321,9 @@ final class AppController: ObservableObject {
             judgementQueue: judgementQueue,
             openFindings: openFindings,
             jurisdictions: siteData?.jurisdictions ?? [],
-            myMergedPRs: myMergedPRs
+            myMergedPRs: myMergedPRs,
+            openIssueNumbers: openIssueNumbers,
+            openIssuesComplete: openIssuesComplete
         )
     }
 
@@ -1475,7 +1481,9 @@ final class AppController: ObservableObject {
             judgementQueue: judgementQueue,
             openFindings: openFindings,
             jurisdictions: siteData?.jurisdictions ?? [],
-            myMergedPRs: myMergedPRs
+            myMergedPRs: myMergedPRs,
+            openIssueNumbers: openIssueNumbers,
+            openIssuesComplete: openIssuesComplete
         ) else {
             if manualTrigger {
                 lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work & Steering settings."
@@ -1869,7 +1877,9 @@ final class AppController: ObservableObject {
 
         releasePendingSlot()
         await refreshAll()
-        if assignment.kind == .findingFix, let prNum = assignment.prNumber {
+        let isDraftLifecycleRun = (assignment.kind == .findingFix)
+            || (assignment.kind == .prFeedback && assignment.reason.localizedCaseInsensitiveContains("close Draft PR"))
+        if isDraftLifecycleRun, let prNum = assignment.prNumber {
             if openPRs.first(where: { $0.number == prNum })?.isDraft == true {
                 recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(4 * 3600)
             } else {

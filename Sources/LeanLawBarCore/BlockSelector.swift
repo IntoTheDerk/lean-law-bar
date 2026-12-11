@@ -96,8 +96,12 @@ public enum BlockSelector {
                 if let brief = site.briefUrl, !brief.isEmpty { item.briefUrl = brief }
                 if item.reporterFamily == nil { item.reporterFamily = site.reporterFamily }
                 if item.reporterGithub == nil { item.reporterGithub = site.reporterGithub }
-                if site.status.lowercased() == "confirmed" {
-                    item.status = "confirmed"
+                if item.confirmedAt == nil { item.confirmedAt = site.confirmedAt }
+                let siteSt = site.status.lowercased()
+                if siteSt == "confirmed" || ["not-reproduced", "already-known", "out-of-scope", "rejected"].contains(siteSt) {
+                    if item.status.lowercased() == "awaiting-validation" || siteSt == "confirmed" {
+                        item.status = site.status
+                    }
                 }
             }
 
@@ -224,7 +228,10 @@ public enum BlockSelector {
         judgementQueue: [JudgementQueueItem] = [],
         openFindings: [SiteFindingItem] = [],
         jurisdictions: [SiteJurisdictionInfo] = [],
-        myMergedPRs: [CompletedPRInfo] = []
+        myMergedPRs: [CompletedPRInfo] = [],
+        openIssueNumbers: Set<Int> = [],
+        openIssuesComplete: Bool = false,
+        now: Date = Date()
     ) -> WorkAssignment? {
         let modes = Set(config.enabledWorkModes)
         let steering = config.steeringProfile
@@ -258,13 +265,19 @@ public enum BlockSelector {
             .sorted { lhs, rhs in
                 (lhs.hoursRemainingInLease() ?? 48.0) < (rhs.hoursRemainingInLease() ?? 48.0)
             }
-        let myFederalRuleClaims = myOpenClaims.filter { !($0.blockID ?? "").hasPrefix("lean-") }
+        let myActiveFederalBlockClaims = myOpenClaims.filter { claim in
+            let bid = (claim.blockID ?? "").lowercased()
+            if bid.hasPrefix("lean-") || bid.hasPrefix("fix-") { return false }
+            if claim.isAwaitingSteward { return false }
+            if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, blocks: blocks) { return false }
+            return true
+        }
 
-        // 1. Protect active PRs needing action and active claims first (48h lease / 48h Steward feedback window)
+        // 1. Protect active PRs needing action, clean up orphaned Draft fix PRs, and advance active claims first
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs where pr.needsAttention {
                 let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks) ?? "pr-\(pr.number)"
-                if reservedBlockIDs.contains(blockID) { continue }
+                if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
                 return WorkAssignment(
                     kind: .prFeedback,
                     blockID: blockID,
@@ -275,6 +288,28 @@ public enum BlockSelector {
                     existingHeadRef: pr.headRefName,
                     briefURL: "https://law.nshipyard.com/b/\(blockID)/agent.txt"
                 )
+            }
+
+            for pr in myOpenPRs where pr.isDraft {
+                if let cleanupReason = orphanedDraftCleanupReason(
+                    for: pr,
+                    openFindings: openFindings,
+                    openIssueNumbers: openIssueNumbers,
+                    openIssuesComplete: openIssuesComplete
+                ) {
+                    let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks) ?? "pr-\(pr.number)"
+                    if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
+                    return WorkAssignment(
+                        kind: .prFeedback,
+                        blockID: blockID,
+                        blockTitle: pr.title,
+                        reason: "Linked finding closed/rejected (\(cleanupReason)) — verify & close Draft PR #\(pr.number) cleanly per Finding Protocol Step 5",
+                        branchName: pr.headRefName.isEmpty ? "pr-\(pr.number)" : pr.headRefName,
+                        prNumber: pr.number,
+                        existingHeadRef: pr.headRefName,
+                        briefURL: "https://law.nshipyard.com/report.txt"
+                    )
+                }
             }
 
             for claim in myOpenClaims {
@@ -336,7 +371,7 @@ public enum BlockSelector {
             if block.status == "unclaimed",
                modes.contains(.claimAndEncode),
                steering.allowOpeningNewClaims,
-               myFederalRuleClaims.isEmpty,
+               myActiveFederalBlockClaims.isEmpty,
                !isClaimedOrInReview(blockID: block.id, openClaims: openClaims, openPRs: openPRs),
                block.dependsOn.allSatisfy({ doneIDs.contains($0) }) {
                 return WorkAssignment(
@@ -355,7 +390,7 @@ public enum BlockSelector {
         if steering.workBias == .encodingHeavy {
             if let encodePick = pickEncodingCandidate(
                 for: provider, config: config, blocks: blocks, doneIDs: doneIDs,
-                myFederalRuleClaims: myFederalRuleClaims, openClaims: openClaims, openPRs: openPRs,
+                myFederalRuleClaims: myActiveFederalBlockClaims, openClaims: openClaims, openPRs: openPRs,
                 reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return encodePick
@@ -363,7 +398,7 @@ public enum BlockSelector {
             if let fixPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
                 openPRs: openPRs, githubUser: githubUser,
-                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: true
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: true, now: now
             ) {
                 return fixPick
             }
@@ -377,7 +412,7 @@ public enum BlockSelector {
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
                 openPRs: openPRs, githubUser: githubUser,
-                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false, now: now
             ) {
                 return findingPick
             }
@@ -392,13 +427,13 @@ public enum BlockSelector {
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
                 openPRs: openPRs, githubUser: githubUser,
-                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
+                reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false, now: now
             ) {
                 return findingPick
             }
             if let encodePick = pickEncodingCandidate(
                 for: provider, config: config, blocks: blocks, doneIDs: doneIDs,
-                myFederalRuleClaims: myFederalRuleClaims, openClaims: openClaims, openPRs: openPRs,
+                myFederalRuleClaims: myActiveFederalBlockClaims, openClaims: openClaims, openPRs: openPRs,
                 reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return encodePick
@@ -571,6 +606,37 @@ public enum BlockSelector {
         return true
     }
 
+    private static func orphanedDraftCleanupReason(
+        for pr: GitHubPRInfo,
+        openFindings: [SiteFindingItem],
+        openIssueNumbers: Set<Int>,
+        openIssuesComplete: Bool
+    ) -> String? {
+        let refLower = pr.headRefName.lowercased()
+        let titleLower = pr.title.lowercased()
+        let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
+        guard pr.isDraft, isFixPR, !pr.primaryLinkedIssueNumbers.isEmpty else { return nil }
+
+        if openIssuesComplete && pr.primaryLinkedIssueNumbers.allSatisfy({ !openIssueNumbers.contains($0) }) {
+            return "linked finding issue closed"
+        }
+
+        let linkedOpen = pr.primaryLinkedIssueNumbers.compactMap { num in
+            openFindings.first(where: { $0.issueNumber == num })
+        }
+        guard !linkedOpen.isEmpty else { return nil }
+        let allTerminal = linkedOpen.allSatisfy { item in
+            let st = item.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if ["already-known", "out-of-scope", "rejected", "withdrawn", "fixed", "closed"].contains(st) {
+                return true
+            }
+            return st == "not-reproduced" && item.determinationFamilies.count >= 2
+        }
+        guard allTerminal else { return nil }
+        let labels = Array(Set(linkedOpen.map { $0.status.lowercased() })).sorted().joined(separator: ", ")
+        return "linked finding \(labels)"
+    }
+
     private static func findingSlug(for finding: SiteFindingItem) -> String {
         finding.id
             .replacingOccurrences(of: "/", with: "-")
@@ -586,7 +652,8 @@ public enum BlockSelector {
         githubUser: String?,
         reservedBlockIDs: Set<String>,
         modes: Set<WorkMode>,
-        fixesOnly: Bool
+        fixesOnly: Bool,
+        now: Date = Date()
     ) -> WorkAssignment? {
         guard modes.contains(.findingDetermination) else { return nil }
         let selectedSlugs = Set(config.selectedJurisdictions.map(\.siteSlug))
@@ -613,13 +680,24 @@ public enum BlockSelector {
                     }
                     return true
                 }
+                if let reporter = finding.reporterGithub?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !reporter.isEmpty,
+                   reporter != userLower,
+                   let confirmedAt = finding.confirmedAt,
+                   now.timeIntervalSince(confirmedAt) < 7 * 86400 {
+                    return false
+                }
                 return true
             }
             if fixesOnly {
                 return false
             }
-            if st == "awaiting-validation" || st == "in-review" || st == "open" {
-                if finding.hasExistingDetermination { return false }
+            if st == "awaiting-validation" || st == "in-review" || st == "open" || st == "not-reproduced" {
+                if st == "not-reproduced" {
+                    guard finding.determinationFamilies.count == 1 else { return false }
+                } else if finding.hasExistingDetermination {
+                    return false
+                }
                 if let userLower, !userLower.isEmpty,
                    finding.determinationCommenters.contains(where: { $0.lowercased() == userLower }) {
                     return false
@@ -670,11 +748,15 @@ public enum BlockSelector {
 
         if !fixesOnly, let reviewItem = eligible.first {
             let safeSlug = findingSlug(for: reviewItem)
+            let isDisputed = reviewItem.status.lowercased() == "not-reproduced"
+            let reason = isDisputed
+                ? "Gate 3 third-family adjudication (\(provider.modelFamily)) — reporter pack vs Gate 3 disagreement"
+                : "Gate 3 independent cross-family determination (\(provider.modelFamily))"
             return WorkAssignment(
                 kind: .findingDetermination,
                 blockID: safeSlug,
                 blockTitle: "Determine \(reviewItem.id): \(reviewItem.claimText)",
-                reason: "Gate 3 independent cross-family determination (\(provider.modelFamily))",
+                reason: reason,
                 branchName: "finding/\(safeSlug)-\(provider.rawValue)",
                 targetRepoSlug: reviewItem.repoFullName,
                 briefURL: reviewItem.briefUrl ?? "https://law.nshipyard.com/report.txt",

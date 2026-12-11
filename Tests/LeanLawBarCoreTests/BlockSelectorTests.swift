@@ -907,7 +907,7 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pickWithFinding?.kind, .findingDetermination)
         XCTAssertEqual(pickWithFinding?.findingIssueNumber, 83)
 
-        // Still blocks opening a second federal claim while #180 is held open
+        // Steward-paused split claim (#180) must NOT deadlock claiming an unclaimed federal block
         let pickWithoutFinding = BlockSelector.selectNextAssignment(
             for: .gemini,
             config: cfg,
@@ -918,7 +918,8 @@ final class BlockSelectorTests: XCTestCase {
             reservedBlockIDs: [],
             openFindings: []
         )
-        XCTAssertNil(pickWithoutFinding)
+        XCTAssertEqual(pickWithoutFinding?.kind, .claimAndEncode)
+        XCTAssertEqual(pickWithoutFinding?.blockID, "ita-dividends-integration")
 
         // When lease drops <= 12h remaining, resumes .activeClaim to renew/protect 48h lease
         let waitingClaimLowLease = GitHubClaimInfo(
@@ -1572,5 +1573,321 @@ final class BlockSelectorTests: XCTestCase {
                 openFindings: [f550, f551]
             )
         )
+    }
+
+    func testFederalBlockClaimingNotBlockedByFixOrStewardPausedClaims() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .claimAndEncode]
+
+        let unclaimedBIA = RulesBlock(
+            id: "bia-proposals",
+            title: "Proposals",
+            act: "Bankruptcy and Insolvency Act (B-3)",
+            status: "unclaimed",
+            statementHash: "stmt-25b352e1"
+        )
+        let fixClaim352 = GitHubClaimInfo(
+            number: 352,
+            title: "Claim: fix-ita-registered-plans-s257",
+            authorLogin: "IntoTheDerk"
+        )
+        let openPR363 = GitHubPRInfo(
+            number: 363,
+            title: "Fix ita-registered-plans: apply ITA s. 257 nil floor",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/eight-gemini",
+            isDraft: false,
+            referencedIssueNumbers: [223, 352],
+            primaryLinkedIssueNumbers: [223, 352]
+        )
+        let stewardPaused180 = GitHubClaimInfo(
+            number: 180,
+            title: "Claim: cc-offences-person",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: true,
+            updatedAt: Date()
+        )
+
+        // Fix claims and Steward-paused split claims must NOT block claiming an unclaimed federal block
+        let pickClaim = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [unclaimedBIA],
+            openClaims: [fixClaim352, stewardPaused180],
+            openPRs: [openPR363],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(pickClaim?.kind, .claimAndEncode)
+        XCTAssertEqual(pickClaim?.blockID, "bia-proposals")
+
+        // An active non-paused unsubmitted federal block claim MUST still block claiming a second block
+        let activeUnsubmitted = GitHubClaimInfo(
+            number: 700,
+            title: "Claim: bia-proposals",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: false,
+            updatedAt: Date()
+        )
+        let unclaimedOther = RulesBlock(
+            id: "eta-imports-admin",
+            title: "Imports",
+            act: "Excise Tax Act (E-15)",
+            status: "unclaimed"
+        )
+        let pickActive = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [unclaimedBIA, unclaimedOther],
+            openClaims: [fixClaim352, stewardPaused180, activeUnsubmitted],
+            openPRs: [openPR363],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(pickActive?.kind, .activeClaim)
+        XCTAssertEqual(pickActive?.blockID, "bia-proposals")
+    }
+
+    func testFindingSevenDayReporterWindowAndThirdFamilyAdjudication() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let otherReported2dAgo = SiteFindingItem(
+            id: "ITA-10-1",
+            claimText: "Confirmed 2 days ago by other reporter",
+            reporterGithub: "otheruser",
+            reporterFamily: "OpenAI",
+            status: "confirmed",
+            issueNumber: 610,
+            confirmedAt: now.addingTimeInterval(-2 * 86400)
+        )
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [otherReported2dAgo],
+                now: now
+            )
+        )
+
+        var otherReported8dAgo = otherReported2dAgo
+        otherReported8dAgo.confirmedAt = now.addingTimeInterval(-8 * 86400)
+        let pickExpired = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [otherReported8dAgo],
+            now: now
+        )
+        XCTAssertEqual(pickExpired?.kind, .findingFix)
+        XCTAssertEqual(pickExpired?.findingIssueNumber, 610)
+
+        let ownConfirmed1hAgo = SiteFindingItem(
+            id: "ITA-10-2",
+            claimText: "Own confirmed finding",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 611,
+            confirmedAt: now.addingTimeInterval(-3600)
+        )
+        let pickOwn = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [ownConfirmed1hAgo],
+            now: now
+        )
+        XCTAssertEqual(pickOwn?.kind, .findingFix)
+        XCTAssertEqual(pickOwn?.findingIssueNumber, 611)
+
+        // Third-family adjudication when reporter (OpenAI) vs 1st determiner (Claude) disagree ("not-reproduced")
+        let disputed = SiteFindingItem(
+            id: "ITA-10-3",
+            claimText: "Disputed finding needing 3rd family",
+            reporterGithub: "cnghockey",
+            reporterFamily: "OpenAI",
+            status: "not-reproduced",
+            issueNumber: 612,
+            hasExistingDetermination: true,
+            determinationCommenters: ["muzammilrahimi"],
+            determinationFamilies: ["Anthropic Claude"]
+        )
+        let pickThird = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [disputed],
+            now: now
+        )
+        XCTAssertEqual(pickThird?.kind, .findingDetermination)
+        XCTAssertTrue(pickThird?.reason.contains("third-family adjudication") == true)
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .claude,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [disputed],
+                now: now
+            )
+        )
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .codex,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [disputed],
+                now: now
+            )
+        )
+    }
+
+    func testOrphanedAndRejectedDraftFixPRCleanupDispatch() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims]
+
+        let draftPR260 = GitHubPRInfo(
+            number: 260,
+            title: "Fix ITA-125-4 kind from power to duty",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-125-4-kind-duty",
+            isDraft: true,
+            referencedIssueNumbers: [252],
+            primaryLinkedIssueNumbers: [252]
+        )
+
+        // When openIssuesComplete is false, closed-issue cleanup must NOT fire spuriously
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [draftPR260],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openIssueNumbers: [999],
+                openIssuesComplete: false
+            )
+        )
+
+        // When openIssuesComplete is true and linked Finding #252 is closed -> dispatch cleanup
+        let closedCleanup = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR260],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openIssueNumbers: [999],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(closedCleanup?.kind, .prFeedback)
+        XCTAssertEqual(closedCleanup?.prNumber, 260)
+        XCTAssertTrue(closedCleanup?.reason.contains("close Draft PR") == true)
+        if let closedCleanup {
+            let prompt = PromptBuilder.buildPrompt(for: closedCleanup, provider: .gemini, config: cfg)
+            XCTAssertTrue(prompt.contains("gh pr close 260"))
+        }
+
+        // Open finding with terminal verdict "already-known" -> also triggers Draft cleanup
+        let alreadyKnown252 = SiteFindingItem(
+            id: "ITA-125-4",
+            claimText: "Duplicate finding",
+            status: "already-known",
+            issueNumber: 252
+        )
+        let rejectedCleanup = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR260],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [alreadyKnown252],
+            openIssueNumbers: [252],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(rejectedCleanup?.kind, .prFeedback)
+        XCTAssertEqual(rejectedCleanup?.prNumber, 260)
+    }
+
+    func testSummarizeFindingCommentsParsesNegativeVerdictsAndUpstreamPromptContracts() {
+        let dateNotRep = Date(timeIntervalSince1970: 1_800_001_000)
+        let notReproComment = PRFeedbackEvent(
+            authorLogin: "cnghockey",
+            body: "## Gate 3 Determination\n\n- **Verdict:** **Not reproduced**\n- **Agent:** OpenAI Codex",
+            date: dateNotRep
+        )
+        let s1 = SiteFindingItem.summarizeFindingComments([notReproComment])
+        XCTAssertEqual(s1.negativeVerdict, "not-reproduced")
+        XCTAssertFalse(s1.isConfirmed)
+        XCTAssertNil(s1.confirmedAt)
+
+        let knownComment = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: "## Gate 3 Determination\n\n**Already known** (duplicate of pattern #14)\n- Anthropic Claude",
+            date: dateNotRep
+        )
+        XCTAssertEqual(SiteFindingItem.summarizeFindingComments([knownComment]).negativeVerdict, "already-known")
+
+        let outComment = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: "## Gate 3 Determination\n\n- Verdict: Out of scope\n- Anthropic Claude",
+            date: dateNotRep
+        )
+        XCTAssertEqual(SiteFindingItem.summarizeFindingComments([outComment]).negativeVerdict, "out-of-scope")
+
+        let confirmedDate = Date(timeIntervalSince1970: 1_800_050_000)
+        let confirmedComment = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: "## Gate 3 Determination\n\n**Verdict:** Confirmed\n- Anthropic Claude",
+            date: confirmedDate
+        )
+        let sConf = SiteFindingItem.summarizeFindingComments([notReproComment, confirmedComment])
+        XCTAssertTrue(sConf.isConfirmed)
+        XCTAssertNil(sConf.negativeVerdict)
+        XCTAssertEqual(sConf.confirmedAt, confirmedDate)
+
+        // Verify upstream 526b750 lifecycle requirements are present in default prompt templates
+        let claimPrompt = PromptStore.defaultTemplate(for: .claimAndEncode)
+        XCTAssertTrue(claimPrompt.contains("docs/block-sizing.md"))
+        XCTAssertTrue(claimPrompt.contains("check_design_rules.py"))
+        XCTAssertTrue(claimPrompt.contains("Statement hash:"))
+
+        let judgePrompt = PromptStore.defaultTemplate(for: .crossFamilyJudge)
+        XCTAssertTrue(judgePrompt.contains("second-reading"))
+
+        let flawPrompt = PromptStore.defaultTemplate(for: .flawFinding)
+        XCTAssertTrue(flawPrompt.contains("How it was found"))
+        XCTAssertTrue(flawPrompt.contains("candidate_invariants.py"))
     }
 }

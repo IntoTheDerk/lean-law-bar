@@ -683,19 +683,25 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         public var determinationCommenters: [String]
         public var determinationFamilies: [String]
         public var isConfirmed: Bool
+        public var negativeVerdict: String?
+        public var confirmedAt: Date?
 
         public init(
             reporterFamily: String? = nil,
             hasDetermination: Bool = false,
             determinationCommenters: [String] = [],
             determinationFamilies: [String] = [],
-            isConfirmed: Bool = false
+            isConfirmed: Bool = false,
+            negativeVerdict: String? = nil,
+            confirmedAt: Date? = nil
         ) {
             self.reporterFamily = reporterFamily
             self.hasDetermination = hasDetermination
             self.determinationCommenters = determinationCommenters
             self.determinationFamilies = determinationFamilies
             self.isConfirmed = isConfirmed
+            self.negativeVerdict = negativeVerdict
+            self.confirmedAt = confirmedAt
         }
     }
 
@@ -713,13 +719,14 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
     public var hasExistingDetermination: Bool
     public var determinationCommenters: [String]
     public var determinationFamilies: [String]
+    public var confirmedAt: Date?
 
     public var uniqueKey: String { "\(repoFullName)#\(id)" }
 
     enum CodingKeys: String, CodingKey {
         case id, claimText, repo, repoFullName, jurisdiction
         case reporterGithub, reporterFamily, status, issueNumber, issueUrl, briefUrl
-        case hasExistingDetermination, determinationCommenters, determinationFamilies
+        case hasExistingDetermination, determinationCommenters, determinationFamilies, confirmedAt
     }
 
     public init(
@@ -736,7 +743,8 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         briefUrl: String? = nil,
         hasExistingDetermination: Bool = false,
         determinationCommenters: [String] = [],
-        determinationFamilies: [String] = []
+        determinationFamilies: [String] = [],
+        confirmedAt: Date? = nil
     ) {
         self.id = id
         self.claimText = claimText
@@ -752,6 +760,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         self.hasExistingDetermination = hasExistingDetermination
         self.determinationCommenters = determinationCommenters
         self.determinationFamilies = determinationFamilies
+        self.confirmedAt = confirmedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -770,6 +779,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         hasExistingDetermination = try container.decodeIfPresent(Bool.self, forKey: .hasExistingDetermination) ?? false
         determinationCommenters = try container.decodeIfPresent([String].self, forKey: .determinationCommenters) ?? []
         determinationFamilies = try container.decodeIfPresent([String].self, forKey: .determinationFamilies) ?? []
+        confirmedAt = try container.decodeIfPresent(Date.self, forKey: .confirmedAt)
     }
 
     private static func detectModelFamilies(in text: String) -> [String] {
@@ -807,6 +817,22 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
             || body.localizedCaseInsensitiveContains("gate 3 independent determin")
     }
 
+    private static func detectNegativeVerdict(in body: String) -> String? {
+        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\bnot\s+reproduced\b"#, options: .regularExpression) != nil
+            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*not\s+reproduced\b"#, options: .regularExpression) != nil {
+            return "not-reproduced"
+        }
+        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\balready\s+known\b"#, options: .regularExpression) != nil
+            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*already\s+known\b"#, options: .regularExpression) != nil {
+            return "already-known"
+        }
+        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\bout\s+of\s+scope\b"#, options: .regularExpression) != nil
+            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*out\s+of\s+scope\b"#, options: .regularExpression) != nil {
+            return "out-of-scope"
+        }
+        return nil
+    }
+
     public static func summarizeFindingComments(
         _ comments: [PRFeedbackEvent],
         issueBody: String? = nil,
@@ -817,6 +843,8 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         var determinationCommenters: [String] = []
         var determinationFamilies: [String] = []
         var isConfirmed = false
+        var negativeVerdict: String?
+        var confirmedAt: Date?
 
         for comment in comments {
             let body = comment.body
@@ -838,6 +866,15 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil
                     || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*confirmed\b"#, options: .regularExpression) != nil {
                     isConfirmed = true
+                    if let d = comment.date {
+                        if let existing = confirmedAt {
+                            if d > existing { confirmedAt = d }
+                        } else {
+                            confirmedAt = d
+                        }
+                    }
+                } else if let neg = detectNegativeVerdict(in: body) {
+                    negativeVerdict = neg
                 }
             }
         }
@@ -865,7 +902,9 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
             hasDetermination: hasDetermination,
             determinationCommenters: determinationCommenters,
             determinationFamilies: determinationFamilies,
-            isConfirmed: isConfirmed
+            isConfirmed: isConfirmed,
+            negativeVerdict: isConfirmed ? nil : negativeVerdict,
+            confirmedAt: isConfirmed ? confirmedAt : nil
         )
     }
 }

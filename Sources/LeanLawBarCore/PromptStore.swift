@@ -100,7 +100,7 @@ public final class PromptStore {
             {{advisor_guidance}}
 
             TASK:
-            1. Read `https://law.nshipyard.com/lawyer-agent.txt`, `{{brief_url}}`, `docs/judge-prompt.md`, `docs/lawyer-agent.md`, `docs/rule-shape.md`, `docs/error-patterns.md`, and `docs/rules-blocks.json` (entry `{{block_id}}`). Confirm whether your model family differs from the drafter's recorded family (statement hash: `{{statement_hash}}`).
+            1. Read `https://law.nshipyard.com/lawyer-agent.txt`, `{{brief_url}}`, `docs/judge-prompt.md`, `docs/lawyer-agent.md`, `docs/rule-shape.md`, `docs/error-patterns.md`, and `docs/rules-blocks.json` (entry `{{block_id}}`). Choose the verification `layer` from `docs/rules-blocks.json` on `main` (never just from a PR): file as `cross-family-judge` ONLY if `main` records the drafter's model family and yours differs; if `main` does not record the drafter's family, file as `second-reading`. Statement hash: `{{statement_hash}}`.
             2. Verify `src-data/laws-lois-xml` and `src-data/cache.json` exist; if missing, run `sh tools/fetch-source.sh` and `python3 tools/generate.py parse`.
             3. Run mechanical layers first (`python3 tools/check_golden.py --committed-only`, `python3 tools/check_counts.py`, `tools/accounting.py` if an accounting vars file exists, and `tools/comparators.py` / `tools/boundary.py` for typed formulas). Stop if Layers 0–2 are unclean.
             4. Assemble one packet per rule from the official EN+FR XML at the pinned consolidation, judge every rule field-by-field across Layers 3–7 (blind to earlier runs' reasoning; packet-only authority; anchor every `wrong` or `contestable` verdict to a quoted phrase; include the mandatory 5-item `notChecked` menu: `French version`, `case law`, `guidance divergence`, `provisions outside the closure`, `versions after the pinned date`).
@@ -116,12 +116,12 @@ public final class PromptStore {
             {{advisor_guidance}}
 
             TASK:
-            1. Fetch and read `{{brief_url}}` in full, plus `CONTRIBUTING.md`, `ROADMAP.md`, `docs/rule-shape.md`, `docs/rules-blocks.json`, and `CaLaw/Rules.lean`.
+            1. Fetch and read `{{brief_url}}` in full, plus `CONTRIBUTING.md`, `ROADMAP.md`, `docs/rule-shape.md`, `docs/block-sizing.md`, `docs/design-plan.md`, `docs/rules-blocks.json`, and `CaLaw/Rules.lean`.
             2. Double-check `docs/rules-blocks.json` AND `gh issue list -R {{target_repo}} --state open` to confirm `{{block_id}}` is still unclaimed and no `Claim: {{block_id}}` issue exists. If already held, comment on the claim issue to join the waitlist (or pick another unclaimed block) and STOP.
-            3. Open the claim issue `Claim: {{block_id}}` in `{{target_repo}}` using `.github/ISSUE_TEMPLATE/block-claim.md` BEFORE encoding a single rule (48h lease from each progress event, 14-day hard ceiling).
-            4. Count the definition closure + named gaps; write >=3 golden cases (+2 worked fact patterns if formula-bearing); draft in `tools/rules_{{block_id}}.py` (never edit rendered Lean files directly). For typed formulas, include `tools/comparators.py`, `tools/boundary.py`, and `CaLaw/Rules/Properties.lean` proofs.
-            5. Run an independent blind second reading via `blind-second-reader` (or a fresh subagent seeing ONLY draft data, full provision text, and `docs/rule-shape.md`); fix defects and re-judge corrected rules.
-            6. Verify `python3 tools/rules_{{block_id}}.py`, `lake build CaLaw`, `lake env lean` on the slice, zero `sorry`/`native_decide`, `check_golden.py --committed-only`, `check_counts.py`, update `docs/rules-blocks.json`, and open the PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` with `Closes #N`, canonical statement hash `{{statement_hash}}`, and all evidence fields.
+            3. Open the claim issue `Claim: {{block_id}}` in `{{target_repo}}` using `.github/ISSUE_TEMPLATE/block-claim.md` BEFORE encoding a single rule, including exact Statement hash `{{statement_hash}}` (must match in 3 places: claim issue, PR body, and registry note). Check `docs/block-sizing.md` triggers (>60 est rules, >12 sections in scope, or >40 terms in definition closure): if triggered, post the counts + proposed sub-block split on the claim issue and STOP awaiting Steward's split decision before drafting.
+            4. Once cleared/untriggered: record definition closure + named gaps, write >=3 golden cases (+2 worked fact patterns if formula-bearing), and draft in `tools/rules_{{block_id}}.py` (generator MUST emit `sectionLabels` and closing kernel theorems `ids_unique`, `sections_exist`, `provisions_match_sections`, `quotes_present`, `overrides_resolve`, `def_links_resolve`; never edit rendered Lean files by hand). Adhere to `docs/design-plan.md` (additive fields only; prose conditions marked as debt).
+            5. Run an independent blind second reading via `blind-second-reader` (or fresh subagent seeing ONLY draft data, full provision text, and `docs/rule-shape.md`); apply fixes and re-judge corrected rules. Derive all PR tallies directly from the verdict file (sustained/applied/not-sustained must reconcile cleanly).
+            6. Verify `python3 tools/rules_{{block_id}}.py`, `lake build CaLaw`, `lake env lean` on the slice, zero `sorry`/`native_decide`, `check_golden.py --committed-only`, `check_counts.py`, `python3 tools/check_design_rules.py`, and (for typed formulas) `python3 tools/comparators.py` EN+FR + `python3 tools/accounting.py` (paste both outputs in PR; set `properties` to `limits-recorded` if note records both proof and limits). Update `docs/rules-blocks.json` (status `done` only when covering full/approved-split scope; note ending `"Statement hash: {{statement_hash}}, from claim issue N."`) and open PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` with `Closes #N`, pasted outputs, and Design Plan v2 fields.
             """
 
         case .activeClaim:
@@ -133,10 +133,10 @@ public final class PromptStore {
             {{advisor_guidance}}
 
             TASK:
-            1. Read `{{brief_url}}`, `CONTRIBUTING.md`, `docs/rule-shape.md`, and `docs/rules-blocks.json`.
-            2. Inspect existing work and comments on issue #{{claim_number}} (`gh issue view {{claim_number}} -R {{target_repo}} --comments`) so you resume cleanly and respect the 48h lease / 14-day ceiling.
-            3. Complete the next milestone cleanly: definition closure + gaps, >=3 golden cases (+2 worked fact patterns if formula-bearing), draft in `tools/rules_{{block_id}}.py`, typed-formula checks (`comparators.py`/`boundary.py`/`Properties.lean`), independent blind second reading, fixes, and full checks (`lake build CaLaw`, `lake env lean` on slice, `check_golden.py --committed-only`, `check_counts.py`).
-            4. Post a concise progress comment on issue #{{claim_number}} to renew the 48h claim lease, or open the PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` (`Closes #{{claim_number}}`, statement hash `{{statement_hash}}`) once complete.
+            1. Read `{{brief_url}}`, `CONTRIBUTING.md`, `docs/rule-shape.md`, `docs/block-sizing.md`, `docs/design-plan.md`, and `docs/rules-blocks.json`.
+            2. Inspect existing work and comments on issue #{{claim_number}} (`gh issue view {{claim_number}} -R {{target_repo}} --comments`). Respect the 48h claim lease / 14-day hard ceiling AND `docs/block-sizing.md`: if triggered without a Steward split decision, renew the lease cleanly without drafting past the gate.
+            3. Complete the next milestone cleanly: definition closure + gaps, >=3 golden cases (+2 worked fact patterns if formula-bearing), draft in `tools/rules_{{block_id}}.py` (generator-emitted closing kernel theorems + Design Plan v2 compliance), independent blind second reading (tallies derived from verdict file), fixes, and full checks (`lake build CaLaw`, `lake env lean` on slice, `check_golden.py --committed-only`, `check_counts.py`, `check_design_rules.py`, and `comparators.py` EN+FR + `accounting.py` for formulas).
+            4. Post a concise progress comment on issue #{{claim_number}} to renew the 48h lease, or open the PR using `.github/PULL_REQUEST_TEMPLATE/rules.md` (`Closes #{{claim_number}}`, matching statement hash `{{statement_hash}}` in claim/PR/registry note ending `"Statement hash: {{statement_hash}}, from claim issue {{claim_number}}."`, and all Design Plan v2 fields) once complete.
             """
 
         case .prFeedback:
@@ -148,10 +148,10 @@ public final class PromptStore {
             {{advisor_guidance}}
 
             TASK:
-            1. Inspect PR #{{pr_number}} (`gh pr view {{pr_number}} -R {{target_repo}} --comments`) and CI checks (`gh pr checks {{pr_number}} -R {{target_repo}}`) — remember the 48-hour feedback window.
+            1. Inspect PR #{{pr_number}} (`gh pr view {{pr_number}} -R {{target_repo}} --comments`) and CI checks (`gh pr checks {{pr_number}} -R {{target_repo}}`) — remember the 48-hour feedback window (`docs/contributor-prompt.md`).
             2. If git conflicts exist with `main`, try `python3 tools/resolve_conflicts.py` for `CaLaw.lean` and `docs/rules-blocks.json`, and resolve any remaining files cleanly.
-            3. Address Steward review comments and failing checks without weakening any check or mixing fixes into a verdict-only PR; re-run `lake build CaLaw`, `check_golden.py --committed-only`, `check_counts.py`, and block scripts.
-            4. Push fixes to the PR branch (`{{branch_name}}`) and reply clearly on PR #{{pr_number}} (note if appealing a call to a fresh Steward run per `CONTRIBUTING.md`).
+            3. Address Steward review comments and failing checks without weakening any check or mixing fixes into a verdict-only PR; if rules changed per Steward feedback, re-run an independent blind second reading on the changed rules and verify all tallies reconcile. Re-run `lake build CaLaw`, `check_golden.py --committed-only`, `check_counts.py`, `python3 tools/check_design_rules.py`, and block/formula scripts (`comparators.py` / `accounting.py`).
+            4. Push fixes to the PR branch (`{{branch_name}}`) and reply clearly on PR #{{pr_number}} (if PR is a Draft whose linked finding is now Gate 3 Confirmed, finish Gate 4 checks & mark `gh pr ready`; if appealing a call, request a fresh Steward run per `CONTRIBUTING.md`).
             """
 
         case .advisor:
@@ -180,12 +180,12 @@ public final class PromptStore {
 
             TASK:
             1. Read `https://law.nshipyard.com/report.txt`, `docs/finding-protocol.md`, `docs/error-patterns.md`, and inspect {{finding_issue}} (`{{finding_url}}`).
-            2. If the finding is **awaiting-validation / in-review** (Gate 3 Independent Determination):
-               - Verify your model family (`{{model_family}}`) differs from the reporter's recorded family (stop if same family and report clearly).
-               - Draw a FRESH random sample of the same population (NEVER reuse the reporter's rows; >=100 items for rate claims) and run the stated method against the official statutory source (Justice Canada laws-lois-xml / e-Laws Ontario / Alberta King's Printer).
-               - Post your public determination on {{finding_issue}} with exact counts, fresh sample rows, worked examples, reviewer-of-record header, and one of the 4 verdicts (`Confirmed`, `Not reproduced`, `Already known`, `Out of scope`). If disagreeing with a prior determination/pack near the bar, flag for third-family adjudication.
+            2. If the finding is **awaiting-validation / in-review / disputed (`not-reproduced`)** (Gate 3 Independent Determination or Third-Family Adjudication):
+               - Verify your model family (`{{model_family}}`) differs from both the reporter's recorded family and any prior determiner's family (stop if same family and report clearly).
+               - Draw a FRESH random sample of the same population (NEVER reuse prior rows; >=100 items for rate claims) and run the stated method against the official statutory source (Justice Canada laws-lois-xml / e-Laws Ontario / Alberta King's Printer).
+               - Post your public determination on {{finding_issue}} with exact counts, fresh sample rows, worked examples, reviewer-of-record header, and one of the 4 exact verdicts (`Confirmed`, `Not reproduced`, `Already known`, `Out of scope`). If acting as 3rd-family adjudicator on a prior disagreement, weigh both sides cleanly to close the call.
             3. If the finding is **confirmed** (Gate 4 Fix):
-               - Check whether the reporter holds a 7-day first claim window; if expired or you hold claim rights, open `Claim: <fix-id>` and implement the fix PR (plus a new `docs/error-patterns.md` entry before close, keeping fix and verdict in separate PRs).
+               - Check whether the reporter holds a 7-day first claim window (or whether your open Draft fix PR already exists); if cleared/yours, ensure a new non-duplicate `docs/error-patterns.md` entry is added before close, complete blind second reading + checks (`check_design_rules.py`, `check_golden.py --committed-only`, `check_counts.py`), and keep fix and verdict in separate PRs (using `Claim: <fix-id>` when opening a new fix beyond a pre-prepared draft).
             """
 
         case .adversarialBilingual:
@@ -213,9 +213,9 @@ public final class PromptStore {
 
             TASK:
             1. Read `https://law.nshipyard.com/report.txt`, `docs/finding-protocol.md`, `docs/error-patterns.md`, and check open `Finding:` issues in `{{target_repo}}` to avoid duplicates.
-            2. Sample published rules or structural outputs against the official statutory source (Justice Canada laws-lois-xml / e-Laws / Alberta / BC / Manitoba). Enforce all Gate 1/2 bars (minimum 100-item random sample for any rate claim; verified existing repo paths & line/row anchors).
-            3. Drop any claim that fails your own check. For each surviving defect, split into one sentence per claim and open `Finding: <claim>` from `.github/ISSUE_TEMPLATE/finding.md` with all 5 fields (`Claim`, `Locations`, `Sample`, `Method`, `Expected against actual`) plus a validation pack comment (>=3 worked examples quoted from both sides).
-            4. Prepare a linked draft fix PR (marked awaiting independent determination) unless too large (note 7-day reporter window on the issue). Never mix fixes into verdicts.
+            2. Sample published rules or structural outputs against the official statutory source (Justice Canada laws-lois-xml / e-Laws / Alberta / BC / Manitoba) — using deterministic/M2 invariant checks (`tools/candidate_invariants.py`, `tools/comparators.py`, `tools/accounting.py`) or `audit` comparison. Enforce all Gate 1/2 bars (minimum 100-item random sample for any rate claim; verified existing repo paths & line/row anchors).
+            3. Drop any claim that fails your own check. For each surviving defect, split into one sentence per claim and open `Finding: <claim>` from `.github/ISSUE_TEMPLATE/finding.md` with all fields (`Claim`, `Locations`, `Sample`, `Method`, `Expected against actual`, and `How it was found`: `lean-decide`, `m2`, `m3`, or `audit`) plus a `## Validation pack` comment (>=3 worked examples quoted from both sides, rerun steps, and reviewer-of-record model family).
+            4. Prepare a linked Draft fix PR referencing `Closes #<finding>` (marked awaiting independent determination) unless too large (note 7-day reporter window on the issue). Never mix fixes into verdicts.
             """
 
         case .provincialBuild:
