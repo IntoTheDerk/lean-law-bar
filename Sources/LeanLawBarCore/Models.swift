@@ -677,6 +677,28 @@ public struct JudgementQueueItem: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
+    public struct FindingCommentSummary: Equatable, Sendable {
+        public var reporterFamily: String?
+        public var hasDetermination: Bool
+        public var determinationCommenters: [String]
+        public var determinationFamilies: [String]
+        public var isConfirmed: Bool
+
+        public init(
+            reporterFamily: String? = nil,
+            hasDetermination: Bool = false,
+            determinationCommenters: [String] = [],
+            determinationFamilies: [String] = [],
+            isConfirmed: Bool = false
+        ) {
+            self.reporterFamily = reporterFamily
+            self.hasDetermination = hasDetermination
+            self.determinationCommenters = determinationCommenters
+            self.determinationFamilies = determinationFamilies
+            self.isConfirmed = isConfirmed
+        }
+    }
+
     public var id: String
     public var claimText: String
     public var repo: String
@@ -688,8 +710,17 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
     public var issueNumber: Int?
     public var issueUrl: String?
     public var briefUrl: String?
+    public var hasExistingDetermination: Bool
+    public var determinationCommenters: [String]
+    public var determinationFamilies: [String]
 
     public var uniqueKey: String { "\(repoFullName)#\(id)" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, claimText, repo, repoFullName, jurisdiction
+        case reporterGithub, reporterFamily, status, issueNumber, issueUrl, briefUrl
+        case hasExistingDetermination, determinationCommenters, determinationFamilies
+    }
 
     public init(
         id: String,
@@ -702,7 +733,10 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         status: String = "awaiting-validation",
         issueNumber: Int? = nil,
         issueUrl: String? = nil,
-        briefUrl: String? = nil
+        briefUrl: String? = nil,
+        hasExistingDetermination: Bool = false,
+        determinationCommenters: [String] = [],
+        determinationFamilies: [String] = []
     ) {
         self.id = id
         self.claimText = claimText
@@ -715,6 +749,81 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         self.issueNumber = issueNumber
         self.issueUrl = issueUrl
         self.briefUrl = briefUrl
+        self.hasExistingDetermination = hasExistingDetermination
+        self.determinationCommenters = determinationCommenters
+        self.determinationFamilies = determinationFamilies
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        claimText = try container.decode(String.self, forKey: .claimText)
+        repo = try container.decodeIfPresent(String.self, forKey: .repo) ?? "lean-canadian-law"
+        repoFullName = try container.decodeIfPresent(String.self, forKey: .repoFullName) ?? "richardsondx/lean-canadian-law"
+        jurisdiction = try container.decodeIfPresent(String.self, forKey: .jurisdiction) ?? "Federal"
+        reporterGithub = try container.decodeIfPresent(String.self, forKey: .reporterGithub)
+        reporterFamily = try container.decodeIfPresent(String.self, forKey: .reporterFamily)
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "awaiting-validation"
+        issueNumber = try container.decodeIfPresent(Int.self, forKey: .issueNumber)
+        issueUrl = try container.decodeIfPresent(String.self, forKey: .issueUrl)
+        briefUrl = try container.decodeIfPresent(String.self, forKey: .briefUrl)
+        hasExistingDetermination = try container.decodeIfPresent(Bool.self, forKey: .hasExistingDetermination) ?? false
+        determinationCommenters = try container.decodeIfPresent([String].self, forKey: .determinationCommenters) ?? []
+        determinationFamilies = try container.decodeIfPresent([String].self, forKey: .determinationFamilies) ?? []
+    }
+
+    private static func detectModelFamilies(in text: String) -> [String] {
+        let lower = text.lowercased()
+        var families: [String] = []
+        if lower.contains("anthropic") || lower.contains("claude") {
+            families.append("Anthropic Claude")
+        }
+        if lower.contains("google") || lower.contains("gemini") {
+            families.append("Google Gemini")
+        }
+        if lower.contains("openai") || lower.contains("codex") || lower.contains("gpt-") {
+            families.append("OpenAI")
+        }
+        return families
+    }
+
+    public static func summarizeFindingComments(_ comments: [PRFeedbackEvent]) -> FindingCommentSummary {
+        var reporterFamily: String?
+        var hasDetermination = false
+        var determinationCommenters: [String] = []
+        var determinationFamilies: [String] = []
+        var isConfirmed = false
+
+        for comment in comments {
+            let body = comment.body
+            if body.localizedCaseInsensitiveContains("## validation pack"), reporterFamily == nil {
+                reporterFamily = detectModelFamilies(in: body).first
+            }
+
+            if body.localizedCaseInsensitiveContains("## determination")
+                || body.localizedCaseInsensitiveContains("## gate 3")
+                || body.localizedCaseInsensitiveContains("independent reproducer") {
+                hasDetermination = true
+                let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                    determinationCommenters.append(login)
+                }
+                for family in detectModelFamilies(in: body) where !determinationFamilies.contains(family) {
+                    determinationFamilies.append(family)
+                }
+                if body.range(of: #"(?i)verdict[^\n]*confirmed"#, options: .regularExpression) != nil {
+                    isConfirmed = true
+                }
+            }
+        }
+
+        return FindingCommentSummary(
+            reporterFamily: reporterFamily,
+            hasDetermination: hasDetermination,
+            determinationCommenters: determinationCommenters,
+            determinationFamilies: determinationFamilies,
+            isConfirmed: isConfirmed
+        )
     }
 }
 
@@ -1819,6 +1928,7 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var hasFailingChecks: Bool
     public var hasMergeConflicts: Bool
     public var hasUnaddressedFeedback: Bool
+    public var referencedIssueNumbers: [Int]
     public var updatedAt: Date?
     public var url: String
 
@@ -1841,7 +1951,7 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case number, title, authorLogin, headRefName, reviewDecision
-        case hasFailingChecks, hasMergeConflicts, hasUnaddressedFeedback
+        case hasFailingChecks, hasMergeConflicts, hasUnaddressedFeedback, referencedIssueNumbers
         case updatedAt, url
     }
 
@@ -1854,6 +1964,7 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         hasFailingChecks: Bool = false,
         hasMergeConflicts: Bool = false,
         hasUnaddressedFeedback: Bool = false,
+        referencedIssueNumbers: [Int] = [],
         updatedAt: Date? = nil,
         url: String = ""
     ) {
@@ -1865,6 +1976,7 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         self.hasFailingChecks = hasFailingChecks
         self.hasMergeConflicts = hasMergeConflicts
         self.hasUnaddressedFeedback = hasUnaddressedFeedback
+        self.referencedIssueNumbers = referencedIssueNumbers
         self.updatedAt = updatedAt
         self.url = url
     }
@@ -1879,8 +1991,26 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         hasFailingChecks = try container.decodeIfPresent(Bool.self, forKey: .hasFailingChecks) ?? false
         hasMergeConflicts = try container.decodeIfPresent(Bool.self, forKey: .hasMergeConflicts) ?? false
         hasUnaddressedFeedback = try container.decodeIfPresent(Bool.self, forKey: .hasUnaddressedFeedback) ?? false
+        referencedIssueNumbers = try container.decodeIfPresent([Int].self, forKey: .referencedIssueNumbers) ?? []
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
         url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
+    }
+
+    public static func extractReferencedIssueNumbers(from text: String) -> [Int] {
+        guard !text.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"#(\d+)"#) else {
+            return []
+        }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        var numbers = Set<Int>()
+        for match in matches where match.numberOfRanges > 1 {
+            let numStr = nsText.substring(with: match.range(at: 1))
+            if let value = Int(numStr) {
+                numbers.insert(value)
+            }
+        }
+        return numbers.sorted()
     }
 
     public static func evaluateUnaddressedFeedback(

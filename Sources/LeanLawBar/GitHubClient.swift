@@ -6,6 +6,7 @@ struct GitHubSnapshot: Sendable {
     let hasFork: Bool
     let openClaims: [GitHubClaimInfo]
     let openPRs: [GitHubPRInfo]
+    let openIssueNumbers: Set<Int>
     let openClaimsLoaded: Bool
     let openPRsLoaded: Bool
     let openFindings: [SiteFindingItem]
@@ -23,6 +24,7 @@ enum GitHubClient {
         let number: Int
         let title: String
         let author: GHAuthor?
+        let comments: [GHCommentItem]?
         let updatedAt: String?
         let closedAt: String?
         let url: String?
@@ -58,6 +60,7 @@ enum GitHubClient {
         let title: String
         let author: GHAuthor?
         let headRefName: String?
+        let body: String?
         let reviewDecision: String?
         let mergeable: String?
         let mergeStateStatus: String?
@@ -81,6 +84,7 @@ enum GitHubClient {
                 hasFork: false,
                 openClaims: [],
                 openPRs: [],
+                openIssueNumbers: [],
                 openClaimsLoaded: false,
                 openPRsLoaded: false,
                 openFindings: [],
@@ -114,7 +118,7 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,updatedAt,url"
+                "--json", "number,title,author,comments,updatedAt,url"
             ],
             timeoutSeconds: 15
         )
@@ -123,7 +127,7 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,updatedAt,url"
+                "--json", "number,title,author,headRefName,body,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,updatedAt,url"
             ],
             timeoutSeconds: 15
         )
@@ -208,10 +212,12 @@ enum GitHubClient {
 
         var claims: [GitHubClaimInfo] = []
         var findings: [SiteFindingItem] = []
+        var openIssueNumbers = Set<Int>()
         var openClaimsLoaded = false
         if issuesRes.succeeded, let data = issuesRes.stdout.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([GHIssueItem].self, from: data) {
             openClaimsLoaded = true
+            openIssueNumbers = Set(decoded.map(\.number))
             claims = decoded
                 .filter { $0.title.hasPrefix("Claim:") }
                 .map {
@@ -226,19 +232,31 @@ enum GitHubClient {
 
             findings = decoded
                 .filter { $0.title.hasPrefix("Finding:") }
-                .map {
-                    let claimBody = String($0.title.dropFirst("Finding:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                .map { issue in
+                    let claimBody = String(issue.title.dropFirst("Finding:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let commentEvents = (issue.comments ?? []).map { comment in
+                        PRFeedbackEvent(
+                            authorLogin: comment.author?.login ?? "",
+                            body: comment.body ?? "",
+                            date: UsageTelemetry.parseISO8601(comment.createdAt)
+                        )
+                    }
+                    let summary = SiteFindingItem.summarizeFindingComments(commentEvents)
                     return SiteFindingItem(
-                        id: "gh-\($0.number)",
+                        id: "gh-\(issue.number)",
                         claimText: claimBody,
                         repo: "lean-canadian-law",
                         repoFullName: repoSlug,
                         jurisdiction: "Federal",
-                        reporterGithub: $0.author?.login,
-                        status: "awaiting-validation",
-                        issueNumber: $0.number,
-                        issueUrl: $0.url,
-                        briefUrl: "https://law.nshipyard.com/report.txt"
+                        reporterGithub: issue.author?.login,
+                        reporterFamily: summary.reporterFamily,
+                        status: summary.isConfirmed ? "confirmed" : "awaiting-validation",
+                        issueNumber: issue.number,
+                        issueUrl: issue.url,
+                        briefUrl: "https://law.nshipyard.com/report.txt",
+                        hasExistingDetermination: summary.hasDetermination,
+                        determinationCommenters: summary.determinationCommenters,
+                        determinationFamilies: summary.determinationFamilies
                     )
                 }
         }
@@ -285,6 +303,7 @@ enum GitHubClient {
                 } else {
                     hasFeedback = false
                 }
+                let refIssues = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(item.title)\n\(item.body ?? "")")
                 return GitHubPRInfo(
                     number: item.number,
                     title: item.title,
@@ -294,6 +313,7 @@ enum GitHubClient {
                     hasFailingChecks: failing,
                     hasMergeConflicts: hasConflicts,
                     hasUnaddressedFeedback: hasFeedback,
+                    referencedIssueNumbers: refIssues,
                     updatedAt: UsageTelemetry.parseISO8601(item.updatedAt),
                     url: item.url ?? ""
                 )
@@ -318,6 +338,7 @@ enum GitHubClient {
             hasFork: hasFork,
             openClaims: claims,
             openPRs: prs,
+            openIssueNumbers: openIssueNumbers,
             openClaimsLoaded: openClaimsLoaded,
             openPRsLoaded: openPRsLoaded,
             openFindings: findings,

@@ -425,16 +425,13 @@ final class AppController: ObservableObject {
         }
         self.judgementQueue = mergedQueue
 
-        // Merge GitHub open Finding issues + site-data findings (deduplicating by issueURL or uniqueKey)
-        var mergedFindings: [SiteFindingItem] = []
-        var seenFindingKeys = Set<String>()
-        for f in gh.openFindings + (liveSite?.findings ?? []) {
-            let dedupKey = f.issueUrl?.isEmpty == false ? f.issueUrl! : f.uniqueKey
-            if seenFindingKeys.insert(dedupKey).inserted {
-                mergedFindings.append(f)
-            }
-        }
-        self.openFindings = mergedFindings
+        // Merge GitHub open Finding issues + site-data findings (filtering closed primary-repo issues)
+        self.openFindings = BlockSelector.mergeFindings(
+            githubOpenFindings: gh.openFindings,
+            siteFindings: liveSite?.findings ?? [],
+            openIssueNumbers: gh.openIssueNumbers,
+            githubIssuesLoaded: gh.openClaimsLoaded
+        )
     }
 
     private func fetchAgyModels(config: AppConfig) async -> [ModelCatalogEntry] {

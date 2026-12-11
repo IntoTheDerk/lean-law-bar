@@ -675,4 +675,156 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.kind, .crossFamilyJudge)
         XCTAssertEqual(pick?.blockID, "ita-cca")
     }
+
+    func testMergeFindingsDropsClosedPrimaryIssuesAndPreservesProvincial() {
+        let ghOpen = [
+            SiteFindingItem(
+                id: "gh-139",
+                claimText: "D1 scope leak",
+                repo: "lean-canadian-law",
+                repoFullName: "richardsondx/lean-canadian-law",
+                jurisdiction: "Federal",
+                reporterFamily: "OpenAI",
+                status: "confirmed",
+                issueNumber: 139,
+                issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/139",
+                hasExistingDetermination: true,
+                determinationCommenters: ["IntoTheDerk"],
+                determinationFamilies: ["Google Gemini"]
+            )
+        ]
+
+        let siteFindings = [
+            SiteFindingItem(
+                id: "D1",
+                claimText: "D1 scope leak",
+                repo: "lean-canadian-law",
+                repoFullName: "richardsondx/lean-canadian-law",
+                jurisdiction: "Federal",
+                status: "awaiting-validation",
+                issueNumber: 139,
+                issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/139"
+            ),
+            SiteFindingItem(
+                id: "tools/accounting.py D1",
+                claimText: "Subsection terms",
+                repo: "lean-canadian-law",
+                repoFullName: "richardsondx/lean-canadian-law",
+                jurisdiction: "Federal",
+                status: "confirmed",
+                issueNumber: 17,
+                issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/17"
+            ),
+            SiteFindingItem(
+                id: "ON-3",
+                claimText: "Ontario open finding",
+                repo: "lean-ontario-law",
+                repoFullName: "richardsondx/lean-ontario-law",
+                jurisdiction: "Ontario",
+                status: "confirmed",
+                issueNumber: 3,
+                issueUrl: "https://github.com/richardsondx/lean-ontario-law/issues/3"
+            )
+        ]
+
+        let merged = BlockSelector.mergeFindings(
+            githubOpenFindings: ghOpen,
+            siteFindings: siteFindings,
+            openIssueNumbers: [139],
+            githubIssuesLoaded: true
+        )
+
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertFalse(merged.contains(where: { $0.issueNumber == 17 }))
+        let d1 = merged.first(where: { $0.issueNumber == 139 })
+        XCTAssertEqual(d1?.id, "D1")
+        XCTAssertEqual(d1?.status, "confirmed")
+        XCTAssertEqual(d1?.hasExistingDetermination, true)
+        XCTAssertTrue(merged.contains(where: { $0.id == "ON-3" }))
+    }
+
+    func testSummarizeFindingCommentsDetectsReporterAndDeterminations() {
+        let openaiPack = PRFeedbackEvent(
+            authorLogin: "cnghockey",
+            body: "## Validation pack\nCodex, OpenAI GPT-6 family. Checked 446 rules."
+        )
+        let summary1 = SiteFindingItem.summarizeFindingComments([openaiPack])
+        XCTAssertEqual(summary1.reporterFamily, "OpenAI")
+        XCTAssertFalse(summary1.hasDetermination)
+        XCTAssertFalse(summary1.isConfirmed)
+
+        let geminiDet = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Gate 3 Independent Determination\n- **Verdict:** `Confirmed`\n- **Agent:** Google Gemini 4"
+        )
+        let summary2 = SiteFindingItem.summarizeFindingComments([openaiPack, geminiDet])
+        XCTAssertTrue(summary2.hasDetermination)
+        XCTAssertTrue(summary2.isConfirmed)
+        XCTAssertEqual(summary2.determinationCommenters, ["IntoTheDerk"])
+        XCTAssertEqual(summary2.determinationFamilies, ["Google Gemini"])
+    }
+
+    func testSelectNextAssignmentSkipsDeterminedOrFixInFlightAndReservesSlug() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let determined139 = SiteFindingItem(
+            id: "D1",
+            claimText: "D1 scope",
+            status: "awaiting-validation",
+            issueNumber: 139,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["Google Gemini"]
+        )
+        let confirmed16 = SiteFindingItem(
+            id: "CC-46-2",
+            claimText: "Missing fault element",
+            status: "confirmed",
+            issueNumber: 16,
+            hasExistingDetermination: true
+        )
+        let undetermined132 = SiteFindingItem(
+            id: "Accounting",
+            claimText: "Accounting nested label",
+            reporterFamily: "OpenAI",
+            status: "awaiting-validation",
+            issueNumber: 132
+        )
+
+        let openFixPR21 = GitHubPRInfo(
+            number: 21,
+            title: "Fix CC-46-2 fault element",
+            authorLogin: "contributor",
+            headRefName: "fix/cc-46-2-fault-element",
+            referencedIssueNumbers: [16]
+        )
+
+        let pick1 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [openFixPR21],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [determined139, confirmed16, undetermined132]
+        )
+        XCTAssertEqual(pick1?.kind, .findingDetermination)
+        XCTAssertEqual(pick1?.findingIssueNumber, 132)
+        XCTAssertEqual(pick1?.blockID, "accounting")
+
+        // Simultaneous reservation by safeSlug ("accounting") prevents second worker from picking #132 too
+        let pick2 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [openFixPR21],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: ["accounting"],
+            openFindings: [determined139, confirmed16, undetermined132]
+        )
+        XCTAssertNil(pick2)
+    }
 }

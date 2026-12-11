@@ -62,6 +62,74 @@ public enum BlockSelector {
         return result
     }
 
+    public static func mergeFindings(
+        githubOpenFindings: [SiteFindingItem],
+        siteFindings: [SiteFindingItem],
+        openIssueNumbers: Set<Int>,
+        githubIssuesLoaded: Bool,
+        primaryRepoSlug: String = "richardsondx/lean-canadian-law"
+    ) -> [SiteFindingItem] {
+        var siteByIssueNumber: [Int: SiteFindingItem] = [:]
+        var siteByURL: [String: SiteFindingItem] = [:]
+        for s in siteFindings {
+            if s.repoFullName.lowercased() == primaryRepoSlug.lowercased(), let num = s.issueNumber {
+                siteByIssueNumber[num] = s
+            }
+            if let url = s.issueUrl, !url.isEmpty {
+                siteByURL[url.lowercased()] = s
+            }
+        }
+
+        var merged: [SiteFindingItem] = []
+        var seenNumbers = Set<Int>()
+        var seenKeys = Set<String>()
+
+        for gh in githubOpenFindings {
+            let matchedSite: SiteFindingItem? =
+                (gh.issueNumber.flatMap { siteByIssueNumber[$0] })
+                ?? gh.issueUrl.flatMap { siteByURL[$0.lowercased()] }
+
+            var item = gh
+            if let site = matchedSite {
+                if !site.id.isEmpty { item.id = site.id }
+                if !site.jurisdiction.isEmpty { item.jurisdiction = site.jurisdiction }
+                if let brief = site.briefUrl, !brief.isEmpty { item.briefUrl = brief }
+                if item.reporterFamily == nil { item.reporterFamily = site.reporterFamily }
+                if item.reporterGithub == nil { item.reporterGithub = site.reporterGithub }
+                if site.status.lowercased() == "confirmed" {
+                    item.status = "confirmed"
+                }
+            }
+
+            if let num = item.issueNumber {
+                seenNumbers.insert(num)
+            }
+            let key = item.issueUrl?.isEmpty == false ? item.issueUrl!.lowercased() : item.uniqueKey.lowercased()
+            if seenKeys.insert(key).inserted {
+                merged.append(item)
+            }
+        }
+
+        let inactiveStatuses: Set<String> = ["fixed", "closed", "rejected", "withdrawn"]
+        for site in siteFindings {
+            let st = site.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if inactiveStatuses.contains(st) { continue }
+
+            if site.repoFullName.lowercased() == primaryRepoSlug.lowercased(),
+               let num = site.issueNumber {
+                if seenNumbers.contains(num) { continue }
+                if githubIssuesLoaded && !openIssueNumbers.contains(num) { continue }
+            }
+
+            let key = site.issueUrl?.isEmpty == false ? site.issueUrl!.lowercased() : site.uniqueKey.lowercased()
+            if seenKeys.insert(key).inserted {
+                merged.append(site)
+            }
+        }
+
+        return merged
+    }
+
     public static func parseBlocksJSON(_ data: Data) -> [RulesBlock] {
         let decoder = JSONDecoder()
         if let env = try? decoder.decode(BlocksEnvelope.self, from: data) {
@@ -292,6 +360,7 @@ public enum BlockSelector {
             }
             if let fixPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
+                openPRs: openPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: true
             ) {
                 return fixPick
@@ -305,6 +374,7 @@ public enum BlockSelector {
             }
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
+                openPRs: openPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
             ) {
                 return findingPick
@@ -319,6 +389,7 @@ public enum BlockSelector {
             }
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
+                openPRs: openPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false
             ) {
                 return findingPick
@@ -469,10 +540,34 @@ public enum BlockSelector {
         )
     }
 
+    private static func hasOpenFixPR(forFinding finding: SiteFindingItem, openPRs: [GitHubPRInfo]) -> Bool {
+        openPRs.contains { pr in
+            let refLower = pr.headRefName.lowercased()
+            let titleLower = pr.title.lowercased()
+            let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
+            guard isFixPR else { return false }
+
+            if let issueNumber = finding.issueNumber, pr.referencedIssueNumbers.contains(issueNumber) {
+                return true
+            }
+            return matchesBlockIDToken(finding.id, in: pr.headRefName)
+                || matchesBlockIDToken(finding.id, in: pr.title)
+        }
+    }
+
+    private static func findingSlug(for finding: SiteFindingItem) -> String {
+        finding.id
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: " ", with: "-")
+            .lowercased()
+    }
+
     private static func pickFindingWork(
         for provider: ProviderID,
         config: AppConfig,
         openFindings: [SiteFindingItem],
+        openPRs: [GitHubPRInfo],
+        githubUser: String?,
         reservedBlockIDs: Set<String>,
         modes: Set<WorkMode>,
         fixesOnly: Bool
@@ -480,28 +575,38 @@ public enum BlockSelector {
         guard modes.contains(.findingDetermination) else { return nil }
         let selectedSlugs = Set(config.selectedJurisdictions.map(\.siteSlug))
         let selectedRepos = Set(config.selectedJurisdictions.map(\.repoSlug))
+        let userLower = githubUser?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let eligible = openFindings.filter { finding in
-            if reservedBlockIDs.contains(finding.id) { return false }
+            let safeSlug = findingSlug(for: finding)
+            if reservedBlockIDs.contains(finding.id) || reservedBlockIDs.contains(safeSlug) { return false }
             let jurSlug = finding.jurisdiction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let repoMatches = selectedRepos.contains(finding.repoFullName) || selectedSlugs.contains(jurSlug)
             guard repoMatches else { return false }
 
             let st = finding.status.lowercased()
             if st == "confirmed" {
-                return true
+                return !hasOpenFixPR(forFinding: finding, openPRs: openPRs)
             }
             if fixesOnly {
                 return false
             }
             if st == "awaiting-validation" || st == "in-review" || st == "open" {
+                if finding.hasExistingDetermination { return false }
+                if let userLower, !userLower.isEmpty,
+                   finding.determinationCommenters.contains(where: { $0.lowercased() == userLower }) {
+                    return false
+                }
+                if finding.determinationFamilies.contains(where: { matchesFamily($0, provider: provider) }) {
+                    return false
+                }
                 return !matchesFamily(finding.reporterFamily, provider: provider)
             }
             return false
         }
 
         if let fixItem = eligible.first(where: { $0.status.lowercased() == "confirmed" }) {
-            let safeSlug = fixItem.id.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "-").lowercased()
+            let safeSlug = findingSlug(for: fixItem)
             return WorkAssignment(
                 kind: .findingFix,
                 blockID: safeSlug,
@@ -516,7 +621,7 @@ public enum BlockSelector {
         }
 
         if !fixesOnly, let reviewItem = eligible.first {
-            let safeSlug = reviewItem.id.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "-").lowercased()
+            let safeSlug = findingSlug(for: reviewItem)
             return WorkAssignment(
                 kind: .findingDetermination,
                 blockID: safeSlug,
