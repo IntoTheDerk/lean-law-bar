@@ -9,21 +9,24 @@ enum GavelIconState: Sendable {
 }
 
 enum MenuBarIcon {
+    private static let runningGreen = NSColor(srgbRed: 0.20, green: 0.84, blue: 0.36, alpha: 1.0)
+
     static func statusBarImage(state: GavelIconState) -> NSImage {
         let size = NSSize(width: 18, height: 18)
+        let isRunning = (state == .running)
         let image = NSImage(size: size, flipped: false) { _ in
-            drawGavel(in: size, state: state)
+            drawGavel(in: size, state: state, tintColor: isRunning ? runningGreen : nil)
             return true
         }
-        image.isTemplate = true
-        image.accessibilityDescription = "LeanLawBar"
+        image.isTemplate = !isRunning
+        image.accessibilityDescription = isRunning ? "LeanLawBar (Working)" : "LeanLawBar"
         return image
     }
 
     static func headerImage(state: GavelIconState = .armed) -> NSImage {
         let size = NSSize(width: 20, height: 20)
         let image = NSImage(size: size, flipped: false) { _ in
-            drawGavel(in: size, state: state)
+            drawGavel(in: size, state: state, tintColor: nil)
             return true
         }
         image.isTemplate = true
@@ -31,7 +34,7 @@ enum MenuBarIcon {
         return image
     }
 
-    private static func drawGavel(in size: NSSize, state: GavelIconState) {
+    private static func drawGavel(in size: NSSize, state: GavelIconState, tintColor: NSColor? = nil) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
 
@@ -42,8 +45,9 @@ enum MenuBarIcon {
         scaleTransform.concat()
 
         let primaryAlpha: CGFloat = (state == .paused) ? 0.85 : 1.0
-        NSColor.black.withAlphaComponent(primaryAlpha).setFill()
-        NSColor.black.withAlphaComponent(primaryAlpha).setStroke()
+        let color = tintColor ?? NSColor.black.withAlphaComponent(primaryAlpha)
+        color.setFill()
+        color.setStroke()
 
         // Sounding block (bottom-left base)
         let blockRect = NSRect(x: 1.4, y: 1.8, width: 8.4, height: 2.0)
