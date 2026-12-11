@@ -787,7 +787,23 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         return families
     }
 
-    public static func summarizeFindingComments(_ comments: [PRFeedbackEvent]) -> FindingCommentSummary {
+    private static func detectReporterFamily(in text: String) -> String? {
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.range(of: #"(?i)(reviewer of record|reported by|reporter|model family|model:|who:)"#, options: .regularExpression) != nil,
+               let family = detectModelFamilies(in: line).first {
+                return family
+            }
+        }
+        return detectModelFamilies(in: text).first
+    }
+
+    public static func summarizeFindingComments(
+        _ comments: [PRFeedbackEvent],
+        issueBody: String? = nil,
+        reporterLogin: String? = nil
+    ) -> FindingCommentSummary {
         var reporterFamily: String?
         var hasDetermination = false
         var determinationCommenters: [String] = []
@@ -796,14 +812,17 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
 
         for comment in comments {
             let body = comment.body
-            if body.localizedCaseInsensitiveContains("## validation pack"), reporterFamily == nil {
-                reporterFamily = detectModelFamilies(in: body).first
+            let isValidationPack = body.range(of: #"(?i)##[^\n]*validation\s+pack"#, options: .regularExpression) != nil
+                || body.localizedCaseInsensitiveContains("## validation pack")
+            if isValidationPack, reporterFamily == nil {
+                reporterFamily = detectReporterFamily(in: body)
             }
 
-            if body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
+            let isDetermination = body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
                 || body.localizedCaseInsensitiveContains("## gate 3")
                 || body.localizedCaseInsensitiveContains("independent reproducer")
-                || body.localizedCaseInsensitiveContains("gate 3 independent determin") {
+                || body.localizedCaseInsensitiveContains("gate 3 independent determin")
+            if isDetermination {
                 hasDetermination = true
                 let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
@@ -815,6 +834,28 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil
                     || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*confirmed\b"#, options: .regularExpression) != nil {
                     isConfirmed = true
+                }
+            }
+        }
+
+        if reporterFamily == nil,
+           let issueBody = issueBody?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !issueBody.isEmpty {
+            reporterFamily = detectReporterFamily(in: issueBody)
+        }
+
+        if reporterFamily == nil,
+           let login = reporterLogin?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !login.isEmpty {
+            for comment in comments where comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(login) == .orderedSame {
+                let body = comment.body
+                let isDetermination = body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
+                    || body.localizedCaseInsensitiveContains("## gate 3")
+                    || body.localizedCaseInsensitiveContains("independent reproducer")
+                    || body.localizedCaseInsensitiveContains("gate 3 independent determin")
+                if !isDetermination, let family = detectReporterFamily(in: body) {
+                    reporterFamily = family
+                    break
                 }
             }
         }

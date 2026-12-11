@@ -1267,4 +1267,100 @@ final class BlockSelectorTests: XCTestCase {
 
         XCTAssertNil(GitHubPRInfo.parsePaginatedGraphQLPRStatuses("not json".data(using: .utf8)!))
     }
+
+    func testSummarizeFindingCommentsDetectsGate2ValidationPackAndIssueBodyFallback() {
+        let gate2Comment = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Gate 2 Validation Pack — BIA-105-1\n\n- Reviewer of record: Quality Auditor (Google Gemini, Gemini 4 Hydrogen High runner)"
+        )
+        let summary1 = SiteFindingItem.summarizeFindingComments([gate2Comment])
+        XCTAssertEqual(summary1.reporterFamily, "Google Gemini")
+        XCTAssertFalse(summary1.hasDetermination)
+
+        let linkComment = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Linked draft fix PR: https://github.com/richardsondx/lean-canadian-law/pull/545"
+        )
+        let issueBody = """
+        ### Claim
+        Checked alongside Claude baseline notes.
+        - Reviewer of record: Quality Auditor (`Google Gemini`, Gemini 4 Hydrogen High runner)
+        """
+        let summary2 = SiteFindingItem.summarizeFindingComments(
+            [linkComment],
+            issueBody: issueBody,
+            reporterLogin: "IntoTheDerk"
+        )
+        XCTAssertEqual(summary2.reporterFamily, "Google Gemini")
+
+        let authorComment = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Filed during corpus audit with Anthropic Claude."
+        )
+        let summary3 = SiteFindingItem.summarizeFindingComments(
+            [authorComment],
+            issueBody: nil,
+            reporterLogin: "intothederk"
+        )
+        XCTAssertEqual(summary3.reporterFamily, "Anthropic Claude")
+    }
+
+    func testSelectNextAssignmentSkipsOwnFindingWhenReporterFamilyMissingOrSameFamily() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let geminiOwn540 = SiteFindingItem(
+            id: "BIA-105-1",
+            claimText: "BIA-105-1 conflates official receiver duty and creditor appeal permission",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "awaiting-validation",
+            issueNumber: 540
+        )
+
+        let geminiPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [geminiOwn540]
+        )
+        XCTAssertNil(geminiPick)
+
+        let claudePick = BlockSelector.selectNextAssignment(
+            for: .claude,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [geminiOwn540]
+        )
+        XCTAssertEqual(claudePick?.kind, .findingDetermination)
+        XCTAssertEqual(claudePick?.findingIssueNumber, 540)
+
+        let unattributedOwn540 = SiteFindingItem(
+            id: "BIA-105-1",
+            claimText: "BIA-105-1 conflates official receiver duty and creditor appeal permission",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: nil,
+            status: "awaiting-validation",
+            issueNumber: 540
+        )
+        let unattributedPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [unattributedOwn540]
+        )
+        XCTAssertNil(unattributedPick)
+    }
 }

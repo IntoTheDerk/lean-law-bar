@@ -602,6 +602,11 @@ public enum BlockSelector {
                 if finding.determinationFamilies.contains(where: { matchesFamily($0, provider: provider) }) {
                     return false
                 }
+                if finding.reporterFamily == nil,
+                   let userLower, !userLower.isEmpty,
+                   finding.reporterGithub?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == userLower {
+                    return false
+                }
                 return !matchesFamily(finding.reporterFamily, provider: provider)
             }
             return false

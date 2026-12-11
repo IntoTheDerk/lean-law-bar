@@ -23,6 +23,7 @@ enum GitHubClient {
     private struct GHIssueItem: Decodable {
         let number: Int
         let title: String
+        let body: String?
         let author: GHAuthor?
         let comments: [GHCommentItem]?
         let updatedAt: String?
@@ -113,7 +114,7 @@ enum GitHubClient {
             executable: "gh",
             arguments: [
                 "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "500",
-                "--json", "number,title,author,comments,updatedAt,url"
+                "--json", "number,title,body,author,comments,updatedAt,url"
             ],
             timeoutSeconds: 35
         )
@@ -306,7 +307,11 @@ enum GitHubClient {
                             date: UsageTelemetry.parseISO8601(comment.createdAt)
                         )
                     }
-                    let summary = SiteFindingItem.summarizeFindingComments(commentEvents)
+                    let summary = SiteFindingItem.summarizeFindingComments(
+                        commentEvents,
+                        issueBody: issue.body,
+                        reporterLogin: issue.author?.login
+                    )
                     return SiteFindingItem(
                         id: "gh-\(issue.number)",
                         claimText: claimBody,
