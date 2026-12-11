@@ -1890,4 +1890,54 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertTrue(flawPrompt.contains("How it was found"))
         XCTAssertTrue(flawPrompt.contains("candidate_invariants.py"))
     }
+
+    func testSelectNextAssignmentPerformanceWithLargeOpenPRList() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.crossFamilyJudging]
+
+        let doneBlocks = (1...53).map { i in
+            RulesBlock(
+                id: String(format: "ita-block-%02d", i),
+                title: "Block \(i)",
+                act: "Income Tax Act (I-3.3)",
+                status: "done",
+                verifications: i < 53 ? [BlockVerification(who: "Google Gemini", layer: "cross-family-judge")] : []
+            )
+        }
+        let openPRs = (1...200).map { i in
+            GitHubPRInfo(
+                number: i,
+                title: "Fix ITA-10-\(i): sample fix",
+                authorLogin: "otheruser",
+                headRefName: "fix/ita-10-\(i)",
+                isDraft: true
+            )
+        }
+        let mergedPRs = (300...350).map { i in
+            CompletedPRInfo(
+                number: i,
+                title: "Verification: ita-block-01",
+                headRefName: "judge/ita-block-01-gemini"
+            )
+        }
+
+        let start = Date()
+        var lastPick: WorkAssignment?
+        for _ in 0..<20 {
+            lastPick = BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: doneBlocks,
+                openClaims: [],
+                openPRs: openPRs,
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                myMergedPRs: mergedPRs
+            )
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(lastPick?.kind, .crossFamilyJudge)
+        XCTAssertEqual(lastPick?.blockID, "ita-block-53")
+        XCTAssertLessThan(elapsed, 0.5)
+    }
 }

@@ -239,6 +239,26 @@ public enum BlockSelector {
         let userLower = githubUser?.lowercased()
         let doneIDs = Set(blocks.filter { $0.status == "done" }.map(\.id))
 
+        let sortedBlockIDs = blocks.map(\.id).sorted { $0.count > $1.count }
+        let openPRInferredBlockIDs = Dictionary(
+            openPRs.compactMap { pr -> (Int, String)? in
+                guard let id = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, sortedBlockIDs: sortedBlockIDs) else {
+                    return nil
+                }
+                return (pr.number, id)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let mergedPRInferredBlockIDs = Dictionary(
+            myMergedPRs.compactMap { pr -> (Int, String)? in
+                guard let id = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, sortedBlockIDs: sortedBlockIDs) else {
+                    return nil
+                }
+                return (pr.number, id)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         let myOpenPRs = openPRs
             .filter { pr in
                 guard let userLower else { return false }
@@ -269,14 +289,14 @@ public enum BlockSelector {
             let bid = (claim.blockID ?? "").lowercased()
             if bid.hasPrefix("lean-") || bid.hasPrefix("fix-") { return false }
             if claim.isAwaitingSteward { return false }
-            if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, blocks: blocks) { return false }
+            if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { return false }
             return true
         }
 
         // 1. Protect active PRs needing action, clean up orphaned Draft fix PRs, and advance active claims first
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs where pr.needsAttention {
-                let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks) ?? "pr-\(pr.number)"
+                let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
                 if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
                 return WorkAssignment(
                     kind: .prFeedback,
@@ -297,7 +317,7 @@ public enum BlockSelector {
                     openIssueNumbers: openIssueNumbers,
                     openIssuesComplete: openIssuesComplete
                 ) {
-                    let blockID = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks) ?? "pr-\(pr.number)"
+                    let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
                     if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
                     return WorkAssignment(
                         kind: .prFeedback,
@@ -315,7 +335,7 @@ public enum BlockSelector {
             for claim in myOpenClaims {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
-                if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, blocks: blocks) { continue }
+                if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { continue }
                 if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
                 if blockID.hasPrefix("lean-"), let j = JurisdictionID.allCases.first(where: { "lean-\($0.siteSlug)-law" == blockID }) {
                     return WorkAssignment(
@@ -356,8 +376,8 @@ public enum BlockSelector {
             if block.status == "done",
                modes.contains(.crossFamilyJudging),
                !hasVerification(block: block, from: provider),
-               !hasPendingOpenPR(forBlockID: block.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks),
-               !hasMergedJudgingPR(forBlockID: block.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) {
+               !hasPendingOpenPR(forBlockID: block.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs),
+               !hasMergedJudgingPR(forBlockID: block.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) {
                 return WorkAssignment(
                     kind: .crossFamilyJudge,
                     blockID: block.id,
@@ -405,7 +425,9 @@ public enum BlockSelector {
             if let judgePick = pickJudgingCandidate(
                 for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
                 openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
-                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering,
+                openPRInferredBlockIDs: openPRInferredBlockIDs,
+                mergedPRInferredBlockIDs: mergedPRInferredBlockIDs
             ) {
                 return judgePick
             }
@@ -420,7 +442,9 @@ public enum BlockSelector {
             if let judgePick = pickJudgingCandidate(
                 for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
                 openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
-                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
+                reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering,
+                openPRInferredBlockIDs: openPRInferredBlockIDs,
+                mergedPRInferredBlockIDs: mergedPRInferredBlockIDs
             ) {
                 return judgePick
             }
@@ -443,7 +467,9 @@ public enum BlockSelector {
         // 4. Layer 5 Adversarial / EN-FR bilingual check on done blocks that still need French or adversarial coverage
         if let advPick = pickAdversarialBilingual(
             for: provider, config: config, blocks: blocks, openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
-            reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
+            reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering,
+            openPRInferredBlockIDs: openPRInferredBlockIDs,
+            mergedPRInferredBlockIDs: mergedPRInferredBlockIDs
         ) {
             return advPick
         }
@@ -506,7 +532,9 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String>,
         excluded: Set<String>,
         modes: Set<WorkMode>,
-        steering: SteeringProfile
+        steering: SteeringProfile,
+        openPRInferredBlockIDs: [Int: String],
+        mergedPRInferredBlockIDs: [Int: String]
     ) -> WorkAssignment? {
         guard modes.contains(.crossFamilyJudging) else { return nil }
 
@@ -518,8 +546,8 @@ public enum BlockSelector {
             .filter { !excluded.contains($0.id) }
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
-            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
-            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
+            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
             .filter { block in
                 guard let q = queueByID[block.id] else { return false }
                 return !matchesFamily(q.writerFamily, provider: provider)
@@ -549,8 +577,8 @@ public enum BlockSelector {
             .filter { !excluded.contains($0.id) }
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
-            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
-            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
+            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
             .filter { block in
                 guard let q = queueByID[block.id] else { return true }
                 return !matchesFamily(q.writerFamily, provider: provider)
@@ -822,7 +850,9 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String>,
         excluded: Set<String>,
         modes: Set<WorkMode>,
-        steering: SteeringProfile
+        steering: SteeringProfile,
+        openPRInferredBlockIDs: [Int: String],
+        mergedPRInferredBlockIDs: [Int: String]
     ) -> WorkAssignment? {
         guard modes.contains(.adversarialBilingual) else { return nil }
         let candidates = blocks
@@ -830,8 +860,8 @@ public enum BlockSelector {
             .filter { !excluded.contains($0.id) }
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
-            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
-            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
+            .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
             .filter { block in
                 let needsFrench = block.verifications.contains {
                     $0.notChecked.contains(where: { $0.localizedCaseInsensitiveContains("french") })
@@ -978,7 +1008,7 @@ public enum BlockSelector {
     private static func hasOpenPR(
         forClaim claim: GitHubClaimInfo,
         openPRs: [GitHubPRInfo],
-        blocks: [RulesBlock]
+        inferredBlockIDs: [Int: String]
     ) -> Bool {
         openPRs.contains { pr in
             if pr.referencedIssueNumbers.contains(claim.number) {
@@ -991,8 +1021,7 @@ public enum BlockSelector {
             if refLower.hasPrefix("judge/") || refLower.hasPrefix("adversarial/") {
                 return false
             }
-            let inferred = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks)
-            return inferred == blockID
+            return inferredBlockIDs[pr.number] == blockID
                 || matchesBlockIDToken(blockID, in: pr.headRefName)
                 || matchesBlockIDToken(blockID, in: pr.title)
         }
@@ -1003,20 +1032,19 @@ public enum BlockSelector {
         provider: ProviderID,
         openPRs: [GitHubPRInfo],
         githubUser: String?,
-        blocks: [RulesBlock]
+        inferredBlockIDs: [Int: String]
     ) -> Bool {
         let userLower = githubUser?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerBlockID = blockID.lowercased()
         return openPRs.contains { pr in
-            let inferred = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks)
-            let targetsBlock = inferred == blockID
-                || matchesBlockIDToken(blockID, in: pr.headRefName)
-                || matchesBlockIDToken(blockID, in: pr.title)
-            guard targetsBlock else { return false }
+            let isRelevant = (userLower != nil && !userLower!.isEmpty && pr.authorLogin.lowercased() == userLower!)
+                || matchesFamily(pr.headRefName, provider: provider)
+                || matchesFamily(pr.title, provider: provider)
+            guard isRelevant else { return false }
 
-            if let userLower, !userLower.isEmpty, pr.authorLogin.lowercased() == userLower {
-                return true
-            }
-            return matchesFamily(pr.headRefName, provider: provider) || matchesFamily(pr.title, provider: provider)
+            return inferredBlockIDs[pr.number] == blockID
+                || matchesLoweredBlockIDToken(lowerBlockID, in: pr.headRefName.lowercased())
+                || matchesLoweredBlockIDToken(lowerBlockID, in: pr.title.lowercased())
         }
     }
 
@@ -1024,21 +1052,21 @@ public enum BlockSelector {
         forBlockID blockID: String,
         provider: ProviderID,
         myMergedPRs: [CompletedPRInfo],
-        blocks: [RulesBlock]
+        inferredBlockIDs: [Int: String]
     ) -> Bool {
-        myMergedPRs.contains { pr in
-            let inferred = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks)
-            let targetsBlock = inferred == blockID
-                || matchesBlockIDToken(blockID, in: pr.headRefName)
-                || matchesBlockIDToken(blockID, in: pr.title)
-            guard targetsBlock else { return false }
-
+        let lowerBlockID = blockID.lowercased()
+        return myMergedPRs.contains { pr in
             let isJudgingPR = pr.headRefName.lowercased().hasPrefix("judge/") || pr.kindLabel == "Verification"
             guard isJudgingPR else { return false }
 
-            return pr.headRefName.lowercased().contains("-\(provider.rawValue)")
+            let isFamilyMatch = pr.headRefName.lowercased().contains("-\(provider.rawValue)")
                 || matchesFamily(pr.headRefName, provider: provider)
                 || matchesFamily(pr.title, provider: provider)
+            guard isFamilyMatch else { return false }
+
+            return inferredBlockIDs[pr.number] == blockID
+                || matchesLoweredBlockIDToken(lowerBlockID, in: pr.headRefName.lowercased())
+                || matchesLoweredBlockIDToken(lowerBlockID, in: pr.title.lowercased())
         }
     }
 
@@ -1048,26 +1076,31 @@ public enum BlockSelector {
 
     private static func matchesBlockIDToken(_ blockID: String, in text: String) -> Bool {
         guard !blockID.isEmpty, !text.isEmpty else { return false }
-        var searchStart = text.startIndex
-        while let range = text.range(of: blockID, options: .caseInsensitive, range: searchStart..<text.endIndex) {
+        return matchesLoweredBlockIDToken(blockID.lowercased(), in: text.lowercased())
+    }
+
+    private static func matchesLoweredBlockIDToken(_ lowerBlockID: String, in lowerText: String) -> Bool {
+        guard !lowerBlockID.isEmpty, !lowerText.isEmpty else { return false }
+        var searchStart = lowerText.startIndex
+        while let range = lowerText.range(of: lowerBlockID, range: searchStart..<lowerText.endIndex) {
             let validLeading: Bool
-            if range.lowerBound == text.startIndex {
+            if range.lowerBound == lowerText.startIndex {
                 validLeading = true
             } else {
-                let prev = text[text.index(before: range.lowerBound)]
+                let prev = lowerText[lowerText.index(before: range.lowerBound)]
                 validLeading = !(prev.isASCII && (prev.isLetter || prev.isNumber))
             }
 
             let validTrailing: Bool
-            if range.upperBound == text.endIndex {
+            if range.upperBound == lowerText.endIndex {
                 validTrailing = true
             } else {
-                let next = text[range.upperBound]
+                let next = lowerText[range.upperBound]
                 if !(next.isASCII && (next.isLetter || next.isNumber || next == "-")) {
                     validTrailing = true
                 } else if next == "-" {
-                    let afterHyphen = text.index(after: range.upperBound)
-                    let tail = String(text[afterHyphen...]).lowercased()
+                    let afterHyphen = lowerText.index(after: range.upperBound)
+                    let tail = lowerText[afterHyphen...]
                     validTrailing = providerSuffixes.contains { suffix in
                         guard tail.hasPrefix(suffix) else { return false }
                         let endIndex = tail.index(tail.startIndex, offsetBy: suffix.count)
@@ -1088,12 +1121,11 @@ public enum BlockSelector {
         return false
     }
 
-    public static func inferBlockID(fromTitle title: String, headRef: String, blocks: [RulesBlock] = []) -> String? {
-        if !blocks.isEmpty {
-            let sortedBlocks = blocks.sorted { $0.id.count > $1.id.count }
+    private static func inferBlockID(fromTitle title: String, headRef: String, sortedBlockIDs: [String]) -> String? {
+        if !sortedBlockIDs.isEmpty {
             for source in [headRef, title] where !source.isEmpty {
-                if let matched = sortedBlocks.first(where: { matchesBlockIDToken($0.id, in: source) }) {
-                    return matched.id
+                if let matched = sortedBlockIDs.first(where: { matchesBlockIDToken($0, in: source) }) {
+                    return matched
                 }
             }
         }
@@ -1111,5 +1143,10 @@ public enum BlockSelector {
             }
         }
         return nil
+    }
+
+    public static func inferBlockID(fromTitle title: String, headRef: String, blocks: [RulesBlock] = []) -> String? {
+        let sortedIDs = blocks.isEmpty ? [] : blocks.map(\.id).sorted { $0.count > $1.count }
+        return inferBlockID(fromTitle: title, headRef: headRef, sortedBlockIDs: sortedIDs)
     }
 }

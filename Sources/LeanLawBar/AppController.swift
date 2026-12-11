@@ -71,6 +71,11 @@ final class AppController: ObservableObject {
     private var openIssueNumbers: Set<Int> = []
     private var openIssuesComplete: Bool = false
     private var recentDraftPromotionCooldown: [Int: Date] = [:]
+    private var selectorVersion: Int = 0
+    private var cachedSelectorVersion: Int = -1
+    private var cachedNextAssignments: [ProviderID: WorkAssignment] = [:]
+    private var cachedSuggestedQueue: [RulesBlock] = []
+    private var lastStreamUIUpdateAt: [UUID: Date] = [:]
     private var consecutiveCriticalMemoryTicks: Int = 0
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
@@ -468,6 +473,7 @@ final class AppController: ObservableObject {
             openIssueNumbers: gh.openIssueNumbers,
             githubIssuesLoaded: gh.openClaimsLoaded
         )
+        invalidateSelectorCache()
     }
 
     private func fetchAgyModels(config: AppConfig) async -> [ModelCatalogEntry] {
@@ -664,8 +670,12 @@ final class AppController: ObservableObject {
                     return map
                 }.value
                 for (id, pair) in stats {
-                    activeRuns[id]?.changedFilesCount = pair.0
-                    activeRuns[id]?.commitsAhead = pair.1
+                    if var run = activeRuns[id],
+                       run.changedFilesCount != pair.0 || run.commitsAhead != pair.1 {
+                        run.changedFilesCount = pair.0
+                        run.commitsAhead = pair.1
+                        activeRuns[id] = run
+                    }
                 }
             }
         }
@@ -676,25 +686,33 @@ final class AppController: ObservableObject {
     }
 
     private func applyStreamUpdate(_ update: ParsedStreamUpdate, to runID: UUID) {
-        guard activeRuns[runID] != nil else { return }
+        guard var run = activeRuns[runID] else { return }
+        let phaseChanged = update.phase.map { !$0.isEmpty && $0 != run.currentPhase } ?? false
+        let lockChanged = update.waitingOnLakeLock.map { $0 != run.waitingOnLakeLock } ?? false
+        let now = Date()
+        if !phaseChanged && !lockChanged,
+           let last = lastStreamUIUpdateAt[runID],
+           now.timeIntervalSince(last) < 0.5 {
+            return
+        }
         if let phase = update.phase, !phase.isEmpty {
-            activeRuns[runID]?.currentPhase = phase
+            run.currentPhase = phase
         }
         if let detail = update.detailLine, !detail.isEmpty {
-            activeRuns[runID]?.lastOutputLine = detail
-            var history = activeRuns[runID]?.recentLines ?? []
-            if history.last != detail {
-                history.append(detail)
-                if history.count > 6 {
-                    history.removeFirst(history.count - 6)
+            run.lastOutputLine = detail
+            if run.recentLines.last != detail {
+                run.recentLines.append(detail)
+                if run.recentLines.count > 6 {
+                    run.recentLines.removeFirst(run.recentLines.count - 6)
                 }
-                activeRuns[runID]?.recentLines = history
             }
         }
         if let waiting = update.waitingOnLakeLock {
-            activeRuns[runID]?.waitingOnLakeLock = waiting
+            run.waitingOnLakeLock = waiting
         }
-        activeRuns[runID]?.lastActivityAt = Date()
+        run.lastActivityAt = now
+        lastStreamUIUpdateAt[runID] = now
+        activeRuns[runID] = run
     }
 
     // MARK: - Controls & Live Concurrency
@@ -709,6 +727,7 @@ final class AppController: ObservableObject {
         config = copy.normalized()
         try? configStore.saveConfig(config)
         recomputePaceDecisions()
+        invalidateSelectorCache()
     }
 
     func setGlobalMaxConcurrency(_ newValue: Int) {
@@ -1303,38 +1322,67 @@ final class AppController: ObservableObject {
         return true
     }
 
-    private func reloadMergedBlocks() {
-        let localBlocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
-        self.blocks = BlockSelector.mergeBlocks(local: localBlocks, liveSite: siteData?.blocks)
+    private func invalidateSelectorCache() {
+        selectorVersion &+= 1
     }
 
-    func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
-        let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
-        return BlockSelector.selectNextAssignment(
-            for: provider,
-            config: config,
-            blocks: blocks,
-            openClaims: openClaims,
-            openPRs: openPRs,
-            githubUser: githubLogin,
-            reservedBlockIDs: reserved,
-            judgementQueue: judgementQueue,
-            openFindings: openFindings,
-            jurisdictions: siteData?.jurisdictions ?? [],
-            myMergedPRs: myMergedPRs,
-            openIssueNumbers: openIssueNumbers,
-            openIssuesComplete: openIssuesComplete
-        )
-    }
-
-    func suggestedQueue() -> [RulesBlock] {
-        BlockSelector.suggestedBlocks(
+    private func refreshSelectorCacheIfNeeded() {
+        guard cachedSelectorVersion != selectorVersion else { return }
+        cachedSelectorVersion = selectorVersion
+        let now = Date()
+        recentDraftPromotionCooldown = recentDraftPromotionCooldown.filter { $0.value > now }
+        var reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
+        for prNum in activeRuns.values.compactMap(\.assignment.prNumber) {
+            reserved.insert("pr-\(prNum)")
+        }
+        for prNum in recentDraftPromotionCooldown.keys {
+            reserved.insert("pr-\(prNum)")
+        }
+        var nextMap: [ProviderID: WorkAssignment] = [:]
+        for provider in ProviderID.allCases {
+            if let assignment = BlockSelector.selectNextAssignment(
+                for: provider,
+                config: config,
+                blocks: blocks,
+                openClaims: openClaims,
+                openPRs: openPRs,
+                githubUser: githubLogin,
+                reservedBlockIDs: reserved,
+                judgementQueue: judgementQueue,
+                openFindings: openFindings,
+                jurisdictions: siteData?.jurisdictions ?? [],
+                myMergedPRs: myMergedPRs,
+                openIssueNumbers: openIssueNumbers,
+                openIssuesComplete: openIssuesComplete,
+                now: now
+            ) {
+                nextMap[provider] = assignment
+            }
+        }
+        cachedNextAssignments = nextMap
+        cachedSuggestedQueue = BlockSelector.suggestedBlocks(
             config: config,
             blocks: blocks,
             openClaims: openClaims,
             openPRs: openPRs,
             limit: 8
         )
+    }
+
+    private func reloadMergedBlocks() {
+        let localBlocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        self.blocks = BlockSelector.mergeBlocks(local: localBlocks, liveSite: siteData?.blocks)
+        invalidateSelectorCache()
+    }
+
+    func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
+        refreshSelectorCacheIfNeeded()
+        return cachedNextAssignments[provider]
+    }
+
+    func suggestedQueue() -> [RulesBlock] {
+        refreshSelectorCacheIfNeeded()
+        return cachedSuggestedQueue
     }
 
     func evaluateScheduleIfEnabled(bypassCooldown: Bool = false) async {
@@ -1500,6 +1548,7 @@ final class AppController: ObservableObject {
         if let prNum = assignment.prNumber {
             inFlightReservedBlockIDs.insert("pr-\(prNum)")
         }
+        invalidateSelectorCache()
         let isClaimKind = assignment.kind == .claimAndEncode || assignment.kind == .activeClaim
         if isClaimKind {
             inFlightClaimRunIDs.insert(masterRunID)
@@ -1510,6 +1559,7 @@ final class AppController: ObservableObject {
                 inFlightReservedBlockIDs.remove("pr-\(prNum)")
             }
             inFlightClaimRunIDs.remove(masterRunID)
+            invalidateSelectorCache()
         }
 
         try? configStore.ensureDirectories()
@@ -1593,6 +1643,7 @@ final class AppController: ObservableObject {
                 currentPhase: pendingCheckpoint != nil ? "Resuming relay" : "Starting",
                 lastOutputLine: initialStatusLine
             )
+            invalidateSelectorCache()
             recomputeConcurrencyPlan()
 
             let result = await AgentRunner.executeHeadless(
@@ -1614,8 +1665,10 @@ final class AppController: ObservableObject {
             }
 
             activeRuns.removeValue(forKey: stepRunID)
+            lastStreamUIUpdateAt.removeValue(forKey: stepRunID)
             processHandles.removeValue(forKey: stepRunID)
             activeWorktreePathsByRun.removeValue(forKey: stepRunID)
+            invalidateSelectorCache()
             recomputeConcurrencyPlan()
 
             if result.succeeded {
@@ -1832,6 +1885,7 @@ final class AppController: ObservableObject {
                     currentPhase: "Blind 2nd reader",
                     lastOutputLine: "Blind second reading on \(assignment.blockID)..."
                 )
+                invalidateSelectorCache()
                 recomputeConcurrencyPlan()
 
                 let readerRes = await AgentRunner.executeHeadless(
@@ -1853,8 +1907,10 @@ final class AppController: ObservableObject {
                 }
 
                 activeRuns.removeValue(forKey: readerRunID)
+                lastStreamUIUpdateAt.removeValue(forKey: readerRunID)
                 processHandles.removeValue(forKey: readerRunID)
                 activeWorktreePathsByRun.removeValue(forKey: readerRunID)
+                invalidateSelectorCache()
                 recomputeConcurrencyPlan()
 
                 let readerEntry = RunLogEntry(
@@ -1885,6 +1941,7 @@ final class AppController: ObservableObject {
             } else {
                 recentDraftPromotionCooldown.removeValue(forKey: prNum)
             }
+            invalidateSelectorCache()
         }
         if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
