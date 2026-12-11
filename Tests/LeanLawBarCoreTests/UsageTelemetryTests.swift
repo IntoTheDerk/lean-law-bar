@@ -461,4 +461,80 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(ultraParsed?.isFree, false)
         XCTAssertEqual(ultraParsed?.planName, "Ultra")
     }
+
+    func testTelemetryParseCacheHitsAndInvalidatesOnFileChange() throws {
+        UsageTelemetry.clearParseCacheForTesting()
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("leanlaw-cache-\(UUID().uuidString)", isDirectory: true)
+        let codexDir = tmp.appendingPathComponent("codex", isDirectory: true)
+        let claudeDir = tmp.appendingPathComponent("claude/proj", isDirectory: true)
+        try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let tz = TimeZone(secondsFromGMT: 0)!
+        let iso = ISO8601DateFormatter()
+        let futureReset = now.addingTimeInterval(86400 * 3)
+        let futureResetEpoch = Int(futureReset.timeIntervalSince1970)
+        let futureResetISO = iso.string(from: futureReset)
+        let planTS = now.addingTimeInterval(-600)
+        let planTSISO = iso.string(from: planTS)
+        let token1TSISO = iso.string(from: now.addingTimeInterval(-300))
+        let token2TSISO = iso.string(from: now.addingTimeInterval(-120))
+
+        let codexFile = codexDir.appendingPathComponent("session.jsonl")
+        let codexLine1 = """
+        {"timestamp":"\(planTSISO)","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":42.0,"window_minutes":10080,"resets_at":\(futureResetEpoch)},"plan_type":"pro"}}}
+        """
+        try (codexLine1 + "\n").write(to: codexFile, atomically: true, encoding: .utf8)
+
+        let claudePlanFile = claudeDir.appendingPathComponent("plan.jsonl")
+        let escapedPlan = "{\"plan\":{\"status\":\"ok\",\"plan\":\"Max\",\"windows\":[{\"label\":\"Weekly (all)\",\"percentUsed\":15.0,\"resetsAt\":\"\(futureResetISO)\"}]}}"
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let claudePlanLine1 = "{\"timestamp\":\"\(planTSISO)\",\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"\(escapedPlan)\"}]}}"
+        try (claudePlanLine1 + "\n").write(to: claudePlanFile, atomically: true, encoding: .utf8)
+
+        let claudeTokensFile = claudeDir.appendingPathComponent("tokens.jsonl")
+        let tokenLine1 = "{\"timestamp\":\"\(token1TSISO)\",\"message\":{\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}"
+        try (tokenLine1 + "\n").write(to: claudeTokensFile, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: planTS], ofItemAtPath: claudePlanFile.path)
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-300)], ofItemAtPath: claudeTokensFile.path)
+
+        let missingBridge = tmp.appendingPathComponent("missing-bridge.json")
+        let missingClaudeCfg = tmp.appendingPathComponent("missing-claude.json")
+        let codexCfg = ProviderConfig.defaultConfig(for: .codex)
+        var claudeCfg = ProviderConfig.defaultConfig(for: .claude)
+        claudeCfg.weeklyBudgetUnits = 100_000_000
+
+        let c1 = UsageTelemetry.scanCodexSessions(sessionsDir: codexDir, providerConfig: codexCfg, timeZone: tz, now: now)
+        let l1 = UsageTelemetry.scanClaudeUsage(projectsDir: claudeDir.deletingLastPathComponent(), providerConfig: claudeCfg, timeZone: tz, now: now, bridgeURL: missingBridge, claudeConfigURL: missingClaudeCfg)
+        XCTAssertEqual(c1.burnPct, 42.0, accuracy: 0.01)
+        XCTAssertEqual(l1.burnPct, 15.2, accuracy: 0.05)
+
+        // Second scan on unchanged files should hit cache across Codex rate limits, Claude plan usage, and Claude token delta
+        let c2 = UsageTelemetry.scanCodexSessions(sessionsDir: codexDir, providerConfig: codexCfg, timeZone: tz, now: now)
+        let l2 = UsageTelemetry.scanClaudeUsage(projectsDir: claudeDir.deletingLastPathComponent(), providerConfig: claudeCfg, timeZone: tz, now: now, bridgeURL: missingBridge, claudeConfigURL: missingClaudeCfg)
+        XCTAssertEqual(c2.burnPct, 42.0, accuracy: 0.01)
+        XCTAssertEqual(l2.burnPct, 15.2, accuracy: 0.05)
+        let hits = UsageTelemetry.parseCacheHitCountsForTesting()
+        XCTAssertGreaterThanOrEqual(hits.codexHits, 1)
+        XCTAssertGreaterThanOrEqual(hits.claudePlanHits, 1)
+        XCTAssertGreaterThanOrEqual(hits.claudeTokenHits, 1)
+
+        // Append newer entries (changing size & mtime) and verify cache invalidation reflects new values
+        let codexLine2 = """
+        {"timestamp":"\(token1TSISO)","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":55.5,"window_minutes":10080,"resets_at":\(futureResetEpoch)},"plan_type":"pro"}}}
+        """
+        try (codexLine1 + "\n" + codexLine2 + "\n").write(to: codexFile, atomically: true, encoding: .utf8)
+
+        let tokenLine2 = "{\"timestamp\":\"\(token2TSISO)\",\"message\":{\"usage\":{\"input_tokens\":5000000,\"output_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}"
+        try (tokenLine1 + "\n" + tokenLine2 + "\n").write(to: claudeTokensFile, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: claudeTokensFile.path)
+
+        let c3 = UsageTelemetry.scanCodexSessions(sessionsDir: codexDir, providerConfig: codexCfg, timeZone: tz, now: now)
+        let l3 = UsageTelemetry.scanClaudeUsage(projectsDir: claudeDir.deletingLastPathComponent(), providerConfig: claudeCfg, timeZone: tz, now: now, bridgeURL: missingBridge, claudeConfigURL: missingClaudeCfg)
+        XCTAssertEqual(c3.burnPct, 55.5, accuracy: 0.01)
+        XCTAssertEqual(l3.burnPct, 16.2, accuracy: 0.05)
+    }
 }

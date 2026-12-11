@@ -67,6 +67,7 @@ final class AppController: ObservableObject {
     private var lastGitHubRefreshAt: Date?
     private var activeGitHubRefreshTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date?
+    private var lastDisabledTelemetryScanAt: Date?
     private var consecutiveCriticalMemoryTicks: Int = 0
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
@@ -269,7 +270,7 @@ final class AppController: ObservableObject {
 
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.refreshTelemetryAndSetup()
+                await self?.refreshTelemetryAndSetup(includeDisabledProviders: false)
                 await self?.evaluateScheduleIfEnabled()
             }
         }
@@ -295,25 +296,51 @@ final class AppController: ObservableObject {
         await refreshGitHub()
     }
 
-    func refreshTelemetryAndSetup() async {
+    func refreshTelemetryAndSetup(includeDisabledProviders: Bool = true) async {
         let currentConfig = config
         let tz = TimeZone(identifier: currentConfig.timezoneIdentifier) ?? .current
         let bridgeURL = configStore.claudeUsageBridgeURL
+        let now = Date()
+        let shouldScanDisabled = includeDisabledProviders
+            || lastDisabledTelemetryScanAt == nil
+            || now.timeIntervalSince(lastDisabledTelemetryScanAt!) >= 300
+        if shouldScanDisabled {
+            lastDisabledTelemetryScanAt = now
+        }
 
-        async let geminiSnapTask = fetchGeminiUsage(config: currentConfig, timeZone: tz)
-        async let codexSnapTask = Task.detached(priority: .utility) {
-            UsageTelemetry.scanCodexSessions(
-                providerConfig: currentConfig.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex),
-                timeZone: tz
-            )
-        }.value
-        async let claudeSnapTask = Task.detached(priority: .utility) {
-            UsageTelemetry.scanClaudeUsage(
-                providerConfig: currentConfig.providers[.claude] ?? ProviderConfig.defaultConfig(for: .claude),
-                timeZone: tz,
-                bridgeURL: bridgeURL
-            )
-        }.value
+        let scanGemini = (currentConfig.providers[.gemini]?.enabled ?? false)
+            || shouldScanDisabled
+            || usageSnapshots[.gemini] == nil
+        let scanCodex = (currentConfig.providers[.codex]?.enabled ?? false)
+            || shouldScanDisabled
+            || usageSnapshots[.codex] == nil
+        let scanClaude = (currentConfig.providers[.claude]?.enabled ?? false)
+            || shouldScanDisabled
+            || usageSnapshots[.claude] == nil
+
+        async let geminiSnapTask: UsageSnapshot? = {
+            guard scanGemini else { return nil }
+            return await fetchGeminiUsage(config: currentConfig, timeZone: tz)
+        }()
+        async let codexSnapTask: UsageSnapshot? = {
+            guard scanCodex else { return nil }
+            return await Task.detached(priority: .utility) {
+                UsageTelemetry.scanCodexSessions(
+                    providerConfig: currentConfig.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex),
+                    timeZone: tz
+                )
+            }.value
+        }()
+        async let claudeSnapTask: UsageSnapshot? = {
+            guard scanClaude else { return nil }
+            return await Task.detached(priority: .utility) {
+                UsageTelemetry.scanClaudeUsage(
+                    providerConfig: currentConfig.providers[.claude] ?? ProviderConfig.defaultConfig(for: .claude),
+                    timeZone: tz,
+                    bridgeURL: bridgeURL
+                )
+            }.value
+        }()
         async let claudeBurnTask = Task.detached(priority: .utility) {
             UsageTelemetry.readClaudeBurnSummary()
         }.value
@@ -334,9 +361,15 @@ final class AppController: ObservableObject {
             claudeBurnWorkDir: claudeBurnRepo
         )
 
-        let geminiSnap = await geminiSnapTask
-        let codexSnap = await codexSnapTask
-        let claudeSnap = await claudeSnapTask
+        if let geminiSnap = await geminiSnapTask {
+            usageSnapshots[.gemini] = geminiSnap
+        }
+        if let codexSnap = await codexSnapTask {
+            usageSnapshots[.codex] = codexSnap
+        }
+        if let claudeSnap = await claudeSnapTask {
+            usageSnapshots[.claude] = claudeSnap
+        }
         self.claudeBurnStatus = await claudeBurnTask
         let audit = await hubAuditTask
         self.hubAudit = audit
@@ -350,10 +383,6 @@ final class AppController: ObservableObject {
             self.discoveredCodexModels = parsedCodexModels
         }
         self.localWorktrees = await worktreesTask
-
-        usageSnapshots[.gemini] = geminiSnap
-        usageSnapshots[.codex] = codexSnap
-        usageSnapshots[.claude] = claudeSnap
 
         recomputePaceDecisions()
         reloadMergedBlocks()

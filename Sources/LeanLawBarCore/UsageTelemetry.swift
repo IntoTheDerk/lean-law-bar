@@ -360,22 +360,141 @@ public enum UsageTelemetry {
         return nil
     }
 
+    private struct FileFingerprint: Hashable {
+        let path: String
+        let size: Int64
+        let mtimeMillis: Int64
+
+        init(url: URL, size: Int64, mtime: Date) {
+            self.path = url.standardizedFileURL.path
+            self.size = size
+            self.mtimeMillis = Int64((mtime.timeIntervalSince1970 * 1000.0).rounded())
+        }
+    }
+
+    private struct WeightedTokensKey: Hashable {
+        let file: FileFingerprint
+        let weekStartSec: Int64
+        let strictlyAfterSec: Int64?
+    }
+
+    private struct CachedWeightedTokens {
+        let weightedTokens: Double
+        let records: Int
+    }
+
+    private final class TelemetryParseCache: @unchecked Sendable {
+        static let shared = TelemetryParseCache()
+        private let lock = NSLock()
+        private var codexRateLimits: [FileFingerprint: CodexRateLimitParsed?] = [:]
+        private var claudePlanUsage: [FileFingerprint: ClaudePlanUsageParsed?] = [:]
+        private var claudeWeightedTokens: [WeightedTokensKey: CachedWeightedTokens] = [:]
+        private var codexHits = 0
+        private var claudePlanHits = 0
+        private var claudeTokenHits = 0
+
+        func clear() {
+            lock.lock()
+            codexRateLimits.removeAll()
+            claudePlanUsage.removeAll()
+            claudeWeightedTokens.removeAll()
+            codexHits = 0
+            claudePlanHits = 0
+            claudeTokenHits = 0
+            lock.unlock()
+        }
+
+        func hitCounts() -> (codexHits: Int, claudePlanHits: Int, claudeTokenHits: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (codexHits, claudePlanHits, claudeTokenHits)
+        }
+
+        func getCodexRateLimit(for key: FileFingerprint) -> CodexRateLimitParsed?? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = codexRateLimits[key] else { return nil }
+            codexHits += 1
+            return entry
+        }
+
+        func setCodexRateLimit(_ value: CodexRateLimitParsed?, for key: FileFingerprint) {
+            lock.lock()
+            if codexRateLimits.count > 512 { codexRateLimits.removeAll() }
+            codexRateLimits[key] = value
+            lock.unlock()
+        }
+
+        func getClaudePlanUsage(for key: FileFingerprint) -> ClaudePlanUsageParsed?? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = claudePlanUsage[key] else { return nil }
+            claudePlanHits += 1
+            return entry
+        }
+
+        func setClaudePlanUsage(_ value: ClaudePlanUsageParsed?, for key: FileFingerprint) {
+            lock.lock()
+            if claudePlanUsage.count > 512 { claudePlanUsage.removeAll() }
+            claudePlanUsage[key] = value
+            lock.unlock()
+        }
+
+        func getClaudeWeightedTokens(for key: WeightedTokensKey) -> CachedWeightedTokens? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = claudeWeightedTokens[key] else { return nil }
+            claudeTokenHits += 1
+            return entry
+        }
+
+        func setClaudeWeightedTokens(_ value: CachedWeightedTokens, for key: WeightedTokensKey) {
+            lock.lock()
+            if claudeWeightedTokens.count > 512 { claudeWeightedTokens.removeAll() }
+            claudeWeightedTokens[key] = value
+            lock.unlock()
+        }
+    }
+
+    public static func clearParseCacheForTesting() {
+        TelemetryParseCache.shared.clear()
+    }
+
+    public static func parseCacheHitCountsForTesting() -> (codexHits: Int, claudePlanHits: Int, claudeTokenHits: Int) {
+        TelemetryParseCache.shared.hitCounts()
+    }
+
+    private static func forEachLine(in data: Data, _ body: (Data.SubSequence) -> Void) {
+        let newline: UInt8 = 0x0A
+        var start = data.startIndex
+        let end = data.endIndex
+        while start < end {
+            let next = data[start..<end].firstIndex(of: newline) ?? end
+            if next > start {
+                body(data[start..<next])
+            }
+            start = next < end ? data.index(after: next) : end
+        }
+    }
+
     public static func parseCodexRateLimits(fromJSONLData data: Data, fallbackTimestamp: Date = Date()) -> CodexRateLimitParsed? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let tokenCountMarker = Data("token_count".utf8)
+        guard data.range(of: tokenCountMarker) != nil else { return nil }
         var latest: CodexRateLimitParsed?
         let decoder = JSONDecoder()
+        let fractional = makeISOFormatter(fractional: true)
+        let basic = makeISOFormatter(fractional: false)
 
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard line.contains("token_count"),
-                  let lineData = line.data(using: .utf8),
-                  let env = try? decoder.decode(CodexLineEnvelope.self, from: lineData),
+        forEachLine(in: data) { lineSlice in
+            guard lineSlice.range(of: tokenCountMarker) != nil,
+                  let env = try? decoder.decode(CodexLineEnvelope.self, from: Data(lineSlice)),
                   env.payload?.type == "token_count",
                   let primary = env.payload?.rate_limits?.primary,
                   let used = primary.used_percent,
                   let resetsEpoch = primary.resets_at else {
-                continue
+                return
             }
-            let ts = parseISO8601(env.timestamp) ?? fallbackTimestamp
+            let ts = parseISO8601(env.timestamp, fractional: fractional, basic: basic) ?? fallbackTimestamp
             let windowMinutes = primary.window_minutes ?? 10080.0
             let parsed = CodexRateLimitParsed(
                 timestamp: ts,
@@ -421,29 +540,41 @@ public enum UsageTelemetry {
             now: now
         )
 
-        var filesWithDates: [(url: URL, mtime: Date)] = []
+        var filesWithDates: [(url: URL, mtime: Date, size: Int64)] = []
         if let enumerator = fm.enumerator(
             at: sessionsDir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) {
             for case let fileURL as URL in enumerator {
                 guard fileURL.pathExtension == "jsonl" else { continue }
-                if let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                if let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey]),
                    vals.isRegularFile == true {
-                    filesWithDates.append((fileURL, vals.contentModificationDate ?? .distantPast))
+                    filesWithDates.append((
+                        fileURL,
+                        vals.contentModificationDate ?? .distantPast,
+                        Int64(vals.fileSize ?? 0)
+                    ))
                 }
             }
         }
 
         filesWithDates.sort { $0.mtime > $1.mtime }
         var newestRateLimit: CodexRateLimitParsed?
+        let cache = TelemetryParseCache.shared
 
         for entry in filesWithDates.prefix(maxFilesToInspect) {
-            guard let data = try? Data(contentsOf: entry.url),
-                  let parsed = parseCodexRateLimits(fromJSONLData: data, fallbackTimestamp: entry.mtime) else {
+            let fingerprint = FileFingerprint(url: entry.url, size: entry.size, mtime: entry.mtime)
+            let parsed: CodexRateLimitParsed?
+            if let cached = cache.getCodexRateLimit(for: fingerprint) {
+                parsed = cached
+            } else if let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) {
+                parsed = parseCodexRateLimits(fromJSONLData: data, fallbackTimestamp: entry.mtime)
+                cache.setCodexRateLimit(parsed, for: fingerprint)
+            } else {
                 continue
             }
+            guard let parsed else { continue }
             if let existing = newestRateLimit {
                 if parsed.timestamp > existing.timestamp {
                     newestRateLimit = parsed
@@ -630,22 +761,24 @@ public enum UsageTelemetry {
     }
 
     public static func parseClaudePlanUsage(fromJSONLData data: Data, fallbackTimestamp: Date = Date()) -> ClaudePlanUsageParsed? {
-        guard data.range(of: Data("percentUsed".utf8)) != nil,
-              let text = String(data: data, encoding: .utf8) else {
+        let percentUsedMarker = Data("percentUsed".utf8)
+        let windowsMarker = Data("windows".utf8)
+        guard data.range(of: percentUsedMarker) != nil,
+              data.range(of: windowsMarker) != nil else {
             return nil
         }
         var latest: ClaudePlanUsageParsed?
         let fractional = makeISOFormatter(fractional: true)
         let basic = makeISOFormatter(fractional: false)
 
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard line.contains("percentUsed"), line.contains("windows"),
-                  let lineData = line.data(using: .utf8),
-                  let root = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+        forEachLine(in: data) { lineSlice in
+            guard lineSlice.range(of: percentUsedMarker) != nil,
+                  lineSlice.range(of: windowsMarker) != nil,
+                  let root = try? JSONSerialization.jsonObject(with: Data(lineSlice)) as? [String: Any],
                   (root["type"] as? String) != "api-request-blob",
                   let message = root["message"] as? [String: Any],
                   let content = message["content"] as? [[String: Any]] else {
-                continue
+                return
             }
 
             let lineTimestamp = parseISO8601(root["timestamp"] as? String, fractional: fractional, basic: basic) ?? fallbackTimestamp
@@ -728,17 +861,17 @@ public enum UsageTelemetry {
         var weighted = 0.0
         var count = 0
 
-        for lineSlice in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
+        forEachLine(in: data) { lineSlice in
             guard lineSlice.range(of: usageMarker) != nil,
                   let env = try? decoder.decode(ClaudeLineEnvelope.self, from: Data(lineSlice)),
                   let usage = env.message?.usage else {
-                continue
+                return
             }
             let ts = parseISO8601(env.timestamp, fractional: fractional, basic: basic)
             if let after = strictlyAfter {
-                guard let ts, ts > after else { continue }
+                guard let ts, ts > after else { return }
             } else if let ts, ts < weekStart {
-                continue
+                return
             }
             let input = usage.input_tokens ?? 0
             let output = usage.output_tokens ?? 0
@@ -748,6 +881,36 @@ public enum UsageTelemetry {
             count += 1
         }
         return (weighted, count)
+    }
+
+    private static func cachedClaudeWeightedTokens(
+        entry: (url: URL, mtime: Date, size: Int64),
+        weekStart: Date,
+        strictlyAfter: Date? = nil
+    ) -> (weightedTokens: Double, records: Int) {
+        let fingerprint = FileFingerprint(url: entry.url, size: entry.size, mtime: entry.mtime)
+        let key = WeightedTokensKey(
+            file: fingerprint,
+            weekStartSec: Int64(weekStart.timeIntervalSince1970.rounded()),
+            strictlyAfterSec: strictlyAfter.map { Int64($0.timeIntervalSince1970.rounded()) }
+        )
+        let cache = TelemetryParseCache.shared
+        if let cached = cache.getClaudeWeightedTokens(for: key) {
+            return (cached.weightedTokens, cached.records)
+        }
+        guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else {
+            return (0, 0)
+        }
+        let parsed = parseClaudeWeightedTokens(
+            fromJSONLData: data,
+            weekStart: weekStart,
+            strictlyAfter: strictlyAfter
+        )
+        cache.setClaudeWeightedTokens(
+            CachedWeightedTokens(weightedTokens: parsed.weightedTokens, records: parsed.records),
+            for: key
+        )
+        return parsed
     }
 
     public static func scanClaudeUsage(
@@ -768,15 +931,15 @@ public enum UsageTelemetry {
             ?? (projectsDir.standardizedFileURL == defaultClaudeProjectsDir().standardizedFileURL ? defaultClaudeConfigURL() : nil)
 
         let fm = FileManager.default
-        var jsonlFiles: [(url: URL, mtime: Date)] = []
+        var jsonlFiles: [(url: URL, mtime: Date, size: Int64)] = []
 
         if let enumerator = fm.enumerator(
             at: projectsDir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) {
             for case let fileURL as URL in enumerator {
-                let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey])
+                let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey])
                 if vals?.isDirectory == true {
                     let dirName = fileURL.lastPathComponent
                     if dirName == "subagents" || dirName == "workflows" {
@@ -789,23 +952,30 @@ public enum UsageTelemetry {
                       let mtime = vals?.contentModificationDate else {
                     continue
                 }
-                jsonlFiles.append((fileURL, mtime))
+                jsonlFiles.append((fileURL, mtime, Int64(vals?.fileSize ?? 0)))
             }
             jsonlFiles.sort { $0.mtime > $1.mtime }
         }
 
         // Gather all live candidates without retaining 100s of MB in RAM:
-        // 1) Top-level session JSONLs (`percentUsed` byte pre-check skips non-usage files cleanly)
+        // 1) Top-level session JSONLs (`percentUsed` byte pre-check + fingerprint cache skips unchanged files cleanly)
         let topEntries = Array(jsonlFiles.prefix(80))
         var candidates: [ClaudePlanUsageParsed] = []
-        let percentUsedMarker = Data("percentUsed".utf8)
+        let cache = TelemetryParseCache.shared
         for entry in topEntries {
-            guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe),
-                  data.range(of: percentUsedMarker) != nil,
-                  let parsed = parseClaudePlanUsage(fromJSONLData: data, fallbackTimestamp: entry.mtime) else {
+            let fingerprint = FileFingerprint(url: entry.url, size: entry.size, mtime: entry.mtime)
+            let parsed: ClaudePlanUsageParsed?
+            if let cached = cache.getClaudePlanUsage(for: fingerprint) {
+                parsed = cached
+            } else if let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) {
+                parsed = parseClaudePlanUsage(fromJSONLData: data, fallbackTimestamp: entry.mtime)
+                cache.setClaudePlanUsage(parsed, for: fingerprint)
+            } else {
                 continue
             }
-            candidates.append(parsed)
+            if let parsed {
+                candidates.append(parsed)
+            }
         }
 
         // 2) LeanLawBar fresh usage bridge
@@ -846,9 +1016,8 @@ public enum UsageTelemetry {
             // Only inspect top-level session JSONLs modified after `live.timestamp` for post-snapshot token delta.
             var deltaTokens = 0.0
             for entry in topEntries where entry.mtime > live.timestamp {
-                guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else { continue }
-                deltaTokens += parseClaudeWeightedTokens(
-                    fromJSONLData: data,
+                deltaTokens += cachedClaudeWeightedTokens(
+                    entry: entry,
                     weekStart: window.weekStart,
                     strictlyAfter: live.timestamp
                 ).weightedTokens
@@ -910,9 +1079,8 @@ public enum UsageTelemetry {
            let resetsAt = expired.weeklyResetsAt {
             var postResetTokens = 0.0
             for entry in topEntries where entry.mtime > resetsAt {
-                guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else { continue }
-                let parsed = parseClaudeWeightedTokens(
-                    fromJSONLData: data,
+                let parsed = cachedClaudeWeightedTokens(
+                    entry: entry,
                     weekStart: window.weekStart,
                     strictlyAfter: resetsAt
                 )
@@ -940,8 +1108,7 @@ public enum UsageTelemetry {
             weightedTokens = postResetTokens
         } else {
             for entry in jsonlFiles.prefix(60) where entry.mtime >= window.weekStart {
-                guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else { continue }
-                let parsed = parseClaudeWeightedTokens(fromJSONLData: data, weekStart: window.weekStart)
+                let parsed = cachedClaudeWeightedTokens(entry: entry, weekStart: window.weekStart)
                 if parsed.records > 0 {
                     weightedTokens += parsed.weightedTokens
                     sessionFiles += 1
