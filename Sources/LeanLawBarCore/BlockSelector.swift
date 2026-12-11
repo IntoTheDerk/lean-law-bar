@@ -280,6 +280,7 @@ public enum BlockSelector {
             for claim in myOpenClaims {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
+                if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, blocks: blocks) { continue }
                 if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
                 if blockID.hasPrefix("lean-"), let j = JurisdictionID.allCases.first(where: { "lean-\($0.siteSlug)-law" == blockID }) {
                     return WorkAssignment(
@@ -844,6 +845,29 @@ public enum BlockSelector {
             return true
         }
         return false
+    }
+
+    private static func hasOpenPR(
+        forClaim claim: GitHubClaimInfo,
+        openPRs: [GitHubPRInfo],
+        blocks: [RulesBlock]
+    ) -> Bool {
+        openPRs.contains { pr in
+            if pr.referencedIssueNumbers.contains(claim.number) {
+                return true
+            }
+            guard let blockID = claim.blockID, !blockID.isEmpty else {
+                return false
+            }
+            let refLower = pr.headRefName.lowercased()
+            if refLower.hasPrefix("judge/") || refLower.hasPrefix("adversarial/") {
+                return false
+            }
+            let inferred = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks)
+            return inferred == blockID
+                || matchesBlockIDToken(blockID, in: pr.headRefName)
+                || matchesBlockIDToken(blockID, in: pr.title)
+        }
     }
 
     private static func hasPendingOpenPR(

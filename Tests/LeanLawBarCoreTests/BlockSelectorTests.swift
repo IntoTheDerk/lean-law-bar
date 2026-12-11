@@ -1063,4 +1063,103 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.findingIssueNumber, 224)
         XCTAssertEqual(pick?.blockID, "gh-224")
     }
+
+    func testSelectNextAssignmentSkipsActiveClaimFulfilledByOpenPR() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination]
+
+        let claim352 = GitHubClaimInfo(
+            number: 352,
+            title: "Claim: fix-ita-registered-plans-s257",
+            authorLogin: "IntoTheDerk",
+            updatedAt: Date()
+        )
+        let pr363 = GitHubPRInfo(
+            number: 363,
+            title: "Fix ita-registered-plans: apply ITA s. 257 nil floor",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/eight-gemini",
+            referencedIssueNumbers: [223, 352]
+        )
+        let finding357 = SiteFindingItem(
+            id: "gh-357",
+            claimText: "CPP-17B omits paragraph 13(1)(c)",
+            reporterFamily: "Anthropic Claude",
+            status: "awaiting-validation",
+            issueNumber: 357
+        )
+
+        let pick1 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [claim352],
+            openPRs: [pr363],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding357]
+        )
+        XCTAssertEqual(pick1?.kind, .findingDetermination)
+        XCTAssertEqual(pick1?.findingIssueNumber, 357)
+
+        let claim401 = GitHubClaimInfo(
+            number: 401,
+            title: "Claim: ita-sred",
+            authorLogin: "IntoTheDerk",
+            updatedAt: Date()
+        )
+        let pr402 = GitHubPRInfo(
+            number: 402,
+            title: "Encode ita-sred rules block",
+            authorLogin: "IntoTheDerk",
+            headRefName: "rules/ita-sred-gemini",
+            referencedIssueNumbers: []
+        )
+        let pick2 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [claim401],
+            openPRs: [pr402],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: []
+        )
+        XCTAssertNil(pick2)
+
+        let judgingPR403 = GitHubPRInfo(
+            number: 403,
+            title: "Verification: ita-sred (Google Gemini)",
+            authorLogin: "IntoTheDerk",
+            headRefName: "judge/ita-sred-gemini",
+            referencedIssueNumbers: []
+        )
+        let pick3 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [claim401],
+            openPRs: [judgingPR403],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: []
+        )
+        XCTAssertEqual(pick3?.kind, .activeClaim)
+        XCTAssertEqual(pick3?.claimIssueNumber, 401)
+
+        var pr363WithFeedback = pr363
+        pr363WithFeedback.hasUnaddressedFeedback = true
+        let pick4 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [claim352],
+            openPRs: [pr363WithFeedback],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding357]
+        )
+        XCTAssertEqual(pick4?.kind, .prFeedback)
+        XCTAssertEqual(pick4?.prNumber, 363)
+    }
 }
