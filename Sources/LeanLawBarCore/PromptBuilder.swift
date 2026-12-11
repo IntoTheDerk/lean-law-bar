@@ -15,7 +15,7 @@ public enum PromptBuilder {
             promptStore: promptStore
         )
         let role = promptRole(for: assignment.kind)
-        return renderTemplate(
+        var rendered = renderTemplate(
             role: role,
             assignment: assignment,
             provider: provider,
@@ -23,6 +23,21 @@ public enum PromptBuilder {
             plan: resolved,
             promptStore: promptStore
         )
+        if assignment.kind == .findingFix, let prNum = assignment.prNumber, prNum > 0 {
+            let findingRef = assignment.findingIssueNumber.map { "#\($0)" } ?? "the linked finding"
+            rendered += """
+
+
+            EXISTING DRAFT PR PROMOTION (Gate 4):
+            1. Finding \(findingRef) is now **Gate 3 Confirmed**, and Draft Fix PR #\(prNum) (`\(assignment.branchName)`) is already checked out in this worktree.
+            2. Inspect Finding \(findingRef) (including the Gate 3 confirmation) and Draft PR #\(prNum) (`gh pr view \(prNum) -R \(assignment.targetRepoSlug) --comments && gh pr checks \(prNum) -R \(assignment.targetRepoSlug)`).
+            3. Rebase cleanly onto `upstream/main` if needed, incorporate any valid notes from the Gate 3 determination, and check `docs/error-patterns.md` (add a concise non-duplicate entry if the confirmed pattern is not already covered).
+            4. Run an isolated blind second reading on the fix diff against the official XML and verify all checks pass (`python3 tools/check_design_rules.py`, `python3 tools/check_counts.py`, `python3 tools/check_golden.py --committed-only`, block script, and `lake build` on touched Lean modules).
+            5. Push any updates to `origin \(assignment.branchName)`, update PR #\(prNum)'s body (`gh pr edit \(prNum) -R \(assignment.targetRepoSlug)`) to remove "awaiting independent determination" and cite the Gate 3 confirmation, and **mark the PR ready for review with `gh pr ready \(prNum) -R \(assignment.targetRepoSlug)`**.
+            6. Do NOT open a duplicate PR or a separate `Claim:` issue when Draft PR #\(prNum) already implements the fix cleanly.
+            """
+        }
+        return rendered
     }
 
     public static func buildSecondReaderPrompt(

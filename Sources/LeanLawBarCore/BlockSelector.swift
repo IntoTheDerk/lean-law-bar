@@ -542,19 +542,33 @@ public enum BlockSelector {
         )
     }
 
-    private static func hasOpenFixPR(forFinding finding: SiteFindingItem, openPRs: [GitHubPRInfo]) -> Bool {
-        openPRs.contains { pr in
+    private static func openFixPR(forFinding finding: SiteFindingItem, openPRs: [GitHubPRInfo]) -> GitHubPRInfo? {
+        let matches = openPRs.filter { pr in
             let refLower = pr.headRefName.lowercased()
             let titleLower = pr.title.lowercased()
             let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
             guard isFixPR else { return false }
 
+            if !pr.primaryLinkedIssueNumbers.isEmpty {
+                return finding.issueNumber != nil && pr.primaryLinkedIssueNumbers.contains(finding.issueNumber!)
+            }
             if let issueNumber = finding.issueNumber, pr.referencedIssueNumbers.contains(issueNumber) {
                 return true
             }
             return matchesBlockIDToken(finding.id, in: pr.headRefName)
                 || matchesBlockIDToken(finding.id, in: pr.title)
         }
+        return matches.first(where: { !$0.isDraft }) ?? matches.first
+    }
+
+    private static func allPrimaryFindingsConfirmed(for pr: GitHubPRInfo, openFindings: [SiteFindingItem]) -> Bool {
+        for num in pr.primaryLinkedIssueNumbers {
+            if let linked = openFindings.first(where: { $0.issueNumber == num }),
+               linked.status.lowercased() != "confirmed" {
+                return false
+            }
+        }
+        return true
     }
 
     private static func findingSlug(for finding: SiteFindingItem) -> String {
@@ -588,7 +602,18 @@ public enum BlockSelector {
 
             let st = finding.status.lowercased()
             if st == "confirmed" {
-                return !hasOpenFixPR(forFinding: finding, openPRs: openPRs)
+                if let existingPR = openFixPR(forFinding: finding, openPRs: openPRs) {
+                    guard existingPR.isDraft,
+                          !config.steeringProfile.openDraftPRsOnly,
+                          let userLower, !userLower.isEmpty,
+                          existingPR.authorLogin.lowercased() == userLower,
+                          !reservedBlockIDs.contains("pr-\(existingPR.number)"),
+                          allPrimaryFindingsConfirmed(for: existingPR, openFindings: openFindings) else {
+                        return false
+                    }
+                    return true
+                }
+                return true
             }
             if fixesOnly {
                 return false
@@ -614,6 +639,22 @@ public enum BlockSelector {
 
         if let fixItem = eligible.first(where: { $0.status.lowercased() == "confirmed" }) {
             let safeSlug = findingSlug(for: fixItem)
+            if let draftPR = openFixPR(forFinding: fixItem, openPRs: openPRs), draftPR.isDraft {
+                let branch = draftPR.headRefName.isEmpty ? "fix/\(safeSlug)-\(provider.rawValue)" : draftPR.headRefName
+                return WorkAssignment(
+                    kind: .findingFix,
+                    blockID: safeSlug,
+                    blockTitle: "Promote Draft PR #\(draftPR.number) (\(fixItem.id)): \(fixItem.claimText)",
+                    reason: "Gate 4 confirmed finding — verify & promote Draft PR #\(draftPR.number) to ready",
+                    branchName: branch,
+                    prNumber: draftPR.number,
+                    existingHeadRef: draftPR.headRefName,
+                    targetRepoSlug: fixItem.repoFullName,
+                    briefURL: fixItem.briefUrl ?? "https://law.nshipyard.com/report.txt",
+                    findingIssueNumber: fixItem.issueNumber,
+                    findingIssueURL: fixItem.issueUrl
+                )
+            }
             return WorkAssignment(
                 kind: .findingFix,
                 blockID: safeSlug,

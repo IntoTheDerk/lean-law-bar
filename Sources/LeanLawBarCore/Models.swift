@@ -799,6 +799,14 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         return detectModelFamilies(in: text).first
     }
 
+    private static func isDeterminationComment(_ body: String) -> Bool {
+        body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
+            || body.range(of: #"(?i)##[^\n]*gate\s*3"#, options: .regularExpression) != nil
+            || body.localizedCaseInsensitiveContains("## gate 3")
+            || body.localizedCaseInsensitiveContains("independent reproducer")
+            || body.localizedCaseInsensitiveContains("gate 3 independent determin")
+    }
+
     public static func summarizeFindingComments(
         _ comments: [PRFeedbackEvent],
         issueBody: String? = nil,
@@ -818,11 +826,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 reporterFamily = detectReporterFamily(in: body)
             }
 
-            let isDetermination = body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
-                || body.localizedCaseInsensitiveContains("## gate 3")
-                || body.localizedCaseInsensitiveContains("independent reproducer")
-                || body.localizedCaseInsensitiveContains("gate 3 independent determin")
-            if isDetermination {
+            if isDeterminationComment(body) {
                 hasDetermination = true
                 let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
@@ -849,11 +853,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
            !login.isEmpty {
             for comment in comments where comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(login) == .orderedSame {
                 let body = comment.body
-                let isDetermination = body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
-                    || body.localizedCaseInsensitiveContains("## gate 3")
-                    || body.localizedCaseInsensitiveContains("independent reproducer")
-                    || body.localizedCaseInsensitiveContains("gate 3 independent determin")
-                if !isDetermination, let family = detectReporterFamily(in: body) {
+                if !isDeterminationComment(body), let family = detectReporterFamily(in: body) {
                     reporterFamily = family
                     break
                 }
@@ -2057,11 +2057,13 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var authorLogin: String
     public var headRefName: String
+    public var isDraft: Bool
     public var reviewDecision: String?
     public var hasFailingChecks: Bool
     public var hasMergeConflicts: Bool
     public var hasUnaddressedFeedback: Bool
     public var referencedIssueNumbers: [Int]
+    public var primaryLinkedIssueNumbers: [Int]
     public var updatedAt: Date?
     public var url: String
 
@@ -2083,8 +2085,9 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case number, title, authorLogin, headRefName, reviewDecision
-        case hasFailingChecks, hasMergeConflicts, hasUnaddressedFeedback, referencedIssueNumbers
+        case number, title, authorLogin, headRefName, isDraft, reviewDecision
+        case hasFailingChecks, hasMergeConflicts, hasUnaddressedFeedback
+        case referencedIssueNumbers, primaryLinkedIssueNumbers
         case updatedAt, url
     }
 
@@ -2093,11 +2096,13 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         title: String,
         authorLogin: String,
         headRefName: String = "",
+        isDraft: Bool = false,
         reviewDecision: String? = nil,
         hasFailingChecks: Bool = false,
         hasMergeConflicts: Bool = false,
         hasUnaddressedFeedback: Bool = false,
         referencedIssueNumbers: [Int] = [],
+        primaryLinkedIssueNumbers: [Int] = [],
         updatedAt: Date? = nil,
         url: String = ""
     ) {
@@ -2105,11 +2110,13 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         self.title = title
         self.authorLogin = authorLogin
         self.headRefName = headRefName
+        self.isDraft = isDraft
         self.reviewDecision = reviewDecision
         self.hasFailingChecks = hasFailingChecks
         self.hasMergeConflicts = hasMergeConflicts
         self.hasUnaddressedFeedback = hasUnaddressedFeedback
         self.referencedIssueNumbers = referencedIssueNumbers
+        self.primaryLinkedIssueNumbers = primaryLinkedIssueNumbers
         self.updatedAt = updatedAt
         self.url = url
     }
@@ -2120,11 +2127,13 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         title = try container.decode(String.self, forKey: .title)
         authorLogin = try container.decode(String.self, forKey: .authorLogin)
         headRefName = try container.decodeIfPresent(String.self, forKey: .headRefName) ?? ""
+        isDraft = try container.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
         reviewDecision = try container.decodeIfPresent(String.self, forKey: .reviewDecision)
         hasFailingChecks = try container.decodeIfPresent(Bool.self, forKey: .hasFailingChecks) ?? false
         hasMergeConflicts = try container.decodeIfPresent(Bool.self, forKey: .hasMergeConflicts) ?? false
         hasUnaddressedFeedback = try container.decodeIfPresent(Bool.self, forKey: .hasUnaddressedFeedback) ?? false
         referencedIssueNumbers = try container.decodeIfPresent([Int].self, forKey: .referencedIssueNumbers) ?? []
+        primaryLinkedIssueNumbers = try container.decodeIfPresent([Int].self, forKey: .primaryLinkedIssueNumbers) ?? []
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
         url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
     }
@@ -2144,6 +2153,55 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
             }
         }
         return numbers.sorted()
+    }
+
+    private static func captureNumbers(matching pattern: String, in text: String) -> [Int] {
+        guard !text.isEmpty,
+              let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        var numbers: [Int] = []
+        var seen = Set<Int>()
+        for match in matches where match.numberOfRanges > 1 {
+            let numStr = nsText.substring(with: match.range(at: 1))
+            if let value = Int(numStr), seen.insert(value).inserted {
+                numbers.append(value)
+            }
+        }
+        return numbers
+    }
+
+    public static func extractPrimaryLinkedIssueNumbers(
+        title: String,
+        headRefName: String,
+        body: String
+    ) -> [Int] {
+        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedLeadBody: String
+        if let range = trimmedBody.range(of: #"(?i)^##\s*finding\b[^\n]*\n*"#, options: .regularExpression) {
+            strippedLeadBody = String(trimmedBody[range.upperBound...])
+        } else {
+            strippedLeadBody = trimmedBody
+        }
+        let leadBody: String
+        if let headingRange = strippedLeadBody.range(of: #"\n#{2,3}\s+"#, options: .regularExpression) {
+            leadBody = String(strippedLeadBody[..<headingRange.lowerBound])
+        } else {
+            leadBody = strippedLeadBody
+        }
+
+        let leadText = "\(title)\n\(leadBody)"
+        let leadPattern = #"(?i)\b(?:closes?|fixes?|resolves?|related\s+to|for\s+finding|finding)\s*#(\d+)"#
+        var result = captureNumbers(matching: leadPattern, in: leadText)
+        if result.isEmpty {
+            result = captureNumbers(matching: #"(?i)\bfinding-(\d+)"#, in: headRefName)
+        }
+        if result.isEmpty {
+            result = captureNumbers(matching: #"(?i)\b(?:closes?|fixes?|resolves?)\s*#(\d+)"#, in: body)
+        }
+        return result.sorted()
     }
 
     public static func evaluateUnaddressedFeedback(

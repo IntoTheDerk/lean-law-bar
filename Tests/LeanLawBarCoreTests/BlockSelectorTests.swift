@@ -1363,4 +1363,214 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertNil(unattributedPick)
     }
+
+    func testSummarizeFindingCommentsDetectsGate3VerificationHeading() {
+        let gate3Comment = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: """
+            ## Independent Cross-Family Verification (Gate 3)
+
+            - **Verifier:** `@muzammilrahimi` using **Anthropic Claude Fable 5.2** (`claude-fable-5-2`)
+            - **Determination:** **Confirmed** (1/1 named rule reproduced)
+            """
+        )
+        let summary = SiteFindingItem.summarizeFindingComments([gate3Comment])
+        XCTAssertTrue(summary.hasDetermination)
+        XCTAssertTrue(summary.isConfirmed)
+        XCTAssertEqual(summary.determinationCommenters, ["muzammilrahimi"])
+        XCTAssertTrue(summary.determinationFamilies.contains("Anthropic Claude"))
+    }
+
+    func testExtractPrimaryLinkedIssueNumbersIgnoresIncidentalMentions() {
+        let body585 = """
+        ## Finding
+
+        Closes #583. **Awaiting independent determination.**
+
+        This PR is scoped to conditions (leaving kind unchanged so it remains orthogonal to #252).
+        """
+        XCTAssertEqual(
+            GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                title: "Fix ITA-125-4: populate conditions",
+                headRefName: "fix/finding-583-ita-125-4-conditions",
+                body: body585
+            ),
+            [583]
+        )
+
+        let body260 = """
+        ## Finding
+
+        Related to #252. **Awaiting independent determination.**
+        """
+        XCTAssertEqual(
+            GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                title: "Fix ITA-125-4 kind from power to duty",
+                headRefName: "fix/ita-125-4-kind-duty",
+                body: body260
+            ),
+            [252]
+        )
+
+        let body557 = "Closes #550\nCloses #551\n\n### Gate 3 Status\nAwaiting review."
+        XCTAssertEqual(
+            GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                title: "Fix BIA-81.1-1",
+                headRefName: "fix/finding-550-551-bia-81-1-1",
+                body: body557
+            ),
+            [550, 551]
+        )
+    }
+
+    func testSelectNextAssignmentAutoPromotesConfirmedDraftFixPRAndSkipsReadyOrUnconfirmed() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let finding252 = SiteFindingItem(
+            id: "ITA-125-4",
+            claimText: "ITA-125-4 uses kind power instead of duty",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 252,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/252"
+        )
+        let finding583 = SiteFindingItem(
+            id: "ITA-125-4",
+            claimText: "ITA-125-4 leaves conditions empty",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "awaiting-validation",
+            issueNumber: 583
+        )
+
+        let draftPR260 = GitHubPRInfo(
+            number: 260,
+            title: "Fix ITA-125-4 kind from power to duty",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-125-4-kind-duty",
+            isDraft: true,
+            referencedIssueNumbers: [252],
+            primaryLinkedIssueNumbers: [252]
+        )
+        let draftPR585 = GitHubPRInfo(
+            number: 585,
+            title: "Fix ITA-125-4: populate conditions",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/finding-583-ita-125-4-conditions",
+            isDraft: true,
+            referencedIssueNumbers: [252, 583],
+            primaryLinkedIssueNumbers: [583]
+        )
+
+        // 1. Confirmed #252 with own Draft PR #260 (ignoring unrelated Draft PR #585 mentioning #252) -> auto-promote PR #260
+        let pickPromote = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR585, draftPR260],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding583, finding252]
+        )
+        XCTAssertEqual(pickPromote?.kind, .findingFix)
+        XCTAssertEqual(pickPromote?.prNumber, 260)
+        XCTAssertEqual(pickPromote?.existingHeadRef, "fix/ita-125-4-kind-duty")
+        XCTAssertEqual(pickPromote?.findingIssueNumber, 252)
+
+        if let pickPromote {
+            let prompt = PromptBuilder.buildPrompt(for: pickPromote, provider: .gemini, config: cfg)
+            XCTAssertTrue(prompt.contains("gh pr ready 260"))
+            XCTAssertTrue(prompt.contains("EXISTING DRAFT PR PROMOTION (Gate 4)"))
+        }
+
+        // 2. Once PR #260 is no longer a draft -> skip (no spin)
+        var readyPR260 = draftPR260
+        readyPR260.isDraft = false
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [draftPR585, readyPR260],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [finding583, finding252]
+            )
+        )
+
+        // 3. Respects openDraftPRsOnly setting
+        var draftOnlyCfg = cfg
+        draftOnlyCfg.steeringProfile.openDraftPRsOnly = true
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: draftOnlyCfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [draftPR260],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [finding252]
+            )
+        )
+
+        // 4. Skips if Draft PR belongs to another author
+        var otherAuthorPR = draftPR260
+        otherAuthorPR.authorLogin = "other-contributor"
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [otherAuthorPR],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [finding252]
+            )
+        )
+
+        // 5. Multi-finding Draft PR #557 waits until ALL primary linked findings are confirmed
+        let f550 = SiteFindingItem(
+            id: "BIA-81.1-1-a",
+            claimText: "Claim 550",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 550
+        )
+        let f551 = SiteFindingItem(
+            id: "BIA-81.1-1-b",
+            claimText: "Claim 551",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "awaiting-validation",
+            issueNumber: 551
+        )
+        let multiPR557 = GitHubPRInfo(
+            number: 557,
+            title: "Fix BIA-81.1-1",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/finding-550-551-bia-81-1-1",
+            isDraft: true,
+            referencedIssueNumbers: [550, 551],
+            primaryLinkedIssueNumbers: [550, 551]
+        )
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .gemini,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [multiPR557],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [f550, f551]
+            )
+        )
+    }
 }

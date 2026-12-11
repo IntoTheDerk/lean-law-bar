@@ -247,7 +247,8 @@ enum AgentRunner {
         }
 
         let fetchKey = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).standardizedFileURL.path
-        let forceFetch = (assignment.kind == .prFeedback)
+        let hasExistingPRBranch = (assignment.existingHeadRef?.isEmpty == false)
+        let forceFetch = (assignment.kind == .prFeedback || hasExistingPRBranch)
         let fetchRes: ShellResult
         if await RepoPreparationCoordinator.shared.shouldFetchUpstream(repoKey: fetchKey, force: forceFetch) {
             fetchRes = await ShellHelper.run(
@@ -261,7 +262,7 @@ enum AgentRunner {
         } else {
             fetchRes = ShellResult(exitCode: 0, stdout: "", stderr: "", timedOut: false)
         }
-        if !fetchRes.succeeded || assignment.kind == .prFeedback {
+        if !fetchRes.succeeded || assignment.kind == .prFeedback || hasExistingPRBranch {
             _ = await ShellHelper.run(
                 executable: "git",
                 arguments: ["-C", effectiveRepoDir, "fetch", "origin"],
@@ -416,7 +417,9 @@ enum AgentRunner {
 
         let mainAnchor = await resolveMainBaseRef(inRepoDirectory: effectiveRepoDir)
         let baseRef: String
-        if assignment.kind == .prFeedback, let headRef = assignment.existingHeadRef, !headRef.isEmpty {
+        if (assignment.kind == .prFeedback || assignment.kind == .findingFix),
+           let headRef = assignment.existingHeadRef,
+           !headRef.isEmpty {
             let originRef = await ShellHelper.run(
                 executable: "git",
                 arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "origin/\(headRef)"],

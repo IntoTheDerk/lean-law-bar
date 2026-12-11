@@ -68,6 +68,7 @@ final class AppController: ObservableObject {
     private var activeGitHubRefreshTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date?
     private var lastDisabledTelemetryScanAt: Date?
+    private var recentDraftPromotionCooldown: [Int: Date] = [:]
     private var consecutiveCriticalMemoryTicks: Int = 0
     private var telemetryTimer: Timer?
     private var githubTimer: Timer?
@@ -1445,7 +1446,15 @@ final class AppController: ObservableObject {
         }
         reloadMergedBlocks()
 
-        let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
+        let now = Date()
+        recentDraftPromotionCooldown = recentDraftPromotionCooldown.filter { $0.value > now }
+        var reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
+        for prNum in activeRuns.values.compactMap(\.assignment.prNumber) {
+            reserved.insert("pr-\(prNum)")
+        }
+        for prNum in recentDraftPromotionCooldown.keys {
+            reserved.insert("pr-\(prNum)")
+        }
         let hasClaimInFlight = activeRuns.values.contains(where: {
             $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
         }) || !inFlightClaimRunIDs.isEmpty
@@ -1480,12 +1489,18 @@ final class AppController: ObservableObject {
 
         let masterRunID = UUID()
         inFlightReservedBlockIDs.insert(assignment.blockID)
+        if let prNum = assignment.prNumber {
+            inFlightReservedBlockIDs.insert("pr-\(prNum)")
+        }
         let isClaimKind = assignment.kind == .claimAndEncode || assignment.kind == .activeClaim
         if isClaimKind {
             inFlightClaimRunIDs.insert(masterRunID)
         }
         defer {
             inFlightReservedBlockIDs.remove(assignment.blockID)
+            if let prNum = assignment.prNumber {
+                inFlightReservedBlockIDs.remove("pr-\(prNum)")
+            }
             inFlightClaimRunIDs.remove(masterRunID)
         }
 
@@ -1753,6 +1768,9 @@ final class AppController: ObservableObject {
 
         // Release pre-start block/claim locks now that the primary / relay chain has finished
         inFlightReservedBlockIDs.remove(assignment.blockID)
+        if let prNum = assignment.prNumber {
+            inFlightReservedBlockIDs.remove("pr-\(prNum)")
+        }
         inFlightClaimRunIDs.remove(masterRunID)
 
         // Optional Stage 2 blind second-reader pass for encoding runs (respects scale-down caps)
@@ -1851,6 +1869,13 @@ final class AppController: ObservableObject {
 
         releasePendingSlot()
         await refreshAll()
+        if assignment.kind == .findingFix, let prNum = assignment.prNumber {
+            if openPRs.first(where: { $0.number == prNum })?.isDraft == true {
+                recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(4 * 3600)
+            } else {
+                recentDraftPromotionCooldown.removeValue(forKey: prNum)
+            }
+        }
         if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
         } else if config.masterEnabled {

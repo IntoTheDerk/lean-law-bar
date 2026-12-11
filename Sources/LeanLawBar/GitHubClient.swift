@@ -62,6 +62,7 @@ enum GitHubClient {
         let title: String
         let user: GHAuthor?
         let head: GHRESTPRHead?
+        let draft: Bool?
         let body: String?
         let updated_at: String?
         let html_url: String?
@@ -374,17 +375,26 @@ enum GitHubClient {
                     } else {
                         hasFeedback = false
                     }
-                    let refIssues = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(item.title)\n\(item.body ?? "")")
+                    let headRef = item.head?.ref ?? ""
+                    let bodyText = item.body ?? ""
+                    let refIssues = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(item.title)\n\(bodyText)")
+                    let primaryIssues = GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                        title: item.title,
+                        headRefName: headRef,
+                        body: bodyText
+                    )
                     return GitHubPRInfo(
                         number: item.number,
                         title: item.title,
                         authorLogin: authorLogin,
-                        headRefName: item.head?.ref ?? "",
+                        headRefName: headRef,
+                        isDraft: item.draft ?? false,
                         reviewDecision: statusItem?.reviewDecision,
                         hasFailingChecks: failing,
                         hasMergeConflicts: hasConflicts,
                         hasUnaddressedFeedback: hasFeedback,
                         referencedIssueNumbers: refIssues,
+                        primaryLinkedIssueNumbers: primaryIssues,
                         updatedAt: UsageTelemetry.parseISO8601(item.updated_at),
                         url: item.html_url ?? ""
                     )
