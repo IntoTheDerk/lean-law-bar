@@ -108,7 +108,7 @@ final class AppController: ObservableObject {
         recomputeConcurrencyPlan()
 
         if !skipBackgroundRefresh {
-            self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+            reloadMergedBlocks()
             self.judgementQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
 
             startTimers()
@@ -355,7 +355,7 @@ final class AppController: ObservableObject {
         usageSnapshots[.claude] = claudeSnap
 
         recomputePaceDecisions()
-        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: currentConfig.repoDirectory)
+        reloadMergedBlocks()
 
         if currentConfig.autoDragPolicy.autoMaintainRepo,
            activeRuns.isEmpty,
@@ -411,25 +411,8 @@ final class AppController: ObservableObject {
         self.githubError = gh.error
         self.siteData = liveSite
 
-        // Merge local docs/rules-blocks.json with site-data blocks (preserving statementHash when present)
-        let localBlocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
-        if localBlocks.isEmpty, let siteBlocks = liveSite?.blocks, !siteBlocks.isEmpty {
-            self.blocks = siteBlocks
-        } else if let siteBlocks = liveSite?.blocks {
-            let siteByID = Dictionary(uniqueKeysWithValues: siteBlocks.map { ($0.id, $0) })
-            self.blocks = localBlocks.map { block in
-                var merged = block
-                if merged.statementHash == nil {
-                    merged.statementHash = siteByID[block.id]?.statementHash
-                }
-                if merged.verifications.isEmpty, let sv = siteByID[block.id]?.verifications, !sv.isEmpty {
-                    merged.verifications = sv
-                }
-                return merged
-            }
-        } else {
-            self.blocks = localBlocks
-        }
+        // Merge local docs/rules-blocks.json with live site-data blocks (retaining site verifications & status)
+        reloadMergedBlocks()
 
         // Merge local docs/judgement-queue.json with live site-data queue
         let localQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
@@ -1287,6 +1270,11 @@ final class AppController: ObservableObject {
         return true
     }
 
+    private func reloadMergedBlocks() {
+        let localBlocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        self.blocks = BlockSelector.mergeBlocks(local: localBlocks, liveSite: siteData?.blocks)
+    }
+
     func previewNextAssignment(for provider: ProviderID) -> WorkAssignment? {
         let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
         return BlockSelector.selectNextAssignment(
@@ -1299,7 +1287,8 @@ final class AppController: ObservableObject {
             reservedBlockIDs: reserved,
             judgementQueue: judgementQueue,
             openFindings: openFindings,
-            jurisdictions: siteData?.jurisdictions ?? []
+            jurisdictions: siteData?.jurisdictions ?? [],
+            myMergedPRs: myMergedPRs
         )
     }
 
@@ -1420,7 +1409,7 @@ final class AppController: ObservableObject {
         }
 
         await refreshGitHubIfStale(maxAgeSeconds: manualTrigger ? 0 : 15)
-        self.blocks = BlockSelector.loadBlocks(fromRepoDirectory: config.repoDirectory)
+        reloadMergedBlocks()
 
         let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
         let hasClaimInFlight = activeRuns.values.contains(where: {
@@ -1442,7 +1431,8 @@ final class AppController: ObservableObject {
             reservedBlockIDs: reserved,
             judgementQueue: judgementQueue,
             openFindings: openFindings,
-            jurisdictions: siteData?.jurisdictions ?? []
+            jurisdictions: siteData?.jurisdictions ?? [],
+            myMergedPRs: myMergedPRs
         ) else {
             if manualTrigger {
                 lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work & Steering settings."

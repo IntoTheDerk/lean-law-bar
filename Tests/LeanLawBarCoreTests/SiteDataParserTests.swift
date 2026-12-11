@@ -81,4 +81,39 @@ final class SiteDataParserTests: XCTestCase {
         XCTAssertEqual(items[0].writerFamily, "Anthropic Claude")
         XCTAssertEqual(items[0].briefUrl, "https://law.nshipyard.com/b/pilot-ita/agent.txt")
     }
+
+    func testParseSiteDataHandlesObjectClaimedByAndMissingVerificationWho() throws {
+        let json = """
+        {
+          "generatedAt": "2026-12-11T00:55:00Z",
+          "judgementQueue": [
+            {"id": "ita-cca", "kind": "block", "title": "Capital Cost Allowance", "writerFamily": "Anthropic Claude"}
+          ],
+          "jurisdictions": [
+            {"slug": "manitoba", "status": "Done", "claimedBy": {"login": "richardsondx", "avatar": "https://avatars.githubusercontent.com/u/812"}}
+          ],
+          "blocks": [
+            {
+              "id": "pilot-cc",
+              "title": "Criminal Code Pilot",
+              "act": "Criminal Code (C-46)",
+              "status": "done",
+              "verifications": [
+                {"layer": "second-reading", "date": "2026-12-09"},
+                {"who": "Google Gemini (Gemini 4 Hydrogen)", "layer": "second-reading", "date": "2026-12-10"}
+              ]
+            }
+          ]
+        }
+        """
+
+        let snapshot = try XCTUnwrap(SiteDataParser.parseSiteData(Data(json.utf8)))
+        XCTAssertEqual(snapshot.jurisdictions.count, 1)
+        XCTAssertEqual(snapshot.jurisdictions[0].claimedBy, "richardsondx")
+        XCTAssertEqual(snapshot.judgementQueue.count, 1)
+        XCTAssertEqual(snapshot.blocks.count, 1)
+        XCTAssertEqual(snapshot.blocks[0].verifications.count, 2)
+        XCTAssertEqual(snapshot.blocks[0].verifications[0].who, "")
+        XCTAssertTrue(BlockSelector.hasVerification(block: snapshot.blocks[0], from: .gemini))
+    }
 }

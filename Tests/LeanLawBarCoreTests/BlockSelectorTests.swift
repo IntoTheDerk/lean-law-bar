@@ -575,4 +575,104 @@ final class BlockSelectorTests: XCTestCase {
             "ita-corp-basics"
         )
     }
+
+    func testMergeBlocksPreservesSiteVerificationsAndSkipsAlreadyVerifiedBlock() {
+        let localBlocks = [
+            RulesBlock(
+                id: "pilot-cc",
+                title: "Criminal Code Pilot",
+                act: "Criminal Code (C-46)",
+                status: "done",
+                verifications: [
+                    BlockVerification(who: "Grok Bot", date: "2026-12-09"),
+                    BlockVerification(who: "Anthropic Claude", date: "2026-12-09")
+                ]
+            ),
+            RulesBlock(
+                id: "ita-cca",
+                title: "Capital Cost Allowance",
+                act: "Income Tax Act",
+                status: "done",
+                verifications: [
+                    BlockVerification(who: "Anthropic Claude", date: "2026-12-09")
+                ]
+            )
+        ]
+
+        let liveSiteBlocks = [
+            RulesBlock(
+                id: "pilot-cc",
+                title: "Criminal Code Pilot",
+                act: "Criminal Code (C-46)",
+                status: "done",
+                statementHash: "stmt-site-pilot",
+                verifications: [
+                    BlockVerification(who: "Grok Bot", date: "2026-12-09"),
+                    BlockVerification(who: "Anthropic Claude", date: "2026-12-09"),
+                    BlockVerification(who: "Google Gemini 4 Hydrogen", date: "2026-12-10")
+                ]
+            )
+        ]
+
+        let merged = BlockSelector.mergeBlocks(local: localBlocks, liveSite: liveSiteBlocks)
+        let mergedPilot = merged.first(where: { $0.id == "pilot-cc" })
+        XCTAssertEqual(mergedPilot?.verifications.count, 3)
+        XCTAssertEqual(mergedPilot?.statementHash, "stmt-site-pilot")
+        XCTAssertTrue(BlockSelector.hasVerification(block: mergedPilot!, from: .gemini))
+
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.crossFamilyJudging]
+        let pick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: merged,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: []
+        )
+        XCTAssertEqual(pick?.kind, .crossFamilyJudge)
+        XCTAssertEqual(pick?.blockID, "ita-cca")
+    }
+
+    func testMergedJudgingPRPreventsDuplicateDispatchDuringSiteDataLag() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.crossFamilyJudging]
+
+        let staleBlocks = [
+            RulesBlock(
+                id: "pilot-cc",
+                title: "Criminal Code Pilot",
+                act: "Criminal Code",
+                status: "done",
+                verifications: [BlockVerification(who: "Anthropic Claude")]
+            ),
+            RulesBlock(
+                id: "ita-cca",
+                title: "Capital Cost Allowance",
+                act: "Income Tax Act",
+                status: "done",
+                verifications: [BlockVerification(who: "Anthropic Claude")]
+            )
+        ]
+
+        let mergedPR = CompletedPRInfo(
+            number: 123,
+            title: "Verification: pilot-cc (Google Gemini 4 Hydrogen, 2026-12-10)",
+            headRefName: "judge/pilot-cc-gemini"
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: staleBlocks,
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            myMergedPRs: [mergedPR]
+        )
+        XCTAssertEqual(pick?.kind, .crossFamilyJudge)
+        XCTAssertEqual(pick?.blockID, "ita-cca")
+    }
 }

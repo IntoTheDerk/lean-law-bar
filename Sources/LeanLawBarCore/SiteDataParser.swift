@@ -1,12 +1,63 @@
 import Foundation
 
 public enum SiteDataParser {
+    private struct SkipDecodable: Decodable {
+        private struct DynamicKey: CodingKey {
+            var stringValue: String
+            init?(stringValue: String) { self.stringValue = stringValue }
+            var intValue: Int?
+            init?(intValue: Int) { nil }
+        }
+
+        init(from decoder: Decoder) throws {
+            if let keyed = try? decoder.container(keyedBy: DynamicKey.self) {
+                _ = keyed
+            } else if var unkeyed = try? decoder.unkeyedContainer() {
+                while !unkeyed.isAtEnd {
+                    _ = try? unkeyed.decode(SkipDecodable.self)
+                }
+            } else {
+                _ = try? decoder.singleValueContainer()
+            }
+        }
+    }
+
+    private struct LossyDecodableArray<Element: Decodable>: Decodable {
+        let elements: [Element]
+
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var out: [Element] = []
+            while !container.isAtEnd {
+                if let item = try? container.decode(Element.self) {
+                    out.append(item)
+                } else {
+                    _ = try? container.decode(SkipDecodable.self)
+                }
+            }
+            self.elements = out
+        }
+    }
+
     private struct RawSiteData: Decodable {
         let generatedAt: String?
         let blocks: [RawSiteBlock]?
         let judgementQueue: [RawJudgementQueueItem]?
         let findings: [RawSiteFinding]?
         let jurisdictions: [RawSiteJurisdiction]?
+
+        enum CodingKeys: String, CodingKey {
+            case generatedAt, blocks, judgementQueue, findings, jurisdictions
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.generatedAt = try? c.decodeIfPresent(String.self, forKey: .generatedAt)
+            self.blocks = (try? c.decodeIfPresent(LossyDecodableArray<RawSiteBlock>.self, forKey: .blocks))?.elements
+            self.judgementQueue = (try? c.decodeIfPresent(LossyDecodableArray<RawJudgementQueueItem>.self, forKey: .judgementQueue))?.elements
+            self.findings = (try? c.decodeIfPresent(LossyDecodableArray<RawSiteFinding>.self, forKey: .findings))?.elements
+            self.jurisdictions = (try? c.decodeIfPresent(LossyDecodableArray<RawSiteJurisdiction>.self, forKey: .jurisdictions))?.elements
+        }
     }
 
     private struct RawJudgementQueueEnvelope: Decodable {
@@ -62,11 +113,29 @@ public enum SiteDataParser {
         }
     }
 
+    private struct RawClaimedBy: Decodable {
+        let login: String?
+
+        enum CodingKeys: String, CodingKey {
+            case login
+        }
+
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer(),
+               let str = try? single.decode(String.self) {
+                self.login = str
+                return
+            }
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.login = try? c.decodeIfPresent(String.self, forKey: .login)
+        }
+    }
+
     private struct RawSiteJurisdiction: Decodable {
         let slug: String
         let status: String?
         let repoUrl: String?
-        let claimedBy: String?
+        let claimedBy: RawClaimedBy?
         let counts: RawJurisdictionCounts?
     }
 
@@ -85,7 +154,7 @@ public enum SiteDataParser {
         let holder: String?
         let dependsOn: [String]?
         let depends_on: [String]?
-        let verifications: [BlockVerification]?
+        let verifications: LossyDecodableArray<BlockVerification>?
     }
 
     public static func parseSiteData(_ data: Data) -> SiteDataSnapshot? {
@@ -130,7 +199,7 @@ public enum SiteDataParser {
                 slug: j.slug,
                 status: j.status ?? "Not started",
                 repoUrl: j.repoUrl,
-                claimedBy: j.claimedBy,
+                claimedBy: j.claimedBy?.login,
                 sectionsCount: j.counts?.sections
             )
         }
@@ -145,7 +214,7 @@ public enum SiteDataParser {
                 statementHash: b.statementHash ?? b.statement_hash,
                 holder: b.holder,
                 dependsOn: b.dependsOn ?? b.depends_on ?? [],
-                verifications: b.verifications ?? []
+                verifications: b.verifications?.elements ?? []
             )
         }
 

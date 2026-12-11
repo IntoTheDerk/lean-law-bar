@@ -14,6 +14,54 @@ public enum BlockSelector {
         return parseBlocksJSON(data)
     }
 
+    public static func mergeBlocks(local: [RulesBlock], liveSite: [RulesBlock]?) -> [RulesBlock] {
+        guard let liveSite, !liveSite.isEmpty else {
+            return local
+        }
+        guard !local.isEmpty else {
+            return liveSite
+        }
+
+        let siteByID = Dictionary(uniqueKeysWithValues: liveSite.map { ($0.id, $0) })
+        var seenIDs = Set<String>()
+        var result: [RulesBlock] = []
+        result.reserveCapacity(max(local.count, liveSite.count))
+
+        for localBlock in local {
+            seenIDs.insert(localBlock.id)
+            guard let siteBlock = siteByID[localBlock.id] else {
+                result.append(localBlock)
+                continue
+            }
+
+            var merged = localBlock
+            if !siteBlock.status.isEmpty {
+                merged.status = siteBlock.status
+            }
+            merged.statementHash = siteBlock.statementHash ?? localBlock.statementHash
+            if let holder = siteBlock.holder, !holder.isEmpty {
+                merged.holder = holder
+            }
+
+            var combinedVerifications: [BlockVerification] = []
+            var seenVerifKeys = Set<String>()
+            for v in siteBlock.verifications + localBlock.verifications {
+                let whoKey = v.who.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let key = "\(whoKey)|\(v.date ?? "")|\(v.artifact ?? "")"
+                if seenVerifKeys.insert(key).inserted {
+                    combinedVerifications.append(v)
+                }
+            }
+            merged.verifications = combinedVerifications
+            result.append(merged)
+        }
+
+        for siteBlock in liveSite where !seenIDs.contains(siteBlock.id) {
+            result.append(siteBlock)
+        }
+        return result
+    }
+
     public static func parseBlocksJSON(_ data: Data) -> [RulesBlock] {
         let decoder = JSONDecoder()
         if let env = try? decoder.decode(BlocksEnvelope.self, from: data) {
@@ -107,7 +155,8 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String>,
         judgementQueue: [JudgementQueueItem] = [],
         openFindings: [SiteFindingItem] = [],
-        jurisdictions: [SiteJurisdictionInfo] = []
+        jurisdictions: [SiteJurisdictionInfo] = [],
+        myMergedPRs: [CompletedPRInfo] = []
     ) -> WorkAssignment? {
         let modes = Set(config.enabledWorkModes)
         let steering = config.steeringProfile
@@ -202,7 +251,8 @@ public enum BlockSelector {
             if block.status == "done",
                modes.contains(.crossFamilyJudging),
                !hasVerification(block: block, from: provider),
-               !hasPendingOpenPR(forBlockID: block.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) {
+               !hasPendingOpenPR(forBlockID: block.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks),
+               !hasMergedJudgingPR(forBlockID: block.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) {
                 return WorkAssignment(
                     kind: .crossFamilyJudge,
                     blockID: block.id,
@@ -248,7 +298,7 @@ public enum BlockSelector {
             }
             if let judgePick = pickJudgingCandidate(
                 for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
-                openPRs: openPRs, githubUser: githubUser,
+                openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return judgePick
@@ -262,7 +312,7 @@ public enum BlockSelector {
         } else {
             if let judgePick = pickJudgingCandidate(
                 for: provider, config: config, blocks: blocks, judgementQueue: judgementQueue,
-                openPRs: openPRs, githubUser: githubUser,
+                openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, excluded: excluded, modes: modes, steering: steering
             ) {
                 return judgePick
@@ -343,6 +393,7 @@ public enum BlockSelector {
         blocks: [RulesBlock],
         judgementQueue: [JudgementQueueItem],
         openPRs: [GitHubPRInfo],
+        myMergedPRs: [CompletedPRInfo],
         githubUser: String?,
         reservedBlockIDs: Set<String>,
         excluded: Set<String>,
@@ -360,6 +411,7 @@ public enum BlockSelector {
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
             .filter { block in
                 guard let q = queueByID[block.id] else { return false }
                 return !matchesFamily(q.writerFamily, provider: provider)
@@ -390,6 +442,7 @@ public enum BlockSelector {
             .filter { !reservedBlockIDs.contains($0.id) }
             .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, blocks: blocks) }
+            .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, blocks: blocks) }
             .filter { block in
                 guard let q = queueByID[block.id] else { return true }
                 return !matchesFamily(q.writerFamily, provider: provider)
@@ -703,6 +756,28 @@ public enum BlockSelector {
                 return true
             }
             return matchesFamily(pr.headRefName, provider: provider) || matchesFamily(pr.title, provider: provider)
+        }
+    }
+
+    private static func hasMergedJudgingPR(
+        forBlockID blockID: String,
+        provider: ProviderID,
+        myMergedPRs: [CompletedPRInfo],
+        blocks: [RulesBlock]
+    ) -> Bool {
+        myMergedPRs.contains { pr in
+            let inferred = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, blocks: blocks)
+            let targetsBlock = inferred == blockID
+                || matchesBlockIDToken(blockID, in: pr.headRefName)
+                || matchesBlockIDToken(blockID, in: pr.title)
+            guard targetsBlock else { return false }
+
+            let isJudgingPR = pr.headRefName.lowercased().hasPrefix("judge/") || pr.kindLabel == "Verification"
+            guard isJudgingPR else { return false }
+
+            return pr.headRefName.lowercased().contains("-\(provider.rawValue)")
+                || matchesFamily(pr.headRefName, provider: provider)
+                || matchesFamily(pr.title, provider: provider)
         }
     }
 
