@@ -116,4 +116,79 @@ final class SiteDataParserTests: XCTestCase {
         XCTAssertEqual(snapshot.blocks[0].verifications[0].who, "")
         XCTAssertTrue(BlockSelector.hasVerification(block: snapshot.blocks[0], from: .gemini))
     }
+
+    func testParseSiteDataSanitizesBacktickWrappedRepoSlugsAndFiltersClosedPrimaryFindings() throws {
+        let json = """
+        {
+          "generatedAt": "2026-12-11T19:00:00Z",
+          "findings": [
+            {
+              "id": "Eight",
+              "claim": {"en": "Eight formula rules omit s. 257 floor"},
+              "repo": "lean-canadian-law`",
+              "repoUrl": "https://github.com/`richardsondx/lean-canadian-law`",
+              "jurisdiction": "Federal",
+              "reporterGithub": "IntoTheDerk",
+              "status": "confirmed",
+              "issueUrl": "`https://github.com/richardsondx/lean-canadian-law/issues/223`",
+              "briefUrl": "`https://law.nshipyard.com/report.txt`"
+            },
+            {
+              "id": "ETA-123-SERVICE",
+              "claim": {"en": "ETA-123-SERVICE omits exclusion limb"},
+              "repo": "lean-canadian-law`",
+              "repoUrl": "https://github.com/`richardsondx/lean-canadian-law`",
+              "jurisdiction": "Federal",
+              "reporterGithub": "gdevenyi",
+              "status": "awaiting-validation",
+              "issueUrl": "https://github.com/richardsondx/lean-canadian-law/issues/684"
+            }
+          ]
+        }
+        """
+
+        let snapshot = try XCTUnwrap(SiteDataParser.parseSiteData(Data(json.utf8)))
+        XCTAssertEqual(snapshot.findings.count, 2)
+        XCTAssertEqual(snapshot.findings[0].repo, "lean-canadian-law")
+        XCTAssertEqual(snapshot.findings[0].repoFullName, "richardsondx/lean-canadian-law")
+        XCTAssertEqual(snapshot.findings[0].issueNumber, 223)
+        XCTAssertEqual(snapshot.findings[0].issueUrl, "https://github.com/richardsondx/lean-canadian-law/issues/223")
+        XCTAssertEqual(snapshot.findings[0].briefUrl, "https://law.nshipyard.com/report.txt")
+
+        let merged = BlockSelector.mergeFindings(
+            githubOpenFindings: [],
+            siteFindings: snapshot.findings,
+            openIssueNumbers: [684],
+            githubIssuesLoaded: true
+        )
+        XCTAssertEqual(merged.map(\.issueNumber), [684])
+    }
+
+    func testRepoFullNameStripsNoiseCharactersAndGitSuffix() {
+        XCTAssertEqual(
+            SiteDataParser.repoFullName(
+                fromRepoUrl: " <`https://github.com/richardsondx/lean-canadian-law.git`> ",
+                fallbackRepo: "lean-canadian-law`"
+            ),
+            "richardsondx/lean-canadian-law"
+        )
+        XCTAssertEqual(
+            SiteDataParser.repoFullName(
+                fromRepoUrl: nil,
+                fallbackRepo: "\"'richardsondx/lean-ontario-law.git'`"
+            ),
+            "richardsondx/lean-ontario-law"
+        )
+        XCTAssertEqual(
+            SiteDataParser.repoFullName(
+                fromRepoUrl: "not a url",
+                fallbackRepo: "`lean-canadian-law`"
+            ),
+            "richardsondx/lean-canadian-law"
+        )
+        XCTAssertEqual(
+            SiteDataParser.repoFullName(fromRepoUrl: nil, fallbackRepo: "`"),
+            "richardsondx/lean-canadian-law"
+        )
+    }
 }

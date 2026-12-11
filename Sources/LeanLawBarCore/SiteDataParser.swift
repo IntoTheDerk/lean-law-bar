@@ -176,9 +176,12 @@ public enum SiteDataParser {
         }
 
         let findings = (raw.findings ?? []).map { f -> SiteFindingItem in
-            let repoName = (f.repo ?? "lean-canadian-law").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedRepo = sanitizeRepoToken(f.repo ?? "lean-canadian-law")
+            let repoName = cleanedRepo.isEmpty ? "lean-canadian-law" : cleanedRepo
             let repoFull = repoFullName(fromRepoUrl: f.repoUrl, fallbackRepo: repoName)
-            let issueNum = parseIssueNumber(fromURL: f.issueUrl)
+            let issueUrl = sanitizeURLString(f.issueUrl)
+            let briefUrl = sanitizeURLString(f.briefUrl) ?? "https://law.nshipyard.com/report.txt"
+            let issueNum = parseIssueNumber(fromURL: issueUrl)
             return SiteFindingItem(
                 id: f.id,
                 claimText: f.claim?.text ?? f.id,
@@ -189,8 +192,8 @@ public enum SiteDataParser {
                 reporterFamily: f.reporterFamily,
                 status: f.status ?? "awaiting-validation",
                 issueNumber: issueNum,
-                issueUrl: f.issueUrl,
-                briefUrl: f.briefUrl ?? "https://law.nshipyard.com/report.txt"
+                issueUrl: issueUrl,
+                briefUrl: briefUrl
             )
         }
 
@@ -198,7 +201,7 @@ public enum SiteDataParser {
             SiteJurisdictionInfo(
                 slug: j.slug,
                 status: j.status ?? "Not started",
-                repoUrl: j.repoUrl,
+                repoUrl: sanitizeURLString(j.repoUrl),
                 claimedBy: j.claimedBy?.login,
                 sectionsCount: j.counts?.sections
             )
@@ -278,18 +281,57 @@ public enum SiteDataParser {
         return Int(digits)
     }
 
+    private static let repoNoiseCharacters = CharacterSet(charactersIn: "`\"'<>").union(.whitespacesAndNewlines)
+
+    private static func sanitizeRepoToken(_ raw: String) -> String {
+        var cleaned = raw
+            .components(separatedBy: repoNoiseCharacters)
+            .joined()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if cleaned.hasSuffix(".git") && cleaned.count > 4 {
+            cleaned.removeLast(4)
+            cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        return cleaned
+    }
+
+    private static func sanitizeURLString(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     public static func repoFullName(fromRepoUrl repoUrl: String?, fallbackRepo: String) -> String {
-        if let repoUrl,
-           let url = URL(string: repoUrl),
-           url.host?.contains("github.com") == true {
-            let parts = url.pathComponents.filter { $0 != "/" }
-            if parts.count >= 2 {
-                return "\(parts[0])/\(parts[1])"
+        if let repoUrl {
+            let cleanedURL = repoUrl
+                .components(separatedBy: repoNoiseCharacters)
+                .joined()
+            if let url = URL(string: cleanedURL),
+               url.host?.contains("github.com") == true {
+                let parts = url.pathComponents.filter { $0 != "/" }
+                if parts.count >= 2 {
+                    let owner = sanitizeRepoToken(parts[0])
+                    let repo = sanitizeRepoToken(parts[1])
+                    if !owner.isEmpty && !repo.isEmpty {
+                        return "\(owner)/\(repo)"
+                    }
+                }
             }
         }
-        if fallbackRepo.contains("/") {
-            return fallbackRepo
+        let segments = fallbackRepo
+            .components(separatedBy: repoNoiseCharacters)
+            .joined()
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { sanitizeRepoToken(String($0)) }
+            .filter { !$0.isEmpty }
+        if segments.count >= 2 {
+            return "\(segments[0])/\(segments[1])"
         }
-        return "richardsondx/\(fallbackRepo.isEmpty ? "lean-canadian-law" : fallbackRepo)"
+        if segments.count == 1 {
+            return "richardsondx/\(segments[0])"
+        }
+        return "richardsondx/lean-canadian-law"
     }
 }

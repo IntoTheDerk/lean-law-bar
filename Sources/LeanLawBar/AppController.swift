@@ -1553,14 +1553,18 @@ final class AppController: ObservableObject {
         if isClaimKind {
             inFlightClaimRunIDs.insert(masterRunID)
         }
-        defer {
-            inFlightReservedBlockIDs.remove(assignment.blockID)
+        var reservationsReleased = false
+        let releaseReservations = { [self] in
+            guard !reservationsReleased else { return }
+            reservationsReleased = true
+            self.inFlightReservedBlockIDs.remove(assignment.blockID)
             if let prNum = assignment.prNumber {
-                inFlightReservedBlockIDs.remove("pr-\(prNum)")
+                self.inFlightReservedBlockIDs.remove("pr-\(prNum)")
             }
-            inFlightClaimRunIDs.remove(masterRunID)
-            invalidateSelectorCache()
+            self.inFlightClaimRunIDs.remove(masterRunID)
+            self.invalidateSelectorCache()
         }
+        defer { releaseReservations() }
 
         try? configStore.ensureDirectories()
         let occupiedWT = Set(activeWorktreePathsByRun.values)
@@ -1643,6 +1647,7 @@ final class AppController: ObservableObject {
                 currentPhase: pendingCheckpoint != nil ? "Resuming relay" : "Starting",
                 lastOutputLine: initialStatusLine
             )
+            releasePendingSlot()
             invalidateSelectorCache()
             recomputeConcurrencyPlan()
 
@@ -1745,7 +1750,7 @@ final class AppController: ObservableObject {
             var nextCheckpoint: RelayCheckpoint? = nil
 
             recomputeConcurrencyPlan()
-            let withinConcurrencyCap = !config.masterEnabled || (totalBusyRuns <= concurrencyPlan.effectiveGlobalTarget)
+            let withinConcurrencyCap = !config.masterEnabled || (totalBusyRuns < concurrencyPlan.effectiveGlobalTarget)
 
             if config.autoRelayOnFailure && withinConcurrencyCap && relayHop < maxRelays && !result.cancelledByUser {
                 let wtCheckpoint = await AgentRunner.inspectWorktreeCheckpoint(worktreePath: worktreePath)
@@ -1827,13 +1832,6 @@ final class AppController: ObservableObject {
             break
         }
 
-        // Release pre-start block/claim locks now that the primary / relay chain has finished
-        inFlightReservedBlockIDs.remove(assignment.blockID)
-        if let prNum = assignment.prNumber {
-            inFlightReservedBlockIDs.remove("pr-\(prNum)")
-        }
-        inFlightClaimRunIDs.remove(masterRunID)
-
         // Optional Stage 2 blind second-reader pass for encoding runs (respects scale-down caps)
         recomputeConcurrencyPlan()
         if finalSucceeded,
@@ -1842,7 +1840,7 @@ final class AppController: ObservableObject {
            let readerProvider = finalPlan.secondReaderProvider {
             var readerCfg = config.providers[readerProvider] ?? ProviderConfig.defaultConfig(for: readerProvider)
             let readerCap = concurrencyPlan.providerTargets[readerProvider]?.effectiveTarget ?? readerCfg.maxConcurrentRuns
-            let globalOK = !config.masterEnabled || (totalBusyRuns <= concurrencyPlan.effectiveGlobalTarget)
+            let globalOK = !config.masterEnabled || (totalBusyRuns < concurrencyPlan.effectiveGlobalTarget)
             let readerActive = activeRuns.values.count { $0.provider == readerProvider }
             if globalOK && readerActive < readerCap {
                 if let readerModel = finalPlan.secondReaderModel, !readerModel.isEmpty {
@@ -1936,13 +1934,14 @@ final class AppController: ObservableObject {
         let isDraftLifecycleRun = (assignment.kind == .findingFix)
             || (assignment.kind == .prFeedback && assignment.reason.localizedCaseInsensitiveContains("close Draft PR"))
         if isDraftLifecycleRun, let prNum = assignment.prNumber {
-            if openPRs.first(where: { $0.number == prNum })?.isDraft == true {
+            if finalSucceeded && openPRs.first(where: { $0.number == prNum })?.isDraft == true {
                 recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(4 * 3600)
             } else {
                 recentDraftPromotionCooldown.removeValue(forKey: prNum)
             }
             invalidateSelectorCache()
         }
+        releaseReservations()
         if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
         } else if config.masterEnabled {
