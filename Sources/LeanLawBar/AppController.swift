@@ -58,6 +58,7 @@ final class AppController: ObservableObject {
     private var activeWorktreePathsByRun: [UUID: String] = [:]
     private var inFlightReservedBlockIDs: Set<String> = []
     private var inFlightClaimRunIDs: Set<UUID> = []
+    private var hasLoadedOpenPRsOnce = false
     private var checkpointRequestedRunIDs: Set<UUID> = []
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
     private var consecutiveFailures: [ProviderID: Int] = [:]
@@ -405,6 +406,7 @@ final class AppController: ObservableObject {
         }
         if gh.openPRsLoaded {
             self.openPRs = gh.openPRs
+            self.hasLoadedOpenPRsOnce = true
         }
         self.myMergedPRs = gh.myMergedPRs
         self.myClosedClaims = gh.myClosedClaims
@@ -1406,6 +1408,12 @@ final class AppController: ObservableObject {
         }
 
         await refreshGitHubIfStale(maxAgeSeconds: manualTrigger ? 0 : 15)
+        if githubLogin != nil && !hasLoadedOpenPRsOnce {
+            if manualTrigger {
+                lastErrorMessage = githubError ?? "Waiting for GitHub open PR list before starting workers."
+            }
+            return
+        }
         reloadMergedBlocks()
 
         let reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)

@@ -50,31 +50,40 @@ enum GitHubClient {
         let createdAt: String?
     }
 
-    private struct GHCommitItem: Decodable {
-        let committedDate: String?
-        let authoredDate: String?
-    }
-
     private struct GHPRItem: Decodable {
         let number: Int
         let title: String
-        let author: GHAuthor?
         let headRefName: String?
-        let body: String?
-        let reviewDecision: String?
-        let mergeable: String?
-        let mergeStateStatus: String?
-        let statusCheckRollup: [GHRollupItem]?
-        let updatedAt: String?
         let mergedAt: String?
         let url: String?
     }
 
-    private struct GHPRDetailItem: Decodable {
+    private struct GHRESTPRHead: Decodable {
+        let ref: String?
+    }
+
+    private struct GHRESTPRItem: Decodable {
+        let number: Int
+        let title: String
+        let user: GHAuthor?
+        let head: GHRESTPRHead?
+        let body: String?
+        let updated_at: String?
+        let html_url: String?
+    }
+
+    private struct GHPRStatusItem: Decodable {
+        let number: Int
+        let reviewDecision: String?
+        let mergeable: String?
+        let mergeStateStatus: String?
+        let statusCheckRollup: [GHRollupItem]?
+    }
+
+    private struct GHPRFeedbackItem: Decodable {
         let number: Int
         let comments: [GHCommentItem]?
         let reviews: [GHReviewItem]?
-        let commits: [GHCommitItem]?
     }
 
     static func fetchSnapshot(repoSlug: String = "richardsondx/lean-canadian-law") async -> GitHubSnapshot {
@@ -126,25 +135,43 @@ enum GitHubClient {
         async let openPRsTask = ShellHelper.run(
             executable: "gh",
             arguments: [
-                "pr", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
-                "--json", "number,title,author,headRefName,body,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,updatedAt,url"
+                "api", "--paginate", "--slurp",
+                "repos/\(repoSlug)/pulls?state=open&per_page=100"
             ],
-            timeoutSeconds: 15
+            timeoutSeconds: 20
         )
 
-        async let myPRDetailsTask: [Int: GHPRDetailItem] = {
+        async let myPRStatusTask: [Int: GHPRStatusItem] = {
             guard let login, !login.isEmpty else { return [:] }
             let res = await ShellHelper.run(
                 executable: "gh",
                 arguments: [
-                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "20",
-                    "--json", "number,comments,reviews,commits"
+                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "100",
+                    "--json", "number,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup"
                 ],
-                timeoutSeconds: 15
+                timeoutSeconds: 20
             )
             guard res.succeeded,
                   let data = res.stdout.data(using: .utf8),
-                  let decoded = try? JSONDecoder().decode([GHPRDetailItem].self, from: data) else {
+                  let decoded = try? JSONDecoder().decode([GHPRStatusItem].self, from: data) else {
+                return [:]
+            }
+            return Dictionary(uniqueKeysWithValues: decoded.map { ($0.number, $0) })
+        }()
+
+        async let myPRFeedbackTask: [Int: GHPRFeedbackItem] = {
+            guard let login, !login.isEmpty else { return [:] }
+            let res = await ShellHelper.run(
+                executable: "gh",
+                arguments: [
+                    "pr", "list", "-R", repoSlug, "--state", "open", "--author", login, "--limit", "100",
+                    "--json", "number,comments,reviews"
+                ],
+                timeoutSeconds: 20
+            )
+            guard res.succeeded,
+                  let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([GHPRFeedbackItem].self, from: data) else {
                 return [:]
             }
             return Dictionary(uniqueKeysWithValues: decoded.map { ($0.number, $0) })
@@ -206,7 +233,8 @@ enum GitHubClient {
         let hasFork = await forkTask
         let issuesRes = await openIssuesTask
         let prsRes = await openPRsTask
-        let myPRDetails = await myPRDetailsTask
+        let myPRStatus = await myPRStatusTask
+        let myPRFeedback = await myPRFeedbackTask
         let mergedPRs = await mergedPRsTask
         let closedClaims = await closedClaimsTask
 
@@ -276,60 +304,65 @@ enum GitHubClient {
 
         var prs: [GitHubPRInfo] = []
         var openPRsLoaded = false
-        if prsRes.succeeded, let data = prsRes.stdout.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([GHPRItem].self, from: data) {
-            openPRsLoaded = true
-            prs = decoded.map { item in
-                let failing = (item.statusCheckRollup ?? []).contains { check in
-                    let c = (check.conclusion ?? check.state ?? "").uppercased()
-                    return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
-                }
-                let hasConflicts = (item.mergeable?.uppercased() == "CONFLICTING")
-                    || (item.mergeStateStatus?.uppercased() == "DIRTY")
-                let authorLogin = item.author?.login ?? ""
-                let hasFeedback: Bool
-                if let detail = myPRDetails[item.number] {
-                    let commentEvents = (detail.comments ?? []).map { comment in
-                        PRFeedbackEvent(
-                            authorLogin: comment.author?.login ?? "",
-                            body: comment.body ?? "",
-                            date: UsageTelemetry.parseISO8601(comment.createdAt)
-                        )
+        if prsRes.succeeded, let data = prsRes.stdout.data(using: .utf8) {
+            let decodedREST: [GHRESTPRItem]?
+            if let pages = try? JSONDecoder().decode([[GHRESTPRItem]].self, from: data) {
+                decodedREST = pages.flatMap { $0 }
+            } else {
+                decodedREST = try? JSONDecoder().decode([GHRESTPRItem].self, from: data)
+            }
+            if let decoded = decodedREST {
+                openPRsLoaded = true
+                prs = decoded.map { item in
+                    let statusItem = myPRStatus[item.number]
+                    let failing = (statusItem?.statusCheckRollup ?? []).contains { check in
+                        let c = (check.conclusion ?? check.state ?? "").uppercased()
+                        return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
                     }
-                    let reviewEvents = (detail.reviews ?? []).map { review in
-                        PRFeedbackEvent(
-                            authorLogin: review.author?.login ?? "",
-                            body: review.body ?? "",
-                            date: UsageTelemetry.parseISO8601(review.submittedAt ?? review.createdAt),
-                            state: review.state
+                    let hasConflicts = (statusItem?.mergeable?.uppercased() == "CONFLICTING")
+                        || (statusItem?.mergeStateStatus?.uppercased() == "DIRTY")
+                    let authorLogin = item.user?.login ?? ""
+                    let hasFeedback: Bool
+                    if let fbItem = myPRFeedback[item.number] {
+                        let commentEvents = (fbItem.comments ?? []).map { comment in
+                            PRFeedbackEvent(
+                                authorLogin: comment.author?.login ?? "",
+                                body: comment.body ?? "",
+                                date: UsageTelemetry.parseISO8601(comment.createdAt)
+                            )
+                        }
+                        let reviewEvents = (fbItem.reviews ?? []).map { review in
+                            PRFeedbackEvent(
+                                authorLogin: review.author?.login ?? "",
+                                body: review.body ?? "",
+                                date: UsageTelemetry.parseISO8601(review.submittedAt ?? review.createdAt),
+                                state: review.state
+                            )
+                        }
+                        hasFeedback = GitHubPRInfo.evaluateUnaddressedFeedback(
+                            authorLogin: authorLogin,
+                            comments: commentEvents,
+                            reviews: reviewEvents,
+                            latestCommitDate: nil
                         )
+                    } else {
+                        hasFeedback = false
                     }
-                    let latestCommitDate = (detail.commits ?? []).compactMap { commit in
-                        UsageTelemetry.parseISO8601(commit.committedDate ?? commit.authoredDate)
-                    }.max()
-                    hasFeedback = GitHubPRInfo.evaluateUnaddressedFeedback(
+                    let refIssues = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(item.title)\n\(item.body ?? "")")
+                    return GitHubPRInfo(
+                        number: item.number,
+                        title: item.title,
                         authorLogin: authorLogin,
-                        comments: commentEvents,
-                        reviews: reviewEvents,
-                        latestCommitDate: latestCommitDate
+                        headRefName: item.head?.ref ?? "",
+                        reviewDecision: statusItem?.reviewDecision,
+                        hasFailingChecks: failing,
+                        hasMergeConflicts: hasConflicts,
+                        hasUnaddressedFeedback: hasFeedback,
+                        referencedIssueNumbers: refIssues,
+                        updatedAt: UsageTelemetry.parseISO8601(item.updated_at),
+                        url: item.html_url ?? ""
                     )
-                } else {
-                    hasFeedback = false
                 }
-                let refIssues = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(item.title)\n\(item.body ?? "")")
-                return GitHubPRInfo(
-                    number: item.number,
-                    title: item.title,
-                    authorLogin: authorLogin,
-                    headRefName: item.headRefName ?? "",
-                    reviewDecision: item.reviewDecision,
-                    hasFailingChecks: failing,
-                    hasMergeConflicts: hasConflicts,
-                    hasUnaddressedFeedback: hasFeedback,
-                    referencedIssueNumbers: refIssues,
-                    updatedAt: UsageTelemetry.parseISO8601(item.updatedAt),
-                    url: item.url ?? ""
-                )
             }
         }
 
