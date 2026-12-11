@@ -31,6 +31,9 @@ enum GitHubClient {
     }
 
     private struct GHRollupItem: Decodable {
+        let name: String?
+        let context: String?
+        let workflowName: String?
         let conclusion: String?
         let state: String?
         let status: String?
@@ -126,10 +129,10 @@ enum GitHubClient {
         async let openIssuesTask = ShellHelper.run(
             executable: "gh",
             arguments: [
-                "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "100",
+                "issue", "list", "-R", repoSlug, "--state", "open", "--limit", "300",
                 "--json", "number,title,author,comments,updatedAt,url"
             ],
-            timeoutSeconds: 15
+            timeoutSeconds: 25
         )
 
         async let openPRsTask = ShellHelper.run(
@@ -182,7 +185,7 @@ enum GitHubClient {
             let res = await ShellHelper.run(
                 executable: "gh",
                 arguments: [
-                    "pr", "list", "-R", repoSlug, "--author", login, "--state", "merged", "--limit", "50",
+                    "pr", "list", "-R", repoSlug, "--author", login, "--state", "merged", "--limit", "100",
                     "--json", "number,title,headRefName,mergedAt,url"
                 ],
                 timeoutSeconds: 15
@@ -315,10 +318,16 @@ enum GitHubClient {
                 openPRsLoaded = true
                 prs = decoded.map { item in
                     let statusItem = myPRStatus[item.number]
-                    let failing = (statusItem?.statusCheckRollup ?? []).contains { check in
-                        let c = (check.conclusion ?? check.state ?? "").uppercased()
-                        return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
+                    let checkResults = (statusItem?.statusCheckRollup ?? []).map { check in
+                        PRCheckResult(
+                            name: check.name ?? check.context,
+                            workflowName: check.workflowName,
+                            conclusion: check.conclusion,
+                            state: check.state,
+                            status: check.status
+                        )
                     }
+                    let failing = GitHubPRInfo.evaluateHasFailingChecks(checkResults)
                     let hasConflicts = (statusItem?.mergeable?.uppercased() == "CONFLICTING")
                         || (statusItem?.mergeStateStatus?.uppercased() == "DIRTY")
                     let authorLogin = item.user?.login ?? ""

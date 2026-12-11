@@ -980,4 +980,87 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.kind, .adversarialBilingual)
         XCTAssertEqual(pick?.blockID, "pilot-cc")
     }
+
+    func testEvaluateHasFailingChecksIgnoresSiteDataPublishFailures() {
+        let publishFailureOnly = [
+            PRCheckResult(name: "publish", workflowName: "Publish site data JSON", conclusion: "FAILURE"),
+            PRCheckResult(name: "build", workflowName: "lean", conclusion: "SUCCESS"),
+            PRCheckResult(name: "design-rules", workflowName: "Design rules (warn only)", conclusion: "SUCCESS"),
+            PRCheckResult(name: "generated-files", workflowName: "lean", conclusion: "SUCCESS")
+        ]
+        XCTAssertFalse(GitHubPRInfo.evaluateHasFailingChecks(publishFailureOnly))
+
+        let readmeStatusOnly = [
+            PRCheckResult(name: "readme-status", workflowName: "README status", conclusion: "FAILURE"),
+            PRCheckResult(name: "build", workflowName: "lean", conclusion: "SUCCESS")
+        ]
+        XCTAssertFalse(GitHubPRInfo.evaluateHasFailingChecks(readmeStatusOnly))
+
+        let realBuildFailure = [
+            PRCheckResult(name: "publish", workflowName: "Publish site data JSON", conclusion: "FAILURE"),
+            PRCheckResult(name: "build", workflowName: "lean", conclusion: "FAILURE")
+        ]
+        XCTAssertTrue(GitHubPRInfo.evaluateHasFailingChecks(realBuildFailure))
+
+        let generatedFilesError = [
+            PRCheckResult(name: "generated-files", workflowName: "lean", state: "ERROR")
+        ]
+        XCTAssertTrue(GitHubPRInfo.evaluateHasFailingChecks(generatedFilesError))
+
+        let unnamedCheckFailure = [
+            PRCheckResult(name: nil, workflowName: nil, conclusion: "FAILURE")
+        ]
+        XCTAssertTrue(GitHubPRInfo.evaluateHasFailingChecks(unnamedCheckFailure))
+    }
+
+    func testSummarizeFindingCommentsDetectsParagraphConfirmedAndIgnoresNotConfirmed() {
+        let confirmedBody = """
+        ## Gate 3 independent determination
+
+        **Confirmed for the section 257 failure mode.** C3 emitted no warning in either language on nine sampled GST/HST credit rules whose typed subtraction can return a negative amount.
+        """
+        let confirmedComment = PRFeedbackEvent(authorLogin: "cnghockey", body: confirmedBody)
+        let confirmedSummary = SiteFindingItem.summarizeFindingComments([confirmedComment])
+        XCTAssertTrue(confirmedSummary.hasDetermination)
+        XCTAssertTrue(confirmedSummary.isConfirmed)
+        XCTAssertEqual(confirmedSummary.determinationCommenters, ["cnghockey"])
+
+        let notConfirmedComment = PRFeedbackEvent(
+            authorLogin: "cnghockey",
+            body: "## Gate 3 independent determination\n\n**Not confirmed** — sample rows matched the statute.\n**Not reproduced.**"
+        )
+        let notConfirmedSummary = SiteFindingItem.summarizeFindingComments([notConfirmedComment])
+        XCTAssertTrue(notConfirmedSummary.hasDetermination)
+        XCTAssertFalse(notConfirmedSummary.isConfirmed)
+    }
+
+    func testSelectNextAssignmentDispatchesConfirmedFindingWithoutOpenFixPR() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let finding224 = SiteFindingItem(
+            id: "gh-224",
+            claimText: "tools/comparators.py check C3 misses section 257 nil floor",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 224,
+            hasExistingDetermination: true,
+            determinationCommenters: ["cnghockey"]
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding224]
+        )
+        XCTAssertEqual(pick?.kind, .findingFix)
+        XCTAssertEqual(pick?.findingIssueNumber, 224)
+        XCTAssertEqual(pick?.blockID, "gh-224")
+    }
 }

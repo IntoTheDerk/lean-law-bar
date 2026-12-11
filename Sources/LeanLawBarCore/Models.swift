@@ -812,7 +812,8 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 for family in detectModelFamilies(in: body) where !determinationFamilies.contains(family) {
                     determinationFamilies.append(family)
                 }
-                if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil {
+                if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil
+                    || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*confirmed\b"#, options: .regularExpression) != nil {
                     isConfirmed = true
                 }
             }
@@ -1966,6 +1967,28 @@ public struct PRFeedbackEvent: Codable, Equatable, Sendable {
     }
 }
 
+public struct PRCheckResult: Codable, Equatable, Sendable {
+    public var name: String?
+    public var workflowName: String?
+    public var conclusion: String?
+    public var state: String?
+    public var status: String?
+
+    public init(
+        name: String? = nil,
+        workflowName: String? = nil,
+        conclusion: String? = nil,
+        state: String? = nil,
+        status: String? = nil
+    ) {
+        self.name = name
+        self.workflowName = workflowName
+        self.conclusion = conclusion
+        self.state = state
+        self.status = status
+    }
+}
+
 public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var number: Int
     public var title: String
@@ -2104,6 +2127,28 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         }
 
         return true
+    }
+
+    public static func isNonCodeMaintenanceCheck(name: String?, workflowName: String?) -> Bool {
+        let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let w = (workflowName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if n == "publish" || w == "publish site data json" || w.contains("publish site data") {
+            return true
+        }
+        if n == "readme-status" || w == "readme status" {
+            return true
+        }
+        return false
+    }
+
+    public static func evaluateHasFailingChecks(_ checks: [PRCheckResult]) -> Bool {
+        checks.contains { check in
+            guard !isNonCodeMaintenanceCheck(name: check.name, workflowName: check.workflowName) else {
+                return false
+            }
+            let c = (check.conclusion ?? check.state ?? "").uppercased()
+            return c == "FAILURE" || c == "ERROR" || c == "TIMED_OUT" || c == "ACTION_REQUIRED"
+        }
     }
 }
 
