@@ -2131,4 +2131,112 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pickDet?.findingIssueNumber, 728)
         XCTAssertEqual(pickDet?.branchName, "finding/div-112-2-gh-728-gemini")
     }
+
+    func testRecentPRFeedbackCooldownPreventsSpinLoopWithoutBlockingOtherWork() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination]
+
+        let now = Date(timeIntervalSince1970: 1_800_010_000)
+        let recentSucceeded = RunLogEntry(
+            timestamp: now.addingTimeInterval(-30 * 60),
+            provider: .gemini,
+            assignmentKind: .prFeedback,
+            blockID: "eta-123-residential-complex",
+            succeeded: true,
+            durationSeconds: 15 * 60,
+            summary: "Resolved conflicts; upstream main CI broken",
+            logFilePath: "/tmp/test1.log"
+        )
+        let recentFailed = RunLogEntry(
+            timestamp: now.addingTimeInterval(-10 * 60),
+            provider: .gemini,
+            assignmentKind: .prFeedback,
+            blockID: "ita-13-29-particular-year",
+            succeeded: false,
+            durationSeconds: 300,
+            summary: "Timed out",
+            logFilePath: "/tmp/test2.log"
+        )
+        let nonFeedback = RunLogEntry(
+            timestamp: now.addingTimeInterval(-5 * 60),
+            provider: .gemini,
+            assignmentKind: .findingFix,
+            blockID: "ita-125-5",
+            succeeded: true,
+            durationSeconds: 200,
+            summary: "Opened fix PR",
+            logFilePath: "/tmp/test3.log"
+        )
+        let expiredSucceeded = RunLogEntry(
+            timestamp: now.addingTimeInterval(-3 * 3600),
+            provider: .gemini,
+            assignmentKind: .prFeedback,
+            blockID: "bia-discharge",
+            succeeded: true,
+            durationSeconds: 600,
+            summary: "Old maintenance",
+            logFilePath: "/tmp/test4.log"
+        )
+
+        let cooldownKeys = BlockSelector.recentPRFeedbackCooldownKeys(
+            from: [recentSucceeded, recentFailed, nonFeedback, expiredSucceeded],
+            now: now
+        )
+        XCTAssertEqual(cooldownKeys, ["prfb-eta-123-residential-complex"])
+
+        let pr218 = GitHubPRInfo(
+            number: 218,
+            title: "Fix ETA-123-RES-COMPLEX",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/eta-123-residential-complex",
+            isDraft: true,
+            hasFailingChecks: true
+        )
+        let pr429 = GitHubPRInfo(
+            number: 429,
+            title: "Fix ITA-13-29",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-13-29-particular-year",
+            isDraft: true,
+            hasMergeConflicts: true
+        )
+
+        let blocks = [
+            RulesBlock(id: "eta-123-residential-complex", title: "Residential complex", act: "Excise Tax Act", status: "done"),
+            RulesBlock(id: "ita-13-29-particular-year", title: "Particular year", act: "Income Tax Act", status: "done")
+        ]
+
+        let nextPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: blocks,
+            openClaims: [],
+            openPRs: [pr218, pr429],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: cooldownKeys
+        )
+        XCTAssertEqual(nextPick?.kind, .prFeedback)
+        XCTAssertEqual(nextPick?.prNumber, 429)
+
+        let matchingFinding = SiteFindingItem(
+            id: "eta-123-residential-complex",
+            claimText: "Verify ETA-123-RES-COMPLEX finding",
+            reporterGithub: "otheruser",
+            reporterFamily: "OpenAI",
+            status: "awaiting-validation",
+            issueNumber: 901
+        )
+        let findingPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: blocks,
+            openClaims: [],
+            openPRs: [pr218],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: cooldownKeys,
+            openFindings: [matchingFinding]
+        )
+        XCTAssertEqual(findingPick?.kind, .findingDetermination)
+        XCTAssertEqual(findingPick?.findingIssueNumber, 901)
+    }
 }

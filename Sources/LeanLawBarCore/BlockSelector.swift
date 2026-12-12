@@ -297,7 +297,11 @@ public enum BlockSelector {
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs where pr.needsAttention {
                 let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
-                if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
+                if reservedBlockIDs.contains(blockID)
+                    || reservedBlockIDs.contains("pr-\(pr.number)")
+                    || reservedBlockIDs.contains("prfb-\(blockID)") {
+                    continue
+                }
                 return WorkAssignment(
                     kind: .prFeedback,
                     blockID: blockID,
@@ -684,6 +688,22 @@ public enum BlockSelector {
             return base
         }
         return "\(base)-gh-\(numStr)"
+    }
+
+    public static func recentPRFeedbackCooldownKeys(
+        from history: [RunLogEntry],
+        now: Date = Date(),
+        cooldownSeconds: TimeInterval = 2 * 3600
+    ) -> Set<String> {
+        var keys = Set<String>()
+        for entry in history {
+            guard entry.assignmentKind == .prFeedback, entry.succeeded else { continue }
+            let completedAt = entry.timestamp.addingTimeInterval(max(0, entry.durationSeconds))
+            if now.timeIntervalSince(completedAt) < cooldownSeconds {
+                keys.insert("prfb-\(entry.blockID)")
+            }
+        }
+        return keys
     }
 
     private static func pickFindingWork(

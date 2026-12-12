@@ -1354,6 +1354,7 @@ final class AppController: ObservableObject {
         for issueNum in recentFindingAttemptCooldown.keys {
             reserved.insert("finding-\(issueNum)")
         }
+        reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
         var nextMap: [ProviderID: WorkAssignment] = [:]
         for provider in ProviderID.allCases {
             if let assignment = BlockSelector.selectNextAssignment(
@@ -1532,6 +1533,7 @@ final class AppController: ObservableObject {
         for issueNum in recentFindingAttemptCooldown.keys {
             reserved.insert("finding-\(issueNum)")
         }
+        reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
         let hasClaimInFlight = activeRuns.values.contains(where: {
             $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
         }) || !inFlightClaimRunIDs.isEmpty
@@ -1965,6 +1967,13 @@ final class AppController: ObservableObject {
         if isDraftLifecycleRun, let prNum = assignment.prNumber {
             if finalSucceeded && openPRs.first(where: { $0.number == prNum })?.isDraft == true {
                 recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(4 * 3600)
+            } else {
+                recentDraftPromotionCooldown.removeValue(forKey: prNum)
+            }
+            invalidateSelectorCache()
+        } else if assignment.kind == .prFeedback, let prNum = assignment.prNumber {
+            if finalSucceeded && openPRs.first(where: { $0.number == prNum })?.needsAttention == true {
+                recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(2 * 3600)
             } else {
                 recentDraftPromotionCooldown.removeValue(forKey: prNum)
             }
