@@ -674,6 +674,18 @@ public enum BlockSelector {
         return normalized.isEmpty ? "finding-\(finding.issueNumber ?? 0)" : normalized
     }
 
+    public static func findingBranchSlug(for finding: SiteFindingItem) -> String {
+        let base = findingSlug(for: finding)
+        guard let issueNumber = finding.issueNumber, issueNumber > 0 else {
+            return base
+        }
+        let numStr = "\(issueNumber)"
+        if base == "gh-\(numStr)" || base == "finding-\(numStr)" || base.hasSuffix("-gh-\(numStr)") {
+            return base
+        }
+        return "\(base)-gh-\(numStr)"
+    }
+
     private static func pickFindingWork(
         for provider: ProviderID,
         config: AppConfig,
@@ -692,7 +704,16 @@ public enum BlockSelector {
 
         let eligible = openFindings.filter { finding in
             let safeSlug = findingSlug(for: finding)
-            if reservedBlockIDs.contains(finding.id) || reservedBlockIDs.contains(safeSlug) { return false }
+            let branchSlug = findingBranchSlug(for: finding)
+            if reservedBlockIDs.contains(finding.id)
+                || reservedBlockIDs.contains(safeSlug)
+                || reservedBlockIDs.contains(branchSlug) {
+                return false
+            }
+            if let issueNum = finding.issueNumber,
+               reservedBlockIDs.contains("finding-\(issueNum)") || reservedBlockIDs.contains("gh-\(issueNum)") {
+                return false
+            }
             let jurSlug = finding.jurisdiction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let repoMatches = selectedRepos.contains(finding.repoFullName) || selectedSlugs.contains(jurSlug)
             guard repoMatches else { return false }
@@ -747,8 +768,9 @@ public enum BlockSelector {
 
         if let fixItem = eligible.first(where: { $0.status.lowercased() == "confirmed" }) {
             let safeSlug = findingSlug(for: fixItem)
+            let branchSlug = findingBranchSlug(for: fixItem)
             if let draftPR = openFixPR(forFinding: fixItem, openPRs: openPRs), draftPR.isDraft {
-                let branch = draftPR.headRefName.isEmpty ? "fix/\(safeSlug)-\(provider.rawValue)" : draftPR.headRefName
+                let branch = draftPR.headRefName.isEmpty ? "fix/\(branchSlug)-\(provider.rawValue)" : draftPR.headRefName
                 return WorkAssignment(
                     kind: .findingFix,
                     blockID: safeSlug,
@@ -768,7 +790,7 @@ public enum BlockSelector {
                 blockID: safeSlug,
                 blockTitle: "Fix \(fixItem.id): \(fixItem.claimText)",
                 reason: "Gate 4 confirmed finding — claim & prepare fix PR",
-                branchName: "fix/\(safeSlug)-\(provider.rawValue)",
+                branchName: "fix/\(branchSlug)-\(provider.rawValue)",
                 targetRepoSlug: fixItem.repoFullName,
                 briefURL: fixItem.briefUrl ?? "https://law.nshipyard.com/report.txt",
                 findingIssueNumber: fixItem.issueNumber,
@@ -778,6 +800,7 @@ public enum BlockSelector {
 
         if !fixesOnly, let reviewItem = eligible.first {
             let safeSlug = findingSlug(for: reviewItem)
+            let branchSlug = findingBranchSlug(for: reviewItem)
             let isDisputed = reviewItem.status.lowercased() == "not-reproduced"
             let reason = isDisputed
                 ? "Gate 3 third-family adjudication (\(provider.modelFamily)) — reporter pack vs Gate 3 disagreement"
@@ -787,7 +810,7 @@ public enum BlockSelector {
                 blockID: safeSlug,
                 blockTitle: "Determine \(reviewItem.id): \(reviewItem.claimText)",
                 reason: reason,
-                branchName: "finding/\(safeSlug)-\(provider.rawValue)",
+                branchName: "finding/\(branchSlug)-\(provider.rawValue)",
                 targetRepoSlug: reviewItem.repoFullName,
                 briefURL: reviewItem.briefUrl ?? "https://law.nshipyard.com/report.txt",
                 findingIssueNumber: reviewItem.issueNumber,

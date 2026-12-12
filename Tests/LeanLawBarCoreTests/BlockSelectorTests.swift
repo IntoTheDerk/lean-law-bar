@@ -2023,4 +2023,112 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertEqual(merged.map(\.issueNumber), [684])
     }
+
+    func testFindingBranchSlugIncludesIssueNumberWithoutDuplication() {
+        let f724 = SiteFindingItem(id: "DIV-112-2", claimText: "DIV-112-2.3", status: "confirmed", issueNumber: 724)
+        let f726 = SiteFindingItem(id: "DIV-112-2", claimText: "DIV-112-2.5", status: "confirmed", issueNumber: 726)
+        let f224 = SiteFindingItem(id: "gh-224", claimText: "Section 257", status: "confirmed", issueNumber: 224)
+        let f357 = SiteFindingItem(id: ".,/", claimText: "Punct only", status: "confirmed", issueNumber: 357)
+        let fNil = SiteFindingItem(id: "DIV-112-2", claimText: "No issue number", status: "confirmed", issueNumber: nil)
+
+        XCTAssertEqual(BlockSelector.findingBranchSlug(for: f724), "div-112-2-gh-724")
+        XCTAssertEqual(BlockSelector.findingBranchSlug(for: f726), "div-112-2-gh-726")
+        XCTAssertEqual(BlockSelector.findingBranchSlug(for: f224), "gh-224")
+        XCTAssertEqual(BlockSelector.findingBranchSlug(for: f357), "finding-357")
+        XCTAssertEqual(BlockSelector.findingBranchSlug(for: fNil), "div-112-2")
+    }
+
+    func testSharedFindingPrefixUsesDistinctBranchNamesAndIssueScopedReservation() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let f726 = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "DIV-112-2.5 conditions",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 726,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/726"
+        )
+        let f724 = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "DIV-112-2.3 conditions",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 724,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/724"
+        )
+        let f725 = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "DIV-112-2.03 conditions",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 725,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/725"
+        )
+        let pr813 = GitHubPRInfo(
+            number: 813,
+            title: "Fix DIV-112-2.5: populate conditions",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/div-112-2-gemini",
+            isDraft: false,
+            referencedIssueNumbers: [726],
+            primaryLinkedIssueNumbers: [726]
+        )
+
+        let pick724 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [pr813],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [f726, f724, f725]
+        )
+        XCTAssertEqual(pick724?.kind, .findingFix)
+        XCTAssertEqual(pick724?.findingIssueNumber, 724)
+        XCTAssertEqual(pick724?.branchName, "fix/div-112-2-gh-724-gemini")
+        XCTAssertNotEqual(pick724?.branchName, pr813.headRefName)
+
+        let pick725 = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [pr813],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: ["finding-724"],
+            openFindings: [f726, f724, f725]
+        )
+        XCTAssertEqual(pick725?.kind, .findingFix)
+        XCTAssertEqual(pick725?.findingIssueNumber, 725)
+        XCTAssertEqual(pick725?.branchName, "fix/div-112-2-gh-725-gemini")
+
+        let det728 = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "Determine DIV-112-2.9",
+            reporterGithub: "otheruser",
+            reporterFamily: "OpenAI",
+            status: "awaiting-validation",
+            issueNumber: 728,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/728"
+        )
+        let pickDet = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [det728]
+        )
+        XCTAssertEqual(pickDet?.kind, .findingDetermination)
+        XCTAssertEqual(pickDet?.findingIssueNumber, 728)
+        XCTAssertEqual(pickDet?.branchName, "finding/div-112-2-gh-728-gemini")
+    }
 }

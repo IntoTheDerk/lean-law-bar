@@ -73,6 +73,7 @@ final class AppController: ObservableObject {
     private var openIssuesComplete: Bool = false
     private var cachedGitHubOpenFindings: [SiteFindingItem] = []
     private var recentDraftPromotionCooldown: [Int: Date] = [:]
+    private var recentFindingAttemptCooldown: [Int: Date] = [:]
     private var selectorVersion: Int = 0
     private var cachedSelectorVersion: Int = -1
     private var cachedNextAssignments: [ProviderID: WorkAssignment] = [:]
@@ -1339,12 +1340,19 @@ final class AppController: ObservableObject {
         cachedSelectorVersion = selectorVersion
         let now = Date()
         recentDraftPromotionCooldown = recentDraftPromotionCooldown.filter { $0.value > now }
+        recentFindingAttemptCooldown = recentFindingAttemptCooldown.filter { $0.value > now }
         var reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
         for prNum in activeRuns.values.compactMap(\.assignment.prNumber) {
             reserved.insert("pr-\(prNum)")
         }
         for prNum in recentDraftPromotionCooldown.keys {
             reserved.insert("pr-\(prNum)")
+        }
+        for issueNum in activeRuns.values.compactMap(\.assignment.findingIssueNumber) {
+            reserved.insert("finding-\(issueNum)")
+        }
+        for issueNum in recentFindingAttemptCooldown.keys {
+            reserved.insert("finding-\(issueNum)")
         }
         var nextMap: [ProviderID: WorkAssignment] = [:]
         for provider in ProviderID.allCases {
@@ -1510,12 +1518,19 @@ final class AppController: ObservableObject {
 
         let now = Date()
         recentDraftPromotionCooldown = recentDraftPromotionCooldown.filter { $0.value > now }
+        recentFindingAttemptCooldown = recentFindingAttemptCooldown.filter { $0.value > now }
         var reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
         for prNum in activeRuns.values.compactMap(\.assignment.prNumber) {
             reserved.insert("pr-\(prNum)")
         }
         for prNum in recentDraftPromotionCooldown.keys {
             reserved.insert("pr-\(prNum)")
+        }
+        for issueNum in activeRuns.values.compactMap(\.assignment.findingIssueNumber) {
+            reserved.insert("finding-\(issueNum)")
+        }
+        for issueNum in recentFindingAttemptCooldown.keys {
+            reserved.insert("finding-\(issueNum)")
         }
         let hasClaimInFlight = activeRuns.values.contains(where: {
             $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
@@ -1556,6 +1571,9 @@ final class AppController: ObservableObject {
         if let prNum = assignment.prNumber {
             inFlightReservedBlockIDs.insert("pr-\(prNum)")
         }
+        if let issueNum = assignment.findingIssueNumber {
+            inFlightReservedBlockIDs.insert("finding-\(issueNum)")
+        }
         invalidateSelectorCache()
         let isClaimKind = assignment.kind == .claimAndEncode || assignment.kind == .activeClaim
         if isClaimKind {
@@ -1568,6 +1586,9 @@ final class AppController: ObservableObject {
             self.inFlightReservedBlockIDs.remove(assignment.blockID)
             if let prNum = assignment.prNumber {
                 self.inFlightReservedBlockIDs.remove("pr-\(prNum)")
+            }
+            if let issueNum = assignment.findingIssueNumber {
+                self.inFlightReservedBlockIDs.remove("finding-\(issueNum)")
             }
             self.inFlightClaimRunIDs.remove(masterRunID)
             self.invalidateSelectorCache()
@@ -1946,6 +1967,39 @@ final class AppController: ObservableObject {
                 recentDraftPromotionCooldown[prNum] = Date().addingTimeInterval(4 * 3600)
             } else {
                 recentDraftPromotionCooldown.removeValue(forKey: prNum)
+            }
+            invalidateSelectorCache()
+        }
+        if assignment.kind == .findingFix, assignment.prNumber == nil,
+           let issueNum = assignment.findingIssueNumber {
+            let hasOpenFixPRNow = openPRs.contains { pr in
+                let refLower = pr.headRefName.lowercased()
+                let titleLower = pr.title.lowercased()
+                let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
+                guard isFixPR else { return false }
+                return pr.primaryLinkedIssueNumbers.contains(issueNum)
+                    || pr.referencedIssueNumbers.contains(issueNum)
+            }
+            if finalSucceeded && !hasOpenFixPRNow {
+                recentFindingAttemptCooldown[issueNum] = Date().addingTimeInterval(2 * 3600)
+            } else {
+                recentFindingAttemptCooldown.removeValue(forKey: issueNum)
+            }
+            invalidateSelectorCache()
+        } else if assignment.kind == .findingDetermination,
+                  let issueNum = assignment.findingIssueNumber {
+            let loginLower = githubLogin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let stillNeedsDetermination = openFindings.first(where: { $0.issueNumber == issueNum }).map { item in
+                let st = item.status.lowercased()
+                let alreadyCommented = loginLower.map { login in
+                    item.determinationCommenters.contains(where: { $0.lowercased() == login })
+                } ?? false
+                return st != "confirmed" && !alreadyCommented
+            } ?? false
+            if finalSucceeded && stillNeedsDetermination {
+                recentFindingAttemptCooldown[issueNum] = Date().addingTimeInterval(2 * 3600)
+            } else {
+                recentFindingAttemptCooldown.removeValue(forKey: issueNum)
             }
             invalidateSelectorCache()
         }
