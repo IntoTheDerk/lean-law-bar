@@ -23,6 +23,10 @@ struct SettingsTabView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
 
+                        Text("Restricts background runs to your chosen hours; automatically enters Wrap-up 90m before the window ends.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
                         if policy.onlyRunDuringActiveHours {
                             HStack(spacing: 8) {
                                 Text("Window:")
@@ -89,6 +93,10 @@ struct SettingsTabView: View {
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
+
+                        Text("Temporarily raises the burn cap during the final hours before weekly reset so expiring quota isn't wasted. Turn off to strictly hold Reserve %.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
 
                         if policy.endOfWeekSweepEnabled {
                             HStack(spacing: 8) {
@@ -157,6 +165,10 @@ struct SettingsTabView: View {
                             .monospacedDigit()
                         }
 
+                        Text("Pauses new launches once short-term 5-hour quota reaches this % to avoid burst rate limits.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
                         HStack {
                             Text("Chain cooldown")
                                 .font(.system(size: 10.5))
@@ -180,6 +192,10 @@ struct SettingsTabView: View {
                             .frame(width: 90)
                         }
 
+                        Text("Minimum cooldown between sequential automated launches.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
                         HStack {
                             Text("Max run timeout")
                                 .font(.system(size: 10.5))
@@ -197,6 +213,10 @@ struct SettingsTabView: View {
                             .labelsHidden()
                             .frame(width: 90)
                         }
+
+                        Text("Hard per-worker time limit (automatically capped at 25 min during Wrap-up / Close-Out).")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
 
                         Toggle("Require AC power (pause on battery)", isOn: Binding(
                             get: { policy.requireACPower },
@@ -259,12 +279,20 @@ struct SettingsTabView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
 
+                        Text("Scales workers up when well behind weekly pace, and tapers to 1 worker in Conserve / Wrap-up runway.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
                         Toggle("Host resource guard (auto-throttle workers above budget)", isOn: Binding(
                             get: { controller.config.hostLoadGuardEnabled },
                             set: { val in controller.updateConfig { $0.hostLoadGuardEnabled = val } }
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(BrandTheme.ink)
+
+                        Text("Throttles excess workers gracefully if Mac CPU or RAM exceeds the limits below.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
 
                         HStack {
                             Text("Max CPU budget")
@@ -544,12 +572,24 @@ struct SettingsTabView: View {
                                     .monospacedDigit()
                                     Spacer()
                                 }
+                                Text("Reserve % stays unburned during normal pacing (e.g. 20% caps normal runs at 80% unless End-of-week sweep is enabled).")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(BrandTheme.inkSoft)
                             }
                             if provider != ProviderID.allCases.last {
                                 Rectangle().fill(BrandTheme.line).frame(height: 1)
                             }
                         }
                     }
+                }
+
+                BrandCard("Modes & Terms Guide", padding: 11) {
+                    DisclosureGroup("What Modes & Settings Mean") {
+                        ModesGlossaryView()
+                            .padding(.top, 6)
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(BrandTheme.ink)
                 }
 
                 BrandCard("Recent Runs", padding: 11) {

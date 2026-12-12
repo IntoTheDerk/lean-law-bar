@@ -345,4 +345,96 @@ final class PaceEngineTests: XCTestCase {
         let dOverride = PaceEngine.evaluate(masterEnabled: true, providerConfig: overrideCfg, usage: wrapSnap, now: now, policy: policy)
         XCTAssertEqual(dOverride.runwayMode, .normal)
     }
+
+    func testCloseOutRequestedForcesWrapUpAndBypassesPaceAndActiveHoursWhileRespectingCaps() {
+        let now = UsageTelemetry.parseISO8601("2026-12-10T21:00:00Z")! // 14:00 MST (outside 22-08 night window)
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        var cfg = ProviderConfig.defaultConfig(for: .gemini)
+        cfg.reserveHeadroomPct = 20 // 80% weekly reserve cap
+        let nightPolicy = AutoDragPolicy.forPreset(.nightOwl)
+
+        // 1. Ahead of weekly pace (60% vs 45%) and outside active hours -> closeOutRequested allows + forces .wrapUp
+        let aheadSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 60,
+            elapsedPct: 45,
+            resetsAt: now.addingTimeInterval(72 * 3600),
+            fiveHourBurnPct: 25,
+            source: .liveServerQuota,
+            detailLine: "ahead"
+        )
+        let dClose = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: aheadSnap,
+            now: now,
+            policy: nightPolicy,
+            timeZone: tz,
+            closeOutRequested: true
+        )
+        XCTAssertTrue(dClose.canRun)
+        XCTAssertEqual(dClose.runwayMode, .wrapUp)
+        XCTAssertEqual(dClose.runwayReason, "manual close-out")
+
+        // 2. Above reserve cap (82% vs 80%) -> still blocked even with closeOutRequested
+        let overCapSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 82,
+            elapsedPct: 90,
+            resetsAt: now.addingTimeInterval(48 * 3600),
+            fiveHourBurnPct: 10,
+            source: .liveServerQuota,
+            detailLine: "cap"
+        )
+        let dOverCap = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: overCapSnap,
+            now: now,
+            policy: nightPolicy,
+            timeZone: tz,
+            closeOutRequested: true
+        )
+        XCTAssertFalse(dOverCap.canRun)
+        XCTAssertEqual(dOverCap.reason, .reserveCapReached)
+
+        // 3. 5h window hot (92% >= 85% guard) -> still blocked even with closeOutRequested
+        let hot5hSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 40,
+            elapsedPct: 50,
+            resetsAt: now.addingTimeInterval(48 * 3600),
+            fiveHourBurnPct: 92,
+            source: .liveServerQuota,
+            detailLine: "hot"
+        )
+        let dHot = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: hot5hSnap,
+            now: now,
+            policy: nightPolicy,
+            timeZone: tz,
+            closeOutRequested: true
+        )
+        XCTAssertFalse(dHot.canRun)
+        XCTAssertEqual(dHot.reason, .fiveHourWindowHot)
+
+        // 4. Override active + closeOutRequested -> runs in .wrapUp ("manual close-out")
+        var overrideCfg = cfg
+        overrideCfg.overrideState = .permanent
+        let dOverride = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: overrideCfg,
+            usage: overCapSnap,
+            now: now,
+            policy: nightPolicy,
+            timeZone: tz,
+            closeOutRequested: true
+        )
+        XCTAssertTrue(dOverride.canRun)
+        XCTAssertEqual(dOverride.reason, .overrideActive)
+        XCTAssertEqual(dOverride.runwayMode, .wrapUp)
+        XCTAssertEqual(dOverride.runwayReason, "manual close-out")
+    }
 }

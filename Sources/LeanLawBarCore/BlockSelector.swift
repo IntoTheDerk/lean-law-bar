@@ -756,6 +756,168 @@ public enum BlockSelector {
         return keys
     }
 
+    public struct CloseOutSummary: Equatable, Sendable {
+        public var actionableReadyPRs: Int
+        public var humanFeedbackPRs: Int
+        public var promotableDraftPRs: Int
+        public var orphanedDraftPRs: Int
+        public var activeClaims: Int
+
+        public init(
+            actionableReadyPRs: Int = 0,
+            humanFeedbackPRs: Int = 0,
+            promotableDraftPRs: Int = 0,
+            orphanedDraftPRs: Int = 0,
+            activeClaims: Int = 0
+        ) {
+            self.actionableReadyPRs = actionableReadyPRs
+            self.humanFeedbackPRs = humanFeedbackPRs
+            self.promotableDraftPRs = promotableDraftPRs
+            self.orphanedDraftPRs = orphanedDraftPRs
+            self.activeClaims = activeClaims
+        }
+
+        public var totalItems: Int {
+            actionableReadyPRs + humanFeedbackPRs + promotableDraftPRs + orphanedDraftPRs + activeClaims
+        }
+
+        public var compactLabel: String {
+            var parts: [String] = []
+            if actionableReadyPRs > 0 {
+                parts.append(actionableReadyPRs == 1 ? "1 Ready PR" : "\(actionableReadyPRs) Ready PRs")
+            }
+            if humanFeedbackPRs > 0 {
+                parts.append(humanFeedbackPRs == 1 ? "1 Feedback PR" : "\(humanFeedbackPRs) Feedback PRs")
+            }
+            if promotableDraftPRs > 0 {
+                parts.append(promotableDraftPRs == 1 ? "1 Draft Promotion" : "\(promotableDraftPRs) Draft Promotions")
+            }
+            if orphanedDraftPRs > 0 {
+                parts.append(orphanedDraftPRs == 1 ? "1 Orphan Draft" : "\(orphanedDraftPRs) Orphan Drafts")
+            }
+            if activeClaims > 0 {
+                parts.append(activeClaims == 1 ? "1 Claim" : "\(activeClaims) Claims")
+            }
+            return parts.isEmpty ? "Nothing hanging" : parts.joined(separator: " · ")
+        }
+    }
+
+    public static func summarizeCloseOutItems(
+        config: AppConfig,
+        blocks: [RulesBlock],
+        openClaims: [GitHubClaimInfo],
+        openPRs: [GitHubPRInfo],
+        githubUser: String?,
+        reservedBlockIDs: Set<String> = [],
+        openFindings: [SiteFindingItem] = [],
+        openIssueNumbers: Set<Int> = [],
+        openIssuesComplete: Bool = false
+    ) -> CloseOutSummary {
+        guard let userLower = githubUser?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !userLower.isEmpty else {
+            return CloseOutSummary()
+        }
+
+        let modes = Set(config.enabledWorkModes)
+        let sortedBlockIDs = blocks.map(\.id).sorted { $0.count > $1.count }
+        let openPRInferredBlockIDs = Dictionary(
+            openPRs.compactMap { pr -> (Int, String)? in
+                guard let id = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, sortedBlockIDs: sortedBlockIDs) else {
+                    return nil
+                }
+                return (pr.number, id)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let myOpenPRs = openPRs.filter { $0.authorLogin.lowercased() == userLower }
+        var seenPRNumbers = Set<Int>()
+        var readyCount = 0
+        var feedbackCount = 0
+        var orphanCount = 0
+        var promoteCount = 0
+        var claimCount = 0
+
+        if modes.contains(.prFeedbackAndClaims) {
+            for pr in myOpenPRs where pr.needsAttention {
+                let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
+                if reservedBlockIDs.contains(blockID)
+                    || reservedBlockIDs.contains("pr-\(pr.number)")
+                    || reservedBlockIDs.contains("prfb-\(blockID)") {
+                    continue
+                }
+                let isHumanFeedback = pr.hasUnaddressedFeedback || pr.reviewDecision?.uppercased() == "CHANGES_REQUESTED"
+                if !pr.isDraft {
+                    readyCount += 1
+                    seenPRNumbers.insert(pr.number)
+                } else if isHumanFeedback {
+                    feedbackCount += 1
+                    seenPRNumbers.insert(pr.number)
+                }
+            }
+
+            for pr in myOpenPRs where pr.isDraft && !seenPRNumbers.contains(pr.number) {
+                if orphanedDraftCleanupReason(
+                    for: pr,
+                    openFindings: openFindings,
+                    openIssueNumbers: openIssueNumbers,
+                    openIssuesComplete: openIssuesComplete
+                ) != nil {
+                    let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
+                    if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("pr-\(pr.number)") { continue }
+                    orphanCount += 1
+                    seenPRNumbers.insert(pr.number)
+                }
+            }
+
+            for claim in openClaims where claim.authorLogin.lowercased() == userLower {
+                guard let blockID = claim.blockID else { continue }
+                if reservedBlockIDs.contains(blockID) { continue }
+                if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { continue }
+                if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
+                claimCount += 1
+            }
+        }
+
+        if modes.contains(.findingDetermination), !config.steeringProfile.openDraftPRsOnly {
+            let selectedSlugs = Set(config.selectedJurisdictions.map(\.siteSlug))
+            let selectedRepos = Set(config.selectedJurisdictions.map(\.repoSlug))
+            for finding in openFindings where finding.status.lowercased() == "confirmed" {
+                let safeSlug = findingSlug(for: finding)
+                let branchSlug = findingBranchSlug(for: finding)
+                if reservedBlockIDs.contains(finding.id)
+                    || reservedBlockIDs.contains(safeSlug)
+                    || reservedBlockIDs.contains(branchSlug) {
+                    continue
+                }
+                if let issueNum = finding.issueNumber,
+                   reservedBlockIDs.contains("finding-\(issueNum)") || reservedBlockIDs.contains("gh-\(issueNum)") {
+                    continue
+                }
+                let jurSlug = finding.jurisdiction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard selectedRepos.contains(finding.repoFullName) || selectedSlugs.contains(jurSlug) else { continue }
+                guard let draftPR = openFixPR(forFinding: finding, openPRs: openPRs),
+                      draftPR.isDraft,
+                      draftPR.authorLogin.lowercased() == userLower,
+                      !reservedBlockIDs.contains("pr-\(draftPR.number)"),
+                      !seenPRNumbers.contains(draftPR.number),
+                      allPrimaryFindingsConfirmed(for: draftPR, openFindings: openFindings) else {
+                    continue
+                }
+                promoteCount += 1
+                seenPRNumbers.insert(draftPR.number)
+            }
+        }
+
+        return CloseOutSummary(
+            actionableReadyPRs: readyCount,
+            humanFeedbackPRs: feedbackCount,
+            promotableDraftPRs: promoteCount,
+            orphanedDraftPRs: orphanCount,
+            activeClaims: claimCount
+        )
+    }
+
     private static func pickFindingWork(
         for provider: ProviderID,
         config: AppConfig,

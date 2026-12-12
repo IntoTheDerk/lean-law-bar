@@ -331,16 +331,41 @@ struct PopoverView: View {
     private var statusBannerSection: some View {
         let conflicts = controller.hubAudit.activeConflicts
         let hasBanners = controller.shouldShowUpdateBanner
+            || controller.isCloseOutModeActive
             || !conflicts.isEmpty
             || controller.hubTakeoverNotice != nil
             || controller.lastErrorMessage != nil
-            || !controller.myOpenClaims.isEmpty
-            || !controller.myOpenPRs.isEmpty
 
         if hasBanners {
             VStack(spacing: 7) {
                 if controller.shouldShowUpdateBanner {
                     updateBannerView
+                }
+
+                if controller.isCloseOutModeActive {
+                    let closeSummary = controller.closeOutSummary
+                    AccentBannerCard(accentColor: BrandTheme.amberFill) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundStyle(BrandTheme.amberText)
+                                .font(.system(size: 12))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Close-Out Mode Active (1 worker · 25m cap)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(BrandTheme.ink)
+                                Text(closeSummary.compactLabel)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                            Button("Cancel") {
+                                controller.cancelCloseOut()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                 }
 
                 if !conflicts.isEmpty {
@@ -407,104 +432,6 @@ struct PopoverView: View {
                             .buttonStyle(.borderless)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(BrandTheme.inkSoft)
-                        }
-                    }
-                }
-
-                ForEach(controller.myOpenClaims) { claim in
-                    let hrs = claim.hoursRemainingInLease()
-                    let urgent = (hrs ?? 48.0) < 18.0
-                    let slug = claim.blockID ?? claim.title
-
-                    AccentBannerCard(accentColor: urgent ? BrandTheme.amberFill : BrandTheme.crimson) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ViewThatFits(in: .horizontal) {
-                                // Wide single-line claim title + badge + action
-                                HStack(alignment: .center, spacing: 6) {
-                                    Text("Claim #\(claim.number): ")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(BrandTheme.ink)
-                                    + Text(slug)
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundColor(BrandTheme.ink)
-
-                                    if let hrs {
-                                        leasePill(hours: hrs, urgent: urgent)
-                                    }
-                                    Spacer(minLength: 4)
-                                    if !claim.url.isEmpty {
-                                        claimOpenButton(url: claim.url)
-                                    }
-                                }
-
-                                // Narrow (<400px) wrapped claim layout
-                                VStack(alignment: .leading, spacing: 5) {
-                                    HStack(alignment: .top, spacing: 0) {
-                                        (
-                                            Text("Claim #\(claim.number): ")
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundColor(BrandTheme.ink)
-                                            + Text(slug)
-                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                                .foregroundColor(BrandTheme.ink)
-                                        )
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        Spacer(minLength: 0)
-                                    }
-                                    HStack(spacing: 6) {
-                                        if let hrs {
-                                            leasePill(hours: hrs, urgent: urgent)
-                                        }
-                                        Spacer()
-                                        if !claim.url.isEmpty {
-                                            claimOpenButton(url: claim.url)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text("48h inactivity lease — prioritized automatically before new claims")
-                                .font(.system(size: 10))
-                                .foregroundStyle(BrandTheme.inkSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-
-                if !controller.myOpenPRs.isEmpty {
-                    let urgentPR = controller.myOpenPRs.first(where: { $0.needsAttention })
-                    let isCrimson = urgentPR.map { $0.hasFailingChecks || $0.hasMergeConflicts } ?? false
-                    let accent = urgentPR != nil ? (isCrimson ? BrandTheme.crimson : BrandTheme.amberFill) : BrandTheme.overrideBlue
-                    AccentBannerCard(accentColor: accent) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.triangle.pull")
-                                .foregroundStyle(accent)
-                                .font(.system(size: 12))
-                            Text("\(controller.myOpenPRs.count) open PR(s) in richardsondx/lean-canadian-law")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(BrandTheme.ink)
-                                .lineLimit(1)
-                            if let urgentPR {
-                                BrandPill(
-                                    text: urgentPR.statusBadgeText,
-                                    foreground: isCrimson ? BrandTheme.crimsonBadgeText : BrandTheme.amberText,
-                                    background: isCrimson ? BrandTheme.crimsonFaint : BrandTheme.amberBg,
-                                    border: accent.opacity(0.32)
-                                )
-                            } else {
-                                BrandPill(
-                                    text: "Awaiting Review",
-                                    foreground: BrandTheme.overrideBlue,
-                                    background: BrandTheme.overrideBlue.opacity(0.14),
-                                    border: BrandTheme.overrideBlue.opacity(0.28)
-                                )
-                            }
-                            Spacer(minLength: 4)
-                            if let url = (urgentPR ?? controller.myOpenPRs.first)?.url, !url.isEmpty {
-                                Button("View") { controller.openURL(url) }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                            }
                         }
                     }
                 }
@@ -632,21 +559,6 @@ struct PopoverView: View {
             EmptyView()
         }
     }
-
-    private func leasePill(hours: Double, urgent: Bool) -> some View {
-        BrandPill(
-            text: String(format: "%.0fh left", hours),
-            foreground: urgent ? BrandTheme.amberText : BrandTheme.crimsonBadgeText,
-            background: urgent ? BrandTheme.amberBg : BrandTheme.crimsonFaint,
-            border: (urgent ? BrandTheme.amberFill : BrandTheme.crimson).opacity(0.28)
-        )
-    }
-
-    private func claimOpenButton(url: String) -> some View {
-        Button("Open") { controller.openURL(url) }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-    }
 }
 
 private struct HeaderUtilityButton: View {
@@ -721,6 +633,196 @@ private struct AccentBannerCard<Content: View>: View {
     }
 }
 
+private struct OpenClaimsAndPRsSection: View {
+    @ObservedObject var controller: AppController
+    @State private var showAllClaims = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !controller.myOpenPRs.isEmpty {
+                let openPRs = controller.myOpenPRs
+                let readyCount = openPRs.filter { !$0.isDraft }.count
+                let draftCount = openPRs.filter(\.isDraft).count
+                let urgentPR = openPRs.first(where: { $0.needsAttention })
+                let isCrimson = urgentPR.map { $0.hasFailingChecks || $0.hasMergeConflicts } ?? false
+                let accent = urgentPR != nil ? (isCrimson ? BrandTheme.crimson : BrandTheme.amberFill) : BrandTheme.overrideBlue
+                AccentBannerCard(accentColor: accent) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.pull")
+                                .foregroundStyle(accent)
+                                .font(.system(size: 12))
+                            Text("\(openPRs.count) open PRs · \(readyCount) ready · \(draftCount) draft")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(BrandTheme.ink)
+                                .lineLimit(1)
+                            if let urgentPR {
+                                BrandPill(
+                                    text: urgentPR.statusBadgeText,
+                                    foreground: isCrimson ? BrandTheme.crimsonBadgeText : BrandTheme.amberText,
+                                    background: isCrimson ? BrandTheme.crimsonFaint : BrandTheme.amberBg,
+                                    border: accent.opacity(0.32)
+                                )
+                            } else {
+                                BrandPill(
+                                    text: "Awaiting Review",
+                                    foreground: BrandTheme.overrideBlue,
+                                    background: BrandTheme.overrideBlue.opacity(0.14),
+                                    border: BrandTheme.overrideBlue.opacity(0.28)
+                                )
+                            }
+                            Spacer(minLength: 4)
+                            if let url = (urgentPR ?? openPRs.first)?.url, !url.isEmpty {
+                                Button("View") { controller.openURL(url) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.pull")
+                                    .foregroundStyle(accent)
+                                    .font(.system(size: 12))
+                                Text("\(openPRs.count) open PRs · \(readyCount) ready · \(draftCount) draft")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(BrandTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack(spacing: 6) {
+                                if let urgentPR {
+                                    BrandPill(
+                                        text: urgentPR.statusBadgeText,
+                                        foreground: isCrimson ? BrandTheme.crimsonBadgeText : BrandTheme.amberText,
+                                        background: isCrimson ? BrandTheme.crimsonFaint : BrandTheme.amberBg,
+                                        border: accent.opacity(0.32)
+                                    )
+                                }
+                                Spacer()
+                                if let url = (urgentPR ?? openPRs.first)?.url, !url.isEmpty {
+                                    Button("View") { controller.openURL(url) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !controller.myOpenClaims.isEmpty {
+                let sortedClaims = controller.myOpenClaims.sorted {
+                    ($0.hoursRemainingInLease() ?? 48.0) < ($1.hoursRemainingInLease() ?? 48.0)
+                }
+                let visibleClaims = showAllClaims ? sortedClaims : Array(sortedClaims.prefix(2))
+                BrandCard(padding: 10) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BrandTheme.crimson)
+                            Text("Open Claims (\(sortedClaims.count))")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+                            Spacer()
+                            if sortedClaims.count > 2 {
+                                Button(showAllClaims ? "Show fewer" : "Show all \(sortedClaims.count)") {
+                                    showAllClaims.toggle()
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.crimsonBadgeText)
+                            }
+                        }
+
+                        Text("48h inactivity lease — prioritized automatically before new claims")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
+                        ForEach(visibleClaims) { claim in
+                            let hrs = claim.hoursRemainingInLease()
+                            let urgent = (hrs ?? 48.0) < 18.0
+                            let slug = claim.blockID ?? claim.title
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(urgent ? BrandTheme.amberFill : BrandTheme.crimson)
+                                    .frame(width: 6, height: 6)
+                                Text("#\(claim.number)")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(BrandTheme.inkSoft)
+                                Text(slug)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(BrandTheme.ink)
+                                    .lineLimit(1)
+                                if claim.isAwaitingSteward {
+                                    BrandPill(
+                                        text: "Steward pause",
+                                        foreground: BrandTheme.inkSoft,
+                                        background: BrandTheme.surfaceStrong,
+                                        border: BrandTheme.line
+                                    )
+                                }
+                                Spacer(minLength: 4)
+                                if let hrs {
+                                    BrandPill(
+                                        text: String(format: "%.0fh left", hrs),
+                                        foreground: urgent ? BrandTheme.amberText : BrandTheme.crimsonBadgeText,
+                                        background: urgent ? BrandTheme.amberBg : BrandTheme.crimsonFaint,
+                                        border: (urgent ? BrandTheme.amberFill : BrandTheme.crimson).opacity(0.28)
+                                    )
+                                }
+                                if !claim.url.isEmpty {
+                                    Button("Open") { controller.openURL(claim.url) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(BrandTheme.line, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ModesGlossaryView: View {
+    private let items: [(term: String, detail: String)] = [
+        ("Under / Ahead of pace", "Auto-runs when weekly burn % is at or below elapsed week %; pauses when ahead unless Overridden."),
+        ("Reserve %", "Weekly quota buffer kept unburned during normal pacing (e.g. 20% reserve caps normal runs at 80%)."),
+        ("End-of-week sweep", "In the final hours before weekly reset, raises the burn cap (e.g. 90%) so unused quota does not expire wasted. Turn off in Settings to hold Reserve % strictly."),
+        ("5h window guard", "Pauses new launches if short-term 5-hour usage hits the guard %, preventing burst lockouts."),
+        ("Runway (Normal → Conserve → Wrap-up)", "Automatically tapers to 1 worker and skips new claims/audits as quota, pace, schedule, or weekly reset approaches."),
+        ("Close Out", "Runs 1 worker (25m cap) to finish hanging Ready PRs, Steward feedback, confirmed Draft promotions, orphaned Drafts, and active Claims, then pauses automatically."),
+        ("Override", "Temporarily bypasses weekly pace & reserve caps for the chosen window (always stops on free/expired plans)."),
+        ("Open Claims (48h lease)", "Claimed unsubmitted blocks expire after 48h of inactivity and are prioritized before starting new claims."),
+        ("Gate 3 / Gate 4 / Judge", "Cross-family checks: independent finding verification (Gate 3), confirmed fix/promotion (Gate 4), or blind second reading.")
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(items, id: \.term) { item in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.term)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(BrandTheme.ink)
+                    Text(item.detail)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
 private struct OverviewTabView: View {
     @ObservedObject var controller: AppController
     let initialExpandedProvider: ProviderID?
@@ -739,6 +841,10 @@ private struct OverviewTabView: View {
                             }
                         }
                     }
+                }
+
+                if !controller.myOpenClaims.isEmpty || !controller.myOpenPRs.isEmpty {
+                    OpenClaimsAndPRsSection(controller: controller)
                 }
 
                 ForEach(ProviderID.allCases) { provider in
@@ -837,10 +943,12 @@ private struct AutoDragAndActivityCard: View {
     @ObservedObject var controller: AppController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let onOpenActivity: () -> Void
+    @State private var showModesGuide = false
 
     var body: some View {
         let policy = controller.config.autoDragPolicy
         let summary = controller.activitySummary
+        let closeSummary = controller.closeOutSummary
         let reservePct = Int(round(controller.config.providers.values.first?.reserveHeadroomPct ?? 15))
         let metricsText =
             "In Progress: \(summary.inProgressCount) · Merged: \(summary.mergedPRCount) · Runs: \(summary.successfulLocalRuns)"
@@ -919,6 +1027,27 @@ private struct AutoDragAndActivityCard: View {
 
                 liveConcurrencyRow
 
+                closeOutActionRow(closeSummary: closeSummary)
+
+                if showModesGuide {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("What These Modes Mean")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BrandTheme.ink)
+                            Spacer()
+                            Button("Hide") { showModesGuide = false }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                        }
+                        ModesGlossaryView()
+                    }
+                    .padding(8)
+                    .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(BrandTheme.line, lineWidth: 1))
+                }
+
                 if let idleMsg = controller.idleStatusExplanation {
                     HStack(spacing: 5) {
                         Image(systemName: controller.concurrencyPlan.hostThrottled ? "gauge.with.dots.needle.67percent" : "clock")
@@ -976,6 +1105,75 @@ private struct AutoDragAndActivityCard: View {
                 .accessibilityLabel("\(metricsText). Open Activity tab.")
             }
         }
+    }
+
+    private func closeOutActionRow(closeSummary: BlockSelector.CloseOutSummary) -> some View {
+        let isClosing = controller.isCloseOutModeActive
+        let buttonTitle = isClosing
+            ? "Cancel Close-Out"
+            : (closeSummary.totalItems > 0 ? "Close Out (\(closeSummary.totalItems))" : "Close Out")
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                closeOutButton(title: buttonTitle, isClosing: isClosing, disabled: !isClosing && closeSummary.totalItems == 0)
+                Text(closeSummary.compactLabel)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(closeSummary.totalItems > 0 ? BrandTheme.ink : BrandTheme.inkSoft)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                modesGuideButton
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    closeOutButton(title: buttonTitle, isClosing: isClosing, disabled: !isClosing && closeSummary.totalItems == 0)
+                    Spacer()
+                    modesGuideButton
+                }
+                Text(closeSummary.compactLabel)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(closeSummary.totalItems > 0 ? BrandTheme.ink : BrandTheme.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func closeOutButton(title: String, isClosing: Bool, disabled: Bool) -> some View {
+        Button {
+            if isClosing {
+                controller.cancelCloseOut()
+            } else {
+                controller.startCloseOut()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isClosing ? "stop.circle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(isClosing ? BrandTheme.amberFill : BrandTheme.crimsonFill)
+        .controlSize(.mini)
+        .disabled(disabled)
+        .help("Finish hanging Ready PRs, Steward feedback, confirmed Draft promotions, orphaned Drafts, and open Claims with 1 worker (25m cap), then pause cleanly.")
+    }
+
+    private var modesGuideButton: some View {
+        Button {
+            showModesGuide.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: showModesGuide ? "info.circle.fill" : "info.circle")
+                    .font(.system(size: 10, weight: .medium))
+                Text("Modes")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(showModesGuide ? BrandTheme.crimsonBadgeText : BrandTheme.inkSoft)
+        }
+        .buttonStyle(.borderless)
+        .help("Explain Auto-Drag, End-of-Week Sweep, Runway modes, Close Out, and Claims")
     }
 
     private var liveConcurrencyRow: some View {

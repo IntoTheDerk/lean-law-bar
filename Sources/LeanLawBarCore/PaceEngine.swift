@@ -207,7 +207,8 @@ public enum PaceEngine {
         policy: AutoDragPolicy = AutoDragPolicy.forPreset(.steadyPace),
         timeZone: TimeZone = .current,
         onACPower: Bool = true,
-        inFailureBackoff: Bool = false
+        inFailureBackoff: Bool = false,
+        closeOutRequested: Bool = false
     ) -> PaceDecision {
         let reserveCap = max(0.0, 100.0 - providerConfig.reserveHeadroomPct)
         let delta = ((usage.burnPct - usage.elapsedPct) * 100.0).rounded() / 100.0
@@ -269,7 +270,9 @@ public enum PaceEngine {
                 elapsedPct: usage.elapsedPct,
                 deltaPct: delta,
                 reserveCapPct: reserveCap,
-                overrideActive: true
+                overrideActive: true,
+                runwayMode: closeOutRequested ? .wrapUp : .normal,
+                runwayReason: closeOutRequested ? "manual close-out" : nil
             )
         }
 
@@ -285,7 +288,7 @@ public enum PaceEngine {
             )
         }
 
-        if policy.onlyRunDuringActiveHours && !isWithinActiveWindow(policy: policy, timeZone: timeZone, now: now) {
+        if !closeOutRequested && policy.onlyRunDuringActiveHours && !isWithinActiveWindow(policy: policy, timeZone: timeZone, now: now) {
             return PaceDecision(
                 canRun: false,
                 reason: .outsideActiveHours,
@@ -309,7 +312,37 @@ public enum PaceEngine {
             )
         }
 
-        if isInEndOfWeekSweep(policy: policy, usage: usage, now: now) {
+        let inSweep = isInEndOfWeekSweep(policy: policy, usage: usage, now: now)
+        if closeOutRequested {
+            let effectiveCap = inSweep ? policy.endOfWeekMaxBurnPct : reserveCap
+            if usage.burnPct >= effectiveCap {
+                return PaceDecision(
+                    canRun: false,
+                    reason: .reserveCapReached,
+                    burnPct: usage.burnPct,
+                    elapsedPct: usage.elapsedPct,
+                    deltaPct: delta,
+                    reserveCapPct: effectiveCap,
+                    overrideActive: false
+                )
+            }
+            let closeReason: PaceReason = inSweep
+                ? .endOfWeekSweep
+                : (providerConfig.runOnlyWhenUnderPace ? .underWeeklyPace : .freeRunAllowed)
+            return PaceDecision(
+                canRun: true,
+                reason: closeReason,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: effectiveCap,
+                overrideActive: false,
+                runwayMode: .wrapUp,
+                runwayReason: "manual close-out"
+            )
+        }
+
+        if inSweep {
             let runway = assessRunway(
                 reason: .endOfWeekSweep,
                 providerConfig: providerConfig,

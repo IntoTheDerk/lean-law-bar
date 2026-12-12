@@ -26,6 +26,7 @@ final class AppController: ObservableObject {
     @Published var runHistory: [RunLogEntry] = []
     @Published var launchAtLogin: Bool = false
     @Published var isRefreshing: Bool = false
+    @Published var isCloseOutModeActive: Bool = false
     @Published var isSettingUpRepo: Bool = false
     @Published var setupProgressMessage: String?
     @Published var hubTakeoverNotice: String?
@@ -210,6 +211,12 @@ final class AppController: ObservableObject {
 
     var idleStatusExplanation: String? {
         guard config.masterEnabled, activeRuns.isEmpty else { return nil }
+        if isCloseOutModeActive {
+            if totalPendingStarts > 0 {
+                return "Close-Out active — starting wrap-up worker..."
+            }
+            return "Close-Out active — \(closeOutSummary.compactLabel)"
+        }
         if totalPendingStarts > 0 {
             return "Preparing worktree & starting worker..."
         }
@@ -630,7 +637,8 @@ final class AppController: ObservableObject {
                 policy: config.autoDragPolicy,
                 timeZone: tz,
                 onACPower: acPower,
-                inFailureBackoff: inBackoff
+                inFailureBackoff: inBackoff,
+                closeOutRequested: isCloseOutModeActive
             )
         }
         if paceDecisions.mapValues(\.runwayMode) != previousRunwayModes {
@@ -828,6 +836,14 @@ final class AppController: ObservableObject {
 
     func toggleMaster() {
         updateConfig { $0.masterEnabled.toggle() }
+        if !config.masterEnabled {
+            if isCloseOutModeActive {
+                isCloseOutModeActive = false
+                recomputePaceDecisions()
+                invalidateSelectorCache()
+            }
+            return
+        }
         if config.masterEnabled {
             var takeoverRes: HubTakeoverResult?
             if config.enforceSingleHub && !hubAudit.isUnifiedHub {
@@ -1339,10 +1355,7 @@ final class AppController: ObservableObject {
         selectorVersion &+= 1
     }
 
-    private func refreshSelectorCacheIfNeeded() {
-        guard cachedSelectorVersion != selectorVersion else { return }
-        cachedSelectorVersion = selectorVersion
-        let now = Date()
+    private func currentReservedBlockIDs(now: Date = Date()) -> Set<String> {
         recentDraftPromotionCooldown = recentDraftPromotionCooldown.filter { $0.value > now }
         recentFindingAttemptCooldown = recentFindingAttemptCooldown.filter { $0.value > now }
         var reserved = Set(activeRuns.values.map(\.assignment.blockID)).union(inFlightReservedBlockIDs)
@@ -1359,6 +1372,72 @@ final class AppController: ObservableObject {
             reserved.insert("finding-\(issueNum)")
         }
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
+        return reserved
+    }
+
+    var closeOutSummary: BlockSelector.CloseOutSummary {
+        BlockSelector.summarizeCloseOutItems(
+            config: config,
+            blocks: blocks,
+            openClaims: openClaims,
+            openPRs: openPRs,
+            githubUser: githubLogin,
+            reservedBlockIDs: currentReservedBlockIDs(),
+            openFindings: openFindings,
+            openIssueNumbers: openIssueNumbers,
+            openIssuesComplete: openIssuesComplete
+        )
+    }
+
+    func startCloseOut() {
+        isCloseOutModeActive = true
+        hubTakeoverNotice = nil
+        lastErrorMessage = nil
+        if !config.masterEnabled {
+            updateConfig { $0.masterEnabled = true }
+        } else {
+            recomputePaceDecisions()
+            invalidateSelectorCache()
+        }
+        Task { @MainActor [weak self] in
+            await self?.refreshAll()
+            await self?.advanceCloseOutOrFinish()
+        }
+    }
+
+    func cancelCloseOut() {
+        isCloseOutModeActive = false
+        recomputePaceDecisions()
+        invalidateSelectorCache()
+    }
+
+    private func advanceCloseOutOrFinish() async {
+        guard isCloseOutModeActive else { return }
+        recomputePaceDecisions()
+        invalidateSelectorCache()
+        refreshSelectorCacheIfNeeded()
+
+        let hasPendingCloseOutWork = ProviderID.allCases.contains { provider in
+            paceDecisions[provider]?.canRun == true && cachedNextAssignments[provider] != nil
+        }
+
+        if hasPendingCloseOutWork {
+            await evaluateScheduleIfEnabled(bypassCooldown: true)
+        } else if activeRuns.isEmpty && totalPendingStarts == 0 {
+            isCloseOutModeActive = false
+            updateConfig { $0.masterEnabled = false }
+            hubTakeoverNotice = "Close-out complete — no hanging items left. Hub paused (0 token burn)."
+            if case .waitingForIdle = updateState {
+                applyPreparedUpdate()
+            }
+        }
+    }
+
+    private func refreshSelectorCacheIfNeeded() {
+        guard cachedSelectorVersion != selectorVersion else { return }
+        cachedSelectorVersion = selectorVersion
+        let now = Date()
+        let reserved = currentReservedBlockIDs(now: now)
         var nextMap: [ProviderID: WorkAssignment] = [:]
         for provider in ProviderID.allCases {
             let runwayMode = paceDecisions[provider]?.runwayMode ?? .normal
@@ -2031,7 +2110,9 @@ final class AppController: ObservableObject {
             invalidateSelectorCache()
         }
         releaseReservations()
-        if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
+        if isCloseOutModeActive {
+            await advanceCloseOutOrFinish()
+        } else if activeRuns.isEmpty && totalPendingStarts == 0, case .waitingForIdle = updateState {
             applyPreparedUpdate()
         } else if config.masterEnabled {
             await evaluateScheduleIfEnabled()

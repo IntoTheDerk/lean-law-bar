@@ -2390,4 +2390,97 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(taperPick?.kind, .findingDetermination)
         XCTAssertEqual(taperPick?.findingIssueNumber, 902)
     }
+
+    func testSummarizeCloseOutItemsCountsOnlyHangingWorkAndIgnoresUnconfirmedDraftCI() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination, .claimAndEncode]
+
+        let readyCIFailPR = GitHubPRInfo(
+            number: 834,
+            title: "Fix DIV-112-2.3",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/div-112-2-gh-724-gemini",
+            isDraft: false,
+            hasFailingChecks: true
+        )
+        let draftCIFailOnlyPR = GitHubPRInfo(
+            number: 218,
+            title: "Fix ETA-123",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/eta-123",
+            isDraft: true,
+            hasFailingChecks: true
+        )
+        let draftFeedbackPR = GitHubPRInfo(
+            number: 301,
+            title: "Fix ITA-10",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-10",
+            isDraft: true,
+            hasUnaddressedFeedback: true
+        )
+        let promotableDraftPR = GitHubPRInfo(
+            number: 429,
+            title: "Fix ITA-13-29",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-13-29",
+            isDraft: true,
+            referencedIssueNumbers: [420],
+            primaryLinkedIssueNumbers: [420]
+        )
+        let orphanedDraftPR = GitHubPRInfo(
+            number: 260,
+            title: "Fix ITA-125-4",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-125-4",
+            isDraft: true,
+            referencedIssueNumbers: [252],
+            primaryLinkedIssueNumbers: [252]
+        )
+        let confirmed420 = SiteFindingItem(
+            id: "ITA-13-29",
+            claimText: "Confirmed fix in #429",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 420
+        )
+        let activeClaim = GitHubClaimInfo(
+            number: 63,
+            title: "Claim: ita-non-refundable-credits",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: false,
+            updatedAt: Date()
+        )
+        let stewardPausedClaim = GitHubClaimInfo(
+            number: 180,
+            title: "Claim: cc-offences-person",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: true,
+            updatedAt: Date().addingTimeInterval(-3600)
+        )
+
+        let summary = BlockSelector.summarizeCloseOutItems(
+            config: cfg,
+            blocks: [],
+            openClaims: [activeClaim, stewardPausedClaim],
+            openPRs: [readyCIFailPR, draftCIFailOnlyPR, draftFeedbackPR, promotableDraftPR, orphanedDraftPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [confirmed420],
+            openIssueNumbers: [420],
+            openIssuesComplete: true
+        )
+
+        XCTAssertEqual(summary.actionableReadyPRs, 1)
+        XCTAssertEqual(summary.humanFeedbackPRs, 1)
+        XCTAssertEqual(summary.promotableDraftPRs, 1)
+        XCTAssertEqual(summary.orphanedDraftPRs, 1)
+        XCTAssertEqual(summary.activeClaims, 1)
+        XCTAssertEqual(summary.totalItems, 5)
+        XCTAssertEqual(
+            summary.compactLabel,
+            "1 Ready PR · 1 Feedback PR · 1 Draft Promotion · 1 Orphan Draft · 1 Claim"
+        )
+    }
 }
