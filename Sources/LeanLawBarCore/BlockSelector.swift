@@ -429,6 +429,7 @@ public enum BlockSelector {
            let block = blocks.first(where: { $0.id == pinned }) {
             if block.status == "done",
                modes.contains(.crossFamilyJudging),
+               !reservedBlockIDs.contains("judge-\(provider.rawValue)-\(block.id)"),
                !hasVerification(block: block, from: provider),
                !hasPendingOpenPR(forBlockID: block.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs),
                !hasMergedJudgingPR(forBlockID: block.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) {
@@ -445,6 +446,7 @@ public enum BlockSelector {
             if block.status == "unclaimed",
                modes.contains(.claimAndEncode),
                steering.allowOpeningNewClaims,
+               !reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.claimAndEncode.rawValue)-\(block.id)"),
                myActiveFederalBlockClaims.isEmpty,
                !isClaimedOrInReview(blockID: block.id, openClaims: openClaims, openPRs: openPRs),
                block.dependsOn.allSatisfy({ doneIDs.contains($0) }) {
@@ -537,7 +539,9 @@ public enum BlockSelector {
         }
 
         // 6. Pending bill linting (F5 / tools/lint_bill.py)
-        if modes.contains(.billLinting), !reservedBlockIDs.contains("federal-bill-lint") {
+        if modes.contains(.billLinting),
+           !reservedBlockIDs.contains("federal-bill-lint"),
+           !reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.billLint.rawValue)-federal-bill-lint") {
             return WorkAssignment(
                 kind: .billLint,
                 blockID: "federal-bill-lint",
@@ -548,7 +552,9 @@ public enum BlockSelector {
         }
 
         // 7. Flaw audits against official sources (report.txt) across selected repos
-        if modes.contains(.flawFindings), !reservedBlockIDs.contains("corpus-audit") {
+        if modes.contains(.flawFindings),
+           !reservedBlockIDs.contains("corpus-audit"),
+           !reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.flawFinding.rawValue)-corpus-audit") {
             let repoSlug = pickAuditRepo(config: config, jurisdictions: jurisdictions)
             return WorkAssignment(
                 kind: .flawFinding,
@@ -562,7 +568,9 @@ public enum BlockSelector {
         }
 
         // 8. Scope / layout / machinery proposals
-        if modes.contains(.roadmapProposals), !reservedBlockIDs.contains("machinery-proposal") {
+        if modes.contains(.roadmapProposals),
+           !reservedBlockIDs.contains("machinery-proposal"),
+           !reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.roadmapProposal.rawValue)-machinery-proposal") {
             return WorkAssignment(
                 kind: .roadmapProposal,
                 blockID: "machinery-proposal",
@@ -598,7 +606,7 @@ public enum BlockSelector {
             .filter { $0.status == "done" }
             .filter { queueByID[$0.id] != nil }
             .filter { !excluded.contains($0.id) }
-            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) && !reservedBlockIDs.contains("judge-\(provider.rawValue)-\($0.id)") }
             .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
             .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
@@ -629,7 +637,7 @@ public enum BlockSelector {
         let candidates = blocks
             .filter { $0.status == "done" }
             .filter { !excluded.contains($0.id) }
-            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) && !reservedBlockIDs.contains("judge-\(provider.rawValue)-\($0.id)") }
             .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
             .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
@@ -751,6 +759,36 @@ public enum BlockSelector {
             let completedAt = entry.timestamp.addingTimeInterval(max(0, entry.durationSeconds))
             if now.timeIntervalSince(completedAt) < cooldownSeconds {
                 keys.insert("prfb-\(entry.blockID)")
+            }
+        }
+        return keys
+    }
+
+    public static func recentBlockAttemptCooldownKeys(
+        from history: [RunLogEntry],
+        now: Date = Date(),
+        judgeCooldownSeconds: TimeInterval = 6 * 3600,
+        workCooldownSeconds: TimeInterval = 2 * 3600
+    ) -> Set<String> {
+        var keys = Set<String>()
+        for entry in history where entry.succeeded {
+            let completedAt = entry.timestamp.addingTimeInterval(max(0, entry.durationSeconds))
+            let elapsed = now.timeIntervalSince(completedAt)
+            switch entry.assignmentKind {
+            case .crossFamilyJudge:
+                if elapsed < judgeCooldownSeconds {
+                    keys.insert("judge-\(entry.provider.rawValue)-\(entry.blockID)")
+                }
+            case .adversarialBilingual:
+                if elapsed < judgeCooldownSeconds {
+                    keys.insert("adv-\(entry.provider.rawValue)-\(entry.blockID)")
+                }
+            case .claimAndEncode, .provincialBuild, .billLint, .flawFinding, .roadmapProposal:
+                if elapsed < workCooldownSeconds {
+                    keys.insert("work-\(entry.provider.rawValue)-\(entry.assignmentKind.rawValue)-\(entry.blockID)")
+                }
+            case .activeClaim, .prFeedback, .findingDetermination, .findingFix:
+                break
             }
         }
         return keys
@@ -1083,7 +1121,10 @@ public enum BlockSelector {
         let candidates = blocks
             .filter { $0.status == "unclaimed" }
             .filter { !excluded.contains($0.id) }
-            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter {
+                !reservedBlockIDs.contains($0.id)
+                    && !reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.claimAndEncode.rawValue)-\($0.id)")
+            }
             .filter { !isClaimedOrInReview(blockID: $0.id, openClaims: openClaims, openPRs: openPRs) }
             .filter { $0.dependsOn.allSatisfy { doneIDs.contains($0) } }
             .sorted { lhs, rhs in
@@ -1123,7 +1164,7 @@ public enum BlockSelector {
         let candidates = blocks
             .filter { $0.status == "done" }
             .filter { !excluded.contains($0.id) }
-            .filter { !reservedBlockIDs.contains($0.id) }
+            .filter { !reservedBlockIDs.contains($0.id) && !reservedBlockIDs.contains("adv-\(provider.rawValue)-\($0.id)") }
             .filter { !hasVerification(block: $0, from: provider) }
             .filter { !hasPendingOpenPR(forBlockID: $0.id, provider: provider, openPRs: openPRs, githubUser: githubUser, inferredBlockIDs: openPRInferredBlockIDs) }
             .filter { !hasMergedJudgingPR(forBlockID: $0.id, provider: provider, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) }
@@ -1171,7 +1212,10 @@ public enum BlockSelector {
 
         for j in config.selectedJurisdictions where j != .federal {
             let blockID = "lean-\(j.siteSlug)-law"
-            if reservedBlockIDs.contains(blockID) { continue }
+            if reservedBlockIDs.contains(blockID)
+                || reservedBlockIDs.contains("work-\(provider.rawValue)-\(AssignmentKind.provincialBuild.rawValue)-\(blockID)") {
+                continue
+            }
             let liveStatus: JurisdictionStatus
             if let live = liveBySlug[j.siteSlug] {
                 liveStatus = SiteDataParser.jurisdictionStatus(fromSiteStatus: live.status, slug: j.siteSlug)

@@ -772,8 +772,10 @@ public enum UsageTelemetry {
             && !rl.spendControlReached
             && rl.hasCredits
             && (rl.creditsUnlimited || (rl.creditsBalance ?? 0.0) > 0.0)
+        let hasExplicitZeroBalance = rl.creditsPresent && !rl.creditsUnlimited && (rl.creditsBalance.map { $0 <= 0.0 } ?? false)
         let creditsDepleted = rl.spendControlReached
             || (rl.creditsPresent && rl.hasCredits && !rl.creditsUnlimited && (rl.creditsBalance ?? 0.0) <= 0.0)
+            || (isFree && hasExplicitZeroBalance)
         let useCreditsNow = providerConfig.useCreditsOverPlanLimits && (isFree || rl.usedPercent >= 100.0)
 
         if useCreditsNow && hasActiveCredits {

@@ -1412,6 +1412,7 @@ final class AppController: ObservableObject {
             reserved.insert("finding-\(issueNum)")
         }
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
+        reserved.formUnion(BlockSelector.recentBlockAttemptCooldownKeys(from: runHistory, now: now))
         return reserved
     }
 
@@ -1669,6 +1670,7 @@ final class AppController: ObservableObject {
             reserved.insert("finding-\(issueNum)")
         }
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
+        reserved.formUnion(BlockSelector.recentBlockAttemptCooldownKeys(from: runHistory, now: now))
         let hasClaimInFlight = activeRuns.values.contains(where: {
             $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
         }) || !inFlightClaimRunIDs.isEmpty

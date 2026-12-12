@@ -753,4 +753,49 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(codexSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
         XCTAssertGreaterThan(codexSnap.elapsedPct, 40.0)
     }
+
+    func testCodexZeroBalanceWithHasCreditsFalseStopsEvenWithAllowFreePlan() throws {
+        let now = UsageTelemetry.parseISO8601("2026-12-12T18:00:00Z")!
+        let tz = TimeZone(secondsFromGMT: 0)!
+        let futureReset = Int(now.timeIntervalSince1970) + 86400 * 7
+        let tmpCodex = FileManager.default.temporaryDirectory.appendingPathComponent("codex-zero-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpCodex, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpCodex) }
+
+        var cfg = ProviderConfig.defaultConfig(for: .codex)
+        cfg.enabled = true
+        cfg.allowFreePlan = true
+        cfg.useCreditsOverPlanLimits = true
+
+        // 1. Bare free account (has_credits: false, balance: null) -> not creditsExhausted, stays isFreePlan
+        let bareLine = """
+        {"timestamp":"2026-12-12T17:55:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":0.0,"window_minutes":43200,"resets_at":\(futureReset)},"credits":{"has_credits":false,"unlimited":false,"balance":null},"spend_control_reached":false,"plan_type":"free"}}}
+        """.data(using: .utf8)!
+        let file = tmpCodex.appendingPathComponent("rollout.jsonl")
+        try bareLine.write(to: file)
+        let bareSnap = UsageTelemetry.scanCodexSessions(sessionsDir: tmpCodex, providerConfig: cfg, timeZone: tz, now: now)
+        XCTAssertTrue(bareSnap.isFreePlan)
+        XCTAssertFalse(bareSnap.creditsExhausted)
+
+        // 2. Explicit balance "0" even with has_credits: false -> creditsExhausted = true and PaceEngine blocks despite allowFreePlan = true
+        let zeroLine = """
+        {"timestamp":"2026-12-12T17:58:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":0.0,"window_minutes":43200,"resets_at":\(futureReset)},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"spend_control_reached":false,"plan_type":"free"}}}
+        """.data(using: .utf8)!
+        try zeroLine.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        let zeroSnap = UsageTelemetry.scanCodexSessions(sessionsDir: tmpCodex, providerConfig: cfg, timeZone: tz, now: now)
+        XCTAssertTrue(zeroSnap.creditsExhausted)
+
+        let policy = AutoDragPolicy.forPreset(.steadyPace)
+        let decision = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: zeroSnap,
+            now: now,
+            policy: policy,
+            timeZone: tz
+        )
+        XCTAssertFalse(decision.canRun)
+        XCTAssertEqual(decision.reason, .creditsExhausted)
+    }
 }

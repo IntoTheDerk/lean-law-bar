@@ -1197,6 +1197,8 @@ enum AgentRunner {
             if ensureHostShims(shimsDirectory: shimsDirectory, locksDirectory: effectiveLocks) {
                 let currentPath = workerEnv["PATH"] ?? ""
                 workerEnv["PATH"] = shimsDirectory.path + (currentPath.isEmpty ? "" : ":\(currentPath)")
+                workerEnv["LEANLAWBAR_SHIMS_DIR"] = shimsDirectory.path
+                workerEnv["LEANLAWBAR_LAKE_SHIM"] = shimsDirectory.appendingPathComponent("lake").path
                 workerEnv["LEANLAWBAR_LAKE_LOCK_DIR"] = effectiveLocks.path
                 workerEnv["LEANLAWBAR_MAX_LAKE_BUILDS"] = String(min(4, max(1, maxConcurrentLakeBuilds)))
             }

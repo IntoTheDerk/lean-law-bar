@@ -2483,4 +2483,104 @@ final class BlockSelectorTests: XCTestCase {
             "1 Ready PR · 1 Feedback PR · 1 Draft Promotion · 1 Orphan Draft · 1 Claim"
         )
     }
+
+    func testRecentBlockAttemptCooldownKeysPreventProviderSpinLoop() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.crossFamilyJudging]
+
+        let blockA = RulesBlock(id: "ita-administration", title: "Administration", act: "Income Tax Act", status: "done")
+        let blockB = RulesBlock(id: "ita-partnerships-trusts", title: "Partnerships & Trusts", act: "Income Tax Act", status: "done")
+
+        let codexJudgeDone = RunLogEntry(
+            timestamp: now.addingTimeInterval(-300),
+            provider: .codex,
+            assignmentKind: .crossFamilyJudge,
+            blockID: "ita-administration",
+            succeeded: true,
+            durationSeconds: 60,
+            summary: "Stopped at Layer 1 accounting",
+            logFilePath: "/tmp/a.log"
+        )
+        let failedRun = RunLogEntry(
+            timestamp: now.addingTimeInterval(-120),
+            provider: .codex,
+            assignmentKind: .crossFamilyJudge,
+            blockID: "ita-partnerships-trusts",
+            succeeded: false,
+            durationSeconds: 10,
+            summary: "Cancelled",
+            logFilePath: "/tmp/b.log"
+        )
+        let claimEncodeDone = RunLogEntry(
+            timestamp: now.addingTimeInterval(-180),
+            provider: .codex,
+            assignmentKind: .claimAndEncode,
+            blockID: "ita-losses",
+            succeeded: true,
+            durationSeconds: 120,
+            summary: "Completed",
+            logFilePath: "/tmp/c.log"
+        )
+        let activeClaimDone = RunLogEntry(
+            timestamp: now.addingTimeInterval(-60),
+            provider: .codex,
+            assignmentKind: .activeClaim,
+            blockID: "cc-offences-person",
+            succeeded: true,
+            durationSeconds: 90,
+            summary: "Progress",
+            logFilePath: "/tmp/d.log"
+        )
+
+        let keys = BlockSelector.recentBlockAttemptCooldownKeys(
+            from: [codexJudgeDone, failedRun, claimEncodeDone, activeClaimDone],
+            now: now
+        )
+        XCTAssertTrue(keys.contains("judge-codex-ita-administration"))
+        XCTAssertFalse(keys.contains("judge-codex-ita-partnerships-trusts"))
+        XCTAssertTrue(keys.contains("work-codex-claimAndEncode-ita-losses"))
+        XCTAssertFalse(keys.contains("work-codex-activeClaim-cc-offences-person"))
+
+        let codexPick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [blockA, blockB],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: keys,
+            now: now
+        )
+        XCTAssertEqual(codexPick?.blockID, "ita-partnerships-trusts")
+
+        let geminiPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [blockA, blockB],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: keys,
+            now: now
+        )
+        XCTAssertEqual(geminiPick?.blockID, "ita-administration")
+
+        let expiredKeys = BlockSelector.recentBlockAttemptCooldownKeys(
+            from: [codexJudgeDone],
+            now: now.addingTimeInterval(6 * 3600 + 60)
+        )
+        XCTAssertTrue(expiredKeys.isEmpty)
+        let codexAfterExpiry = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [blockA, blockB],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: expiredKeys,
+            now: now.addingTimeInterval(6 * 3600 + 60)
+        )
+        XCTAssertEqual(codexAfterExpiry?.blockID, "ita-administration")
+    }
 }

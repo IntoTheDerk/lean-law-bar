@@ -177,4 +177,30 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertTrue(wrapPrompt.contains("RUNWAY WRAP-UP MODE (ACTIVE (9% weekly runway))"))
         XCTAssertTrue(wrapPrompt.contains("Do NOT open new"))
     }
+
+    func testLakeShimRuleAntiRubberStampAndAdvisorFallback() {
+        let shared = PromptStore.defaultTemplate(for: .sharedRules)
+        XCTAssertTrue(shared.contains("LEANLAWBAR_LAKE_SHIM"))
+        XCTAssertTrue(shared.contains("NEVER prepend `$HOME/.elan/bin` ahead of `PATH`"))
+
+        let judge = PromptStore.defaultTemplate(for: .crossFamilyJudge)
+        XCTAssertTrue(judge.contains("NEVER write a Python/shell script that loops over rules"))
+
+        var cfg = AppConfig.default()
+        var codexCfg = ProviderConfig.defaultConfig(for: .codex)
+        codexCfg.strategy = .workerPlusAdvisor
+        codexCfg.modelOverride = "gpt-6-luna"
+        codexCfg.advisorModel = "gpt-6.2-sol"
+        cfg.providers[.codex] = codexCfg
+
+        let assignment = WorkAssignment(
+            kind: .crossFamilyJudge,
+            blockID: "ita-administration",
+            blockTitle: "Administration",
+            reason: "Judge",
+            branchName: "judge/ita-administration-codex"
+        )
+        let rendered = PromptBuilder.buildPrompt(for: assignment, provider: .codex, config: cfg)
+        XCTAssertTrue(rendered.contains("instead of aborting"))
+    }
 }

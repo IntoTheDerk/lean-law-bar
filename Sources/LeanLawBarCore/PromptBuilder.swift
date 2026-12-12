@@ -184,12 +184,14 @@ public enum PromptBuilder {
                 EXECUTION STRATEGY (Runner + Neon Orchestrator / Advisor):
                 - Execute routine XML lookups, Python checks, and `lake` builds directly with the \(workerLabel) runner first.
                 - Escalate hard statutory calls, borderline rule kinds, orchestration, or independent second readings to an isolated subagent using \(advisorLabel) (seeing only draft data, statutory text, and `docs/rule-shape.md`).
+                - If \(advisorLabel) is unavailable in this environment/account, run the escalation or independent second reading in an isolated fresh subagent on your current runner model instead of aborting.
                 """
             }
             return """
             EXECUTION STRATEGY (Runner + Advisor):
             - Execute routine XML lookups, Python checks, and `lake` builds directly with the \(workerLabel) runner first.
             - Escalate hard statutory calls, borderline rule kinds, or independent second readings to an isolated subagent using \(advisorLabel) (seeing only draft data, statutory text, and `docs/rule-shape.md`).
+            - If \(advisorLabel) is unavailable in this environment/account, run the escalation or independent second reading in an isolated fresh subagent on your current runner model instead of aborting.
             """
         }
     }
