@@ -540,8 +540,6 @@ final class UsageTelemetryTests: XCTestCase {
 
     func testCodexCreditsParsingCustomProfileAndFreePlanBurnTracking() throws {
         let now = UsageTelemetry.parseISO8601("2026-12-12T18:00:00Z")!
-        let start = now.addingTimeInterval(-5 * 86400) // 5d elapsed of 15d = 33.33%
-        let expires = now.addingTimeInterval(10 * 86400) // 10d remaining
         let tz = TimeZone(secondsFromGMT: 0)!
         let futureReset = Int(now.timeIntervalSince1970) + 86400 * 7
 
@@ -557,14 +555,27 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertEqual(parsedStr?.spendControlReached, false)
 
         let jsonlNumericNoPrimary = """
-        {"timestamp":"2026-12-12T17:42:00Z","payload":{"type":"token_count","rate_limits":{"primary":null,"credits":{"has_credits":true,"unlimited":false,"balance":45000},"spend_control_reached":false,"plan_type":"free"}}}
+        {"timestamp":"2026-12-12T17:42:00Z","payload":{"type":"token_count","rate_limits":{"primary":null,"credits":{"has_credits":true,"unlimited":false,"balance":46459.53},"spend_control_reached":false,"plan_type":"free"}}}
         """.data(using: .utf8)!
         let parsedNum = UsageTelemetry.parseCodexRateLimits(fromJSONLData: jsonlNumericNoPrimary)
         XCTAssertEqual(parsedNum?.creditsPresent, true)
         XCTAssertEqual(parsedNum?.usedPercent ?? -1, 100.0, accuracy: 0.01)
-        XCTAssertEqual(parsedNum?.creditsBalance ?? -1, 45000.0, accuracy: 0.01)
+        XCTAssertEqual(parsedNum?.creditsBalance ?? -1, 46459.53, accuracy: 0.01)
 
-        // 2. Isolated custom CODEX_HOME profile directory
+        // 2. Unsigned custom CODEX_HOME profile -> not runnable until signed in
+        let unsignedHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("leanlaw-codex-unsigned-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: unsignedHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: unsignedHome) }
+
+        var creditCfg = ProviderConfig.defaultConfig(for: .codex) // useCreditsOverPlanLimits defaults true, zero expiry/budget
+        creditCfg.profileHomeOverride = unsignedHome.path
+        let unsignedSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
+        XCTAssertFalse(unsignedSnap.hasCredits)
+        XCTAssertFalse(unsignedSnap.isCreditBurnTracking)
+        XCTAssertTrue(unsignedSnap.detailLine.contains("not signed in yet"))
+
+        // 3. Isolated custom CODEX_HOME profile directory (signed in on Free plan, no budget/expiry configured)
         let tmpHome = FileManager.default.temporaryDirectory
             .appendingPathComponent("leanlaw-codex-home-\(UUID().uuidString)", isDirectory: true)
         let sessionsDir = tmpHome.appendingPathComponent("sessions/2026/12/12", isDirectory: true)
@@ -574,60 +585,85 @@ final class UsageTelemetryTests: XCTestCase {
         let freeJWT = try makeDummyJWT(authClaims: ["chatgpt_plan_type": "free"])
         let authData = try JSONSerialization.data(withJSONObject: ["auth_mode": "chatgpt", "tokens": ["id_token": freeJWT]])
         try authData.write(to: tmpHome.appendingPathComponent("auth.json"))
-
-        var creditCfg = ProviderConfig.defaultConfig(for: .codex)
         creditCfg.profileHomeOverride = tmpHome.path
-        creditCfg.useCreditsOverPlanLimits = true
-        creditCfg.creditBudgetTotal = 60_000
-        creditCfg.creditStartDate = start
-        creditCfg.creditExpiresAt = expires
 
-        // 2a. Fresh custom profile before first session -> runnable, awaiting first session
+        // 3a. Fresh signed-in custom profile before first session -> runnable bootstrap
         let freshSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
         XCTAssertTrue(freshSnap.isFreePlan)
+        XCTAssertTrue(freshSnap.hasCredits)
         XCTAssertTrue(freshSnap.isCreditBurnTracking)
         XCTAssertFalse(freshSnap.creditsExhausted)
-        XCTAssertEqual(freshSnap.burnPct, 0.0, accuracy: 0.01)
-        XCTAssertEqual(freshSnap.elapsedPct, 33.33, accuracy: 0.2)
-        XCTAssertTrue(freshSnap.detailLine.contains("60,000 cr target"))
+        XCTAssertTrue(freshSnap.detailLine.contains("first run auto-detects credits"))
 
-        // 2b. Session with 45,000 / 60,000 credits remaining while plan is at 100% -> 25% credit burn
+        // 3b. Free plan + auto-detected 46,459.53 credits -> runnable without manual budget/expiry
         let activeFile = sessionsDir.appendingPathComponent("rollout.jsonl")
         try jsonlNumericNoPrimary.write(to: activeFile)
         let activeSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
         XCTAssertTrue(activeSnap.isFreePlan)
         XCTAssertTrue(activeSnap.isCreditBurnTracking)
+        XCTAssertTrue(activeSnap.hasCredits)
         XCTAssertFalse(activeSnap.creditsExhausted)
         XCTAssertNil(activeSnap.fiveHourBurnPct)
-        XCTAssertEqual(activeSnap.burnPct, 25.0, accuracy: 0.01)
-        XCTAssertEqual(activeSnap.elapsedPct, 33.33, accuracy: 0.2)
-        XCTAssertEqual(activeSnap.creditsBalance ?? -1, 45000.0, accuracy: 0.01)
-        XCTAssertTrue(activeSnap.detailLine.contains("45,000 / 60,000 cr left"))
+        XCTAssertEqual(activeSnap.creditsBalance ?? -1, 46459.53, accuracy: 0.01)
+        XCTAssertTrue(activeSnap.detailLine.contains("46,460 cr remaining"))
 
-        // 2c. Default (useCreditsOverPlanLimits == false) still respects Free plan lock while surfacing credit balance hint
+        // 3c. Paid account < 100% stays on normal plan tracking (surfacing credit count); at 100% switches to credits
+        let paidUnderLine = """
+        {"timestamp":"2026-12-12T17:45:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":58.0,"window_minutes":10080,"resets_at":\(futureReset)},"credits":{"has_credits":true,"unlimited":false,"balance":"46459.5266200000"},"spend_control_reached":false,"plan_type":"pro"}}}
+        """.data(using: .utf8)!
+        let paidJWT = try makeDummyJWT(authClaims: ["chatgpt_plan_type": "pro"])
+        let paidAuth = try JSONSerialization.data(withJSONObject: ["auth_mode": "chatgpt", "tokens": ["id_token": paidJWT]])
+        try paidAuth.write(to: tmpHome.appendingPathComponent("auth.json"))
+        try paidUnderLine.write(to: activeFile)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: activeFile.path)
+        let paidUnderSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
+        XCTAssertFalse(paidUnderSnap.isFreePlan)
+        XCTAssertFalse(paidUnderSnap.isCreditBurnTracking)
+        XCTAssertTrue(paidUnderSnap.hasCredits)
+        XCTAssertEqual(paidUnderSnap.burnPct, 58.0, accuracy: 0.01)
+        XCTAssertTrue(paidUnderSnap.detailLine.contains("46,460 cr"))
+
+        let paidCappedLine = """
+        {"timestamp":"2026-12-12T17:46:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":100.0,"window_minutes":10080,"resets_at":\(futureReset)},"credits":{"has_credits":true,"unlimited":false,"balance":"46459.5266200000"},"spend_control_reached":false,"plan_type":"pro"}}}
+        """.data(using: .utf8)!
+        try paidCappedLine.write(to: activeFile)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(10)], ofItemAtPath: activeFile.path)
+        let paidOverSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
+        XCTAssertTrue(paidOverSnap.isCreditBurnTracking)
+        XCTAssertTrue(paidOverSnap.hasCredits)
+        XCTAssertTrue(paidOverSnap.detailLine.contains("46,460 cr remaining"))
+
+        // 3d. Opt-out (useCreditsOverPlanLimits == false) blocks Free plan even with credits and shows Settings hint
+        try authData.write(to: tmpHome.appendingPathComponent("auth.json"))
+        try jsonlNumericNoPrimary.write(to: activeFile)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(20)], ofItemAtPath: activeFile.path)
         var optOutCfg = creditCfg
         optOutCfg.useCreditsOverPlanLimits = false
         let optOutSnap = UsageTelemetry.scanCodexSessions(providerConfig: optOutCfg, timeZone: tz, now: now)
         XCTAssertTrue(optOutSnap.isFreePlan)
         XCTAssertFalse(optOutSnap.isCreditBurnTracking)
         XCTAssertTrue(PaceEngine.isBlockedByFreePlan(providerConfig: optOutCfg, usage: optOutSnap))
-        XCTAssertTrue(optOutSnap.detailLine.contains("enable Credit Burn"))
+        XCTAssertTrue(optOutSnap.detailLine.contains("enable Auto-use Credits"))
 
-        // 2d. Exhausted credits (0 balance or spend_control_reached) -> creditsExhausted = true, burnPct = 100
+        // 3e. Bare Free plan with has_credits: false stays blocked even when useCreditsOverPlanLimits == true
+        let bareFreeLine = """
+        {"timestamp":"2026-12-12T17:48:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7.0,"window_minutes":43200,"resets_at":\(futureReset)},"credits":{"has_credits":false,"unlimited":false,"balance":null},"spend_control_reached":false,"plan_type":"free"}}}
+        """.data(using: .utf8)!
+        try bareFreeLine.write(to: activeFile)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(30)], ofItemAtPath: activeFile.path)
+        let bareFreeSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
+        XCTAssertTrue(bareFreeSnap.isFreePlan)
+        XCTAssertFalse(bareFreeSnap.hasCredits)
+        XCTAssertTrue(PaceEngine.isBlockedByFreePlan(providerConfig: creditCfg, usage: bareFreeSnap))
+
+        // 3f. Depleted balance ("0.00" with has_credits: true) or spend_control_reached -> creditsExhausted = true, burnPct = 100
         let exhaustedLine = """
-        {"timestamp":"2026-12-12T17:50:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":100.0,"window_minutes":10080,"resets_at":\(futureReset)},"credits":{"has_credits":false,"unlimited":false,"balance":"0.00"},"spend_control_reached":true,"plan_type":"free"}}}
+        {"timestamp":"2026-12-12T17:50:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":100.0,"window_minutes":10080,"resets_at":\(futureReset)},"credits":{"has_credits":true,"unlimited":false,"balance":"0.00"},"spend_control_reached":true,"plan_type":"free"}}}
         """.data(using: .utf8)!
         try exhaustedLine.write(to: activeFile)
-        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: activeFile.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(40)], ofItemAtPath: activeFile.path)
         let exSnap = UsageTelemetry.scanCodexSessions(providerConfig: creditCfg, timeZone: tz, now: now)
         XCTAssertTrue(exSnap.creditsExhausted)
         XCTAssertEqual(exSnap.burnPct, 100.0, accuracy: 0.01)
-
-        // 2e. Expired credit deadline -> creditsExhausted = true
-        var expiredCfg = creditCfg
-        expiredCfg.creditExpiresAt = now.addingTimeInterval(-60)
-        let expWindowSnap = UsageTelemetry.scanCodexSessions(providerConfig: expiredCfg, timeZone: tz, now: now)
-        XCTAssertTrue(expWindowSnap.creditsExhausted)
-        XCTAssertEqual(expWindowSnap.burnPct, 100.0, accuracy: 0.01)
     }
 }

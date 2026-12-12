@@ -802,7 +802,7 @@ struct ModesGlossaryView: View {
         ("Runway (Normal → Conserve → Wrap-up)", "Automatically tapers to 1 worker and skips new claims/audits as quota, pace, schedule, or weekly reset approaches."),
         ("Close Out", "Runs 1 worker (25m cap) to finish hanging Ready PRs, Steward feedback, confirmed Draft promotions, orphaned Drafts, and active Claims, then pauses automatically."),
         ("Override", "Temporarily bypasses weekly pace & reserve caps for the chosen window (always stops on free/expired plans)."),
-        ("Credit Burn (Codex)", "Runs an isolated CODEX_HOME profile if configured and burns expiring Codex credits past 5h/weekly plan limits (even on Free plans), paced against your expiry deadline."),
+        ("Credit Burn (Codex)", "Auto-detects live Codex credits (using an isolated CODEX_HOME profile if set) and runs over plan limits (including Free plans with credits) until exhausted — no budget or expiry setup needed."),
         ("Open Claims (48h lease)", "Claimed unsubmitted blocks expire after 48h of inactivity and are prioritized before starting new claims."),
         ("Gate 3 / Gate 4 / Judge", "Cross-family checks: independent finding verification (Gate 3), confirmed fix/promotion (Gate 4), or blind second reading.")
     ]
@@ -1784,14 +1784,40 @@ private struct ProviderCardView: View {
     private func metricNumbersCluster(snap: UsageSnapshot) -> some View {
         let ts = BrandTheme.typeScale(dynamicTypeSize)
         return HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(String(format: "%.1f%%", snap.burnPct))
-                .font(.system(size: 13.5 * ts, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(BrandTheme.ink)
-            Text(String(format: snap.isCreditBurnTracking ? "burned · vs %.1f%% window" : "burned · vs %.1f%% week", snap.elapsedPct))
-                .font(.system(size: 11 * ts, weight: .regular))
-                .monospacedDigit()
-                .foregroundStyle(BrandTheme.inkSoft)
+            if snap.isCreditBurnTracking && !snap.creditsExhausted {
+                if snap.creditsUnlimited {
+                    Text("Unlimited cr")
+                        .font(.system(size: 13.5 * ts, weight: .bold))
+                        .foregroundStyle(BrandTheme.ink)
+                    Text("· using credits")
+                        .font(.system(size: 11 * ts, weight: .regular))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                } else if let bal = snap.creditsBalance {
+                    Text("\(UsageTelemetry.formatCredits(bal)) cr")
+                        .font(.system(size: 13.5 * ts, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(BrandTheme.ink)
+                    Text("· remaining")
+                        .font(.system(size: 11 * ts, weight: .regular))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                } else {
+                    Text("Auto-detect")
+                        .font(.system(size: 13.5 * ts, weight: .bold))
+                        .foregroundStyle(BrandTheme.ink)
+                    Text("· first run reads credits")
+                        .font(.system(size: 11 * ts, weight: .regular))
+                        .foregroundStyle(BrandTheme.inkSoft)
+                }
+            } else {
+                Text(String(format: "%.1f%%", snap.burnPct))
+                    .font(.system(size: 13.5 * ts, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(BrandTheme.ink)
+                Text(String(format: "burned · vs %.1f%% week", snap.elapsedPct))
+                    .font(.system(size: 11 * ts, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(BrandTheme.inkSoft)
+            }
         }
     }
 

@@ -442,67 +442,54 @@ final class PaceEngineTests: XCTestCase {
         let now = UsageTelemetry.parseISO8601("2026-12-12T18:00:00Z")!
         var cfg = ProviderConfig.defaultConfig(for: .codex)
         cfg.enabled = true
-        cfg.reserveHeadroomPct = 0 // burn full credit pool
-        cfg.useCreditsOverPlanLimits = true
         cfg.profileHomeOverride = "~/.codex-leanlaw"
-        cfg.creditBudgetTotal = 60_000
-        cfg.creditStartDate = now.addingTimeInterval(-5 * 86400)
-        cfg.creditExpiresAt = now.addingTimeInterval(10 * 86400)
+        XCTAssertTrue(cfg.useCreditsOverPlanLimits)
 
+        // 1. Free plan with auto-detected credits runs cleanly with .usingCredits, even if plan burnPct >= reserveCap
         let activeCreditsSnap = UsageSnapshot(
             provider: .codex,
-            burnPct: 25.0,
-            elapsedPct: 33.33,
-            resetsAt: cfg.creditExpiresAt,
+            burnPct: 0.0,
+            elapsedPct: 0.0,
+            resetsAt: now.addingTimeInterval(7 * 86400),
             source: .liveServerQuota,
-            detailLine: "Codex Credits: 45,000 / 60,000 cr left",
+            detailLine: "Codex Credits: 60,000 cr remaining (plan 100%)",
             measuredAt: now,
             planLabel: "Free + Credits",
             isFreePlan: true,
             hasCredits: true,
-            creditsBalance: 45_000,
+            creditsBalance: 60_000,
             creditsExhausted: false,
             isCreditBurnTracking: true
         )
         let dActive = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: activeCreditsSnap, now: now)
         XCTAssertTrue(dActive.canRun)
-        XCTAssertEqual(dActive.reason, .underWeeklyPace)
-        XCTAssertEqual(dActive.runwayMode, .taper) // 8.33% pace runway -> Conserve
+        XCTAssertEqual(dActive.reason, .usingCredits)
+        XCTAssertEqual(dActive.runwayMode, .normal)
 
-        var nearPaceSnap = activeCreditsSnap
-        nearPaceSnap.burnPct = 30.0 // 3.33% <= 5% pace runway -> Wrap-up
-        let dNearPace = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: nearPaceSnap, now: now)
-        XCTAssertTrue(dNearPace.canRun)
-        XCTAssertEqual(dNearPace.runwayMode, .wrapUp)
-
-        // Behind pace with plenty of runway -> normal mode
-        let aheadTimeSnap = UsageSnapshot(
+        // 2. Bare Free plan with no credits still blocks
+        let bareFreeSnap = UsageSnapshot(
             provider: .codex,
-            burnPct: 25.0,
-            elapsedPct: 60.0,
-            resetsAt: cfg.creditExpiresAt,
+            burnPct: 7.0,
+            elapsedPct: 20.0,
             source: .liveServerQuota,
-            detailLine: "Codex Credits: 45,000 / 60,000 cr left",
+            detailLine: "Codex Free plan: 7.0% used — skipped",
             measuredAt: now,
-            planLabel: "Free + Credits",
+            planLabel: "Free",
             isFreePlan: true,
-            hasCredits: true,
-            creditsBalance: 45_000,
-            creditsExhausted: false,
-            isCreditBurnTracking: true
+            hasCredits: false
         )
-        let dNormal = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: aheadTimeSnap, now: now)
-        XCTAssertTrue(dNormal.canRun)
-        XCTAssertEqual(dNormal.runwayMode, .normal)
+        let dBareFree = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: bareFreeSnap, now: now)
+        XCTAssertFalse(dBareFree.canRun)
+        XCTAssertEqual(dBareFree.reason, .freePlanBlocked)
 
-        // Exhausted credits block even with permanent override
+        // 3. Exhausted credits block even with permanent override
         var exhaustedCfg = cfg
         exhaustedCfg.overrideState = .permanent
         let exhaustedSnap = UsageSnapshot(
             provider: .codex,
             burnPct: 100.0,
             elapsedPct: 50.0,
-            resetsAt: cfg.creditExpiresAt,
+            resetsAt: now.addingTimeInterval(7 * 86400),
             source: .liveServerQuota,
             detailLine: "Codex credits exhausted",
             measuredAt: now,
@@ -517,19 +504,15 @@ final class PaceEngineTests: XCTestCase {
         XCTAssertFalse(dExhausted.canRun)
         XCTAssertEqual(dExhausted.reason, .creditsExhausted)
 
-        // Config round-trip & legacy JSON compatibility
+        // 4. Config round-trip & legacy JSON compatibility
         let encoded = try JSONEncoder().encode(cfg)
         let decoded = try JSONDecoder().decode(ProviderConfig.self, from: encoded)
         XCTAssertEqual(decoded.profileHomeOverride, "~/.codex-leanlaw")
         XCTAssertTrue(decoded.useCreditsOverPlanLimits)
-        XCTAssertEqual(decoded.creditBudgetTotal, 60_000, accuracy: 0.01)
 
         let legacyJSON = #"{"enabled":false,"maxConcurrentRuns":1}"#.data(using: .utf8)!
         let legacyDecoded = try JSONDecoder().decode(ProviderConfig.self, from: legacyJSON)
         XCTAssertEqual(legacyDecoded.profileHomeOverride, "")
-        XCTAssertFalse(legacyDecoded.useCreditsOverPlanLimits)
-        XCTAssertEqual(legacyDecoded.creditBudgetTotal, 0.0, accuracy: 0.01)
-        XCTAssertNil(legacyDecoded.creditStartDate)
-        XCTAssertNil(legacyDecoded.creditExpiresAt)
+        XCTAssertTrue(legacyDecoded.useCreditsOverPlanLimits)
     }
 }

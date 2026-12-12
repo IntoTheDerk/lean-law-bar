@@ -496,4 +496,58 @@ final class ConcurrencyGovernorTests: XCTestCase {
         )
         XCTAssertEqual(resTaper.target, 1)
     }
+
+    func testUsingCreditsScalesToMaxConfiguredWorkersAndRespectsWrapUp() {
+        let now = Date()
+        var cfg = ProviderConfig.defaultConfig(for: .codex)
+        cfg.enabled = true
+        cfg.maxConcurrentRuns = 4
+        let policy = AutoDragPolicy.forPreset(.steadyPace)
+        let snap = UsageSnapshot(
+            provider: .codex,
+            burnPct: 0.0,
+            elapsedPct: 0.0,
+            source: .liveServerQuota,
+            detailLine: "Codex Credits: 60,000 cr remaining",
+            measuredAt: now,
+            planLabel: "Free + Credits",
+            isFreePlan: true,
+            hasCredits: true,
+            creditsBalance: 60_000,
+            creditsExhausted: false,
+            isCreditBurnTracking: true
+        )
+
+        let dNormal = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snap, now: now, policy: policy)
+        XCTAssertEqual(dNormal.reason, .usingCredits)
+        let targetNormal = ConcurrencyGovernor.effectiveProviderTarget(
+            provider: .codex,
+            providerConfig: cfg,
+            usage: snap,
+            decision: dNormal,
+            policy: policy,
+            autoScaleEnabled: true,
+            now: now
+        )
+        XCTAssertEqual(targetNormal.target, 4)
+
+        let dWrap = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: snap,
+            now: now,
+            policy: policy,
+            closeOutRequested: true
+        )
+        let targetWrap = ConcurrencyGovernor.effectiveProviderTarget(
+            provider: .codex,
+            providerConfig: cfg,
+            usage: snap,
+            decision: dWrap,
+            policy: policy,
+            autoScaleEnabled: true,
+            now: now
+        )
+        XCTAssertEqual(targetWrap.target, 1)
+    }
 }

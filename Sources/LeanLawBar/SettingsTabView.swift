@@ -754,22 +754,13 @@ struct SettingsTabView: View {
             .foregroundStyle(BrandTheme.ink)
 
             Toggle(
-                "Burn Expiring Credits (over plan limits)",
+                "Auto-use detected credits (over plan limits)",
                 isOn: Binding(
                     get: { pcfg.useCreditsOverPlanLimits },
                     set: { newVal in
                         controller.updateConfig { cfg in
                             var p = cfg.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex)
                             p.useCreditsOverPlanLimits = newVal
-                            if newVal {
-                                let now = Date()
-                                if p.creditStartDate == nil {
-                                    p.creditStartDate = now
-                                }
-                                if p.creditExpiresAt == nil {
-                                    p.creditExpiresAt = now.addingTimeInterval(15 * 86400)
-                                }
-                            }
                             cfg.providers[.codex] = p
                         }
                         Task { await controller.refreshTelemetryAndSetup(includeDisabledProviders: true) }
@@ -780,84 +771,15 @@ struct SettingsTabView: View {
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(BrandTheme.ink)
 
-            if pcfg.useCreditsOverPlanLimits {
-                let now = Date()
-                let daysLeft = pcfg.creditExpiresAt.map {
-                    min(90, max(1, Int(ceil($0.timeIntervalSince(now) / 86400.0))))
-                } ?? 15
-
-                HStack(spacing: 8) {
-                    Text("Credits:")
-                        .font(.system(size: 10))
-                        .foregroundStyle(BrandTheme.inkSoft)
-                    TextField(
-                        "60000",
-                        text: Binding(
-                            get: { pcfg.creditBudgetTotal > 0 ? String(Int(pcfg.creditBudgetTotal.rounded())) : "" },
-                            set: { raw in
-                                let cleaned = raw.filter { $0.isNumber || $0 == "." }
-                                let val = Double(cleaned) ?? 0.0
-                                controller.updateConfig { cfg in
-                                    var p = cfg.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex)
-                                    p.creditBudgetTotal = max(0.0, val)
-                                    cfg.providers[.codex] = p
-                                }
-                                Task { await controller.refreshTelemetryAndSetup(includeDisabledProviders: true) }
-                            }
-                        )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 10, design: .monospaced))
-                    .frame(width: 78)
-
-                    Spacer(minLength: 4)
-
-                    Text("Days left:")
-                        .font(.system(size: 10))
-                        .foregroundStyle(BrandTheme.inkSoft)
-                    Stepper(
-                        "\(daysLeft)d",
-                        value: Binding(
-                            get: { daysLeft },
-                            set: { newDays in
-                                let clamped = min(90, max(1, newDays))
-                                controller.updateConfig { cfg in
-                                    var p = cfg.providers[.codex] ?? ProviderConfig.defaultConfig(for: .codex)
-                                    let currentNow = Date()
-                                    if p.creditStartDate == nil {
-                                        p.creditStartDate = currentNow
-                                    }
-                                    p.creditExpiresAt = currentNow.addingTimeInterval(Double(clamped) * 86400.0)
-                                    cfg.providers[.codex] = p
-                                }
-                                Task { await controller.refreshTelemetryAndSetup(includeDisabledProviders: true) }
-                            }
-                        ),
-                        in: 1...90,
-                        step: 1
-                    )
-                    .font(.system(size: 10))
-                    .monospacedDigit()
-                }
-
-                if let exp = pcfg.creditExpiresAt {
-                    Text("Expires \(codexExpiryLabel(exp)) · Burns credit balance past 5h/weekly caps (even on Free plans). Set Reserve % to 0% above to burn the full pool.")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(BrandTheme.inkSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            Text("Automatically detects Codex credit balance and runs on credits over plan limits (including Free plans with credits) until credits reach 0. No budget or expiry needed.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(BrandTheme.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(8)
         .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(BrandTheme.line, lineWidth: 1))
         .padding(.top, 2)
-    }
-
-    private func codexExpiryLabel(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d"
-        return fmt.string(from: date)
     }
 
     private var updatePillText: String {

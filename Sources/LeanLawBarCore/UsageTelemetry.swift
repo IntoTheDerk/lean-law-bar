@@ -689,156 +689,42 @@ public enum UsageTelemetry {
             }
         }
 
-        if providerConfig.useCreditsOverPlanLimits {
-            let isFree: Bool
-            if let rl = newestRateLimit {
-                if let sessionPlan = rl.planType {
-                    if isFreePlanName(sessionPlan) {
-                        isFree = true
-                    } else if let authPlan, authPlan.isFreeOrExpired {
-                        let authNewer = (authMTime == nil || authMTime! >= rl.timestamp)
-                        let subAlreadyExpired = (authPlan.subscriptionEndedAt != nil && authPlan.subscriptionEndedAt! <= now && rl.timestamp <= authPlan.subscriptionEndedAt!)
-                        isFree = authNewer || subAlreadyExpired
-                    } else {
-                        isFree = false
-                    }
-                } else {
-                    isFree = authPlan?.isFreeOrExpired ?? false
-                }
-            } else {
-                isFree = authPlan?.isFreeOrExpired ?? false
-            }
-
-            let creditElapsed: Double
-            let daysLeftSuffix: String
-            if let exp = providerConfig.creditExpiresAt {
-                if exp <= now {
-                    return UsageSnapshot(
-                        provider: .codex,
-                        burnPct: 100.0,
-                        elapsedPct: 100.0,
-                        resetsAt: exp,
-                        source: newestRateLimit != nil ? .liveServerQuota : .unavailable,
-                        rawUnitsThisWeek: newestRateLimit?.creditsBalance ?? 0.0,
-                        detailLine: "Codex credit window expired",
-                        measuredAt: now,
-                        planLabel: "Credits",
-                        isFreePlan: isFree,
-                        hasCredits: false,
-                        creditsUnlimited: newestRateLimit?.creditsUnlimited ?? false,
-                        creditsBalance: newestRateLimit?.creditsBalance ?? 0.0,
-                        creditsExhausted: true,
-                        isCreditBurnTracking: true
-                    )
-                }
-                let start = min(providerConfig.creditStartDate ?? now, exp.addingTimeInterval(-3600))
-                let windowSecs = max(3600.0, exp.timeIntervalSince(start))
-                creditElapsed = PaceEngine.elapsedPercent(resetsAt: exp, windowSeconds: windowSecs, now: now)
-                let daysLeft = max(1, Int(ceil(exp.timeIntervalSince(now) / 86400.0)))
-                daysLeftSuffix = " · \(daysLeft)d left"
-            } else {
-                creditElapsed = fallbackWindow.elapsedPct
-                daysLeftSuffix = ""
-            }
-
-            guard let rl = newestRateLimit else {
-                let detail: String
-                if let customHome, !authFileExists {
-                    detail = "Codex profile not signed in yet (\(customHome.lastPathComponent)) — sign in via Settings"
-                } else if providerConfig.creditBudgetTotal > 0 {
-                    detail = "Codex Credits (\(formatCredits(providerConfig.creditBudgetTotal)) cr target\(daysLeftSuffix) · awaiting first session)"
-                } else {
-                    detail = "Codex Credits mode active (awaiting first session)"
-                }
+        guard let rl = newestRateLimit else {
+            let authIsFree = authPlan?.isFreeOrExpired ?? false
+            if let customHome, !authFileExists {
                 return UsageSnapshot(
                     provider: .codex,
                     burnPct: 0.0,
-                    elapsedPct: creditElapsed,
-                    resetsAt: providerConfig.creditExpiresAt ?? fallbackWindow.weekEnd,
+                    elapsedPct: fallbackWindow.elapsedPct,
+                    resetsAt: fallbackWindow.weekEnd,
                     source: .unavailable,
-                    rawUnitsThisWeek: providerConfig.creditBudgetTotal,
-                    detailLine: detail,
+                    rawUnitsThisWeek: 0.0,
+                    detailLine: "Codex profile not signed in yet (\(customHome.lastPathComponent)) — sign in via Settings",
                     measuredAt: now,
-                    planLabel: isFree ? "Free + Credits" : "Credits",
-                    isFreePlan: isFree,
+                    planLabel: authIsFree ? "Free" : nil,
+                    isFreePlan: authIsFree,
+                    hasCredits: false,
+                    isCreditBurnTracking: false
+                )
+            }
+            if let customHome, authFileExists, providerConfig.useCreditsOverPlanLimits {
+                return UsageSnapshot(
+                    provider: .codex,
+                    burnPct: 0.0,
+                    elapsedPct: 0.0,
+                    resetsAt: fallbackWindow.weekEnd,
+                    source: .unavailable,
+                    rawUnitsThisWeek: 0.0,
+                    detailLine: "Codex profile ready (\(customHome.lastPathComponent)) — first run auto-detects credits",
+                    measuredAt: now,
+                    planLabel: authIsFree ? "Free + Credits" : "Credits",
+                    isFreePlan: authIsFree,
                     hasCredits: true,
-                    creditsUnlimited: false,
-                    creditsBalance: providerConfig.creditBudgetTotal > 0 ? providerConfig.creditBudgetTotal : nil,
                     creditsExhausted: false,
                     isCreditBurnTracking: true
                 )
             }
-
-            let exhausted = rl.spendControlReached
-                || (rl.creditsPresent && !rl.creditsUnlimited && (!rl.hasCredits || (rl.creditsBalance ?? 0.0) <= 0.0))
-            if exhausted {
-                return UsageSnapshot(
-                    provider: .codex,
-                    burnPct: 100.0,
-                    elapsedPct: creditElapsed,
-                    resetsAt: providerConfig.creditExpiresAt ?? rl.resetsAt,
-                    source: .liveServerQuota,
-                    rawUnitsThisWeek: rl.creditsBalance ?? 0.0,
-                    detailLine: rl.spendControlReached
-                        ? "Codex spend control reached"
-                        : "Codex credits exhausted (0 cr remaining)",
-                    measuredAt: now,
-                    planLabel: "Credits",
-                    isFreePlan: isFree,
-                    hasCredits: false,
-                    creditsUnlimited: rl.creditsUnlimited,
-                    creditsBalance: rl.creditsBalance ?? 0.0,
-                    creditsExhausted: true,
-                    isCreditBurnTracking: true
-                )
-            }
-
-            let burnPct: Double
-            if let bal = rl.creditsBalance, !rl.creditsUnlimited, providerConfig.creditBudgetTotal > 0 {
-                let effectiveTotal = max(providerConfig.creditBudgetTotal, bal)
-                burnPct = round2(min(100.0, max(0.0, ((effectiveTotal - bal) / effectiveTotal) * 100.0)))
-            } else {
-                burnPct = 0.0
-            }
-
-            let basePlan = isFree ? "Free" : (formatPlanDisplayName(rl.planType ?? authPlan?.planType) ?? "Paid")
-            let planPctStr = "plan \(Int(round(rl.usedPercent)))%"
-            let detail: String
-            if rl.creditsUnlimited {
-                detail = "Codex Unlimited Credits\(daysLeftSuffix) (\(planPctStr))"
-            } else if let bal = rl.creditsBalance {
-                if providerConfig.creditBudgetTotal > 0 {
-                    let effectiveTotal = max(providerConfig.creditBudgetTotal, bal)
-                    detail = "Codex Credits: \(formatCredits(bal)) / \(formatCredits(effectiveTotal)) cr left\(daysLeftSuffix) (\(planPctStr))"
-                } else {
-                    detail = "Codex Credits: \(formatCredits(bal)) cr left\(daysLeftSuffix) (\(planPctStr))"
-                }
-            } else {
-                detail = "Codex Credits mode\(daysLeftSuffix) (\(planPctStr))"
-            }
-
-            return UsageSnapshot(
-                provider: .codex,
-                burnPct: burnPct,
-                elapsedPct: creditElapsed,
-                resetsAt: providerConfig.creditExpiresAt ?? rl.resetsAt,
-                fiveHourBurnPct: nil,
-                source: .liveServerQuota,
-                rawUnitsThisWeek: rl.creditsBalance ?? burnPct,
-                detailLine: detail,
-                measuredAt: now,
-                planLabel: "\(basePlan) + Credits",
-                isFreePlan: isFree,
-                hasCredits: rl.hasCredits || !rl.creditsPresent,
-                creditsUnlimited: rl.creditsUnlimited,
-                creditsBalance: rl.creditsBalance,
-                creditsExhausted: false,
-                isCreditBurnTracking: true
-            )
-        }
-
-        guard let rl = newestRateLimit else {
-            if let authPlan, authPlan.isFreeOrExpired {
+            if authIsFree {
                 return UsageSnapshot(
                     provider: .codex,
                     burnPct: 0.0,
@@ -850,18 +736,6 @@ public enum UsageTelemetry {
                     measuredAt: now,
                     planLabel: "Free",
                     isFreePlan: true
-                )
-            }
-            if let customHome, !authFileExists {
-                return UsageSnapshot(
-                    provider: .codex,
-                    burnPct: 0.0,
-                    elapsedPct: fallbackWindow.elapsedPct,
-                    resetsAt: fallbackWindow.weekEnd,
-                    source: .unavailable,
-                    rawUnitsThisWeek: 0.0,
-                    detailLine: "Codex profile not signed in yet (\(customHome.lastPathComponent))",
-                    measuredAt: now
                 )
             }
             return UsageSnapshot(
@@ -893,17 +767,81 @@ public enum UsageTelemetry {
         }
 
         let planLabel = isFree ? "Free" : formatPlanDisplayName(rl.planType ?? authPlan?.planType)
+        let hasActiveCredits = rl.creditsPresent
+            && !rl.spendControlReached
+            && rl.hasCredits
+            && (rl.creditsUnlimited || (rl.creditsBalance ?? 0.0) > 0.0)
+        let creditsDepleted = rl.spendControlReached
+            || (rl.creditsPresent && rl.hasCredits && !rl.creditsUnlimited && (rl.creditsBalance ?? 0.0) <= 0.0)
+        let useCreditsNow = providerConfig.useCreditsOverPlanLimits && (isFree || rl.usedPercent >= 100.0)
+
+        if useCreditsNow && hasActiveCredits {
+            let planPctStr = "plan \(Int(round(rl.usedPercent)))%"
+            let detail = rl.creditsUnlimited
+                ? "Codex Credits: unlimited (\(planPctStr))"
+                : "Codex Credits: \(formatCredits(rl.creditsBalance ?? 0.0)) cr remaining (\(planPctStr))"
+            let creditPlanLabel = isFree ? "Free + Credits" : "\(planLabel ?? "Paid") + Credits"
+            return UsageSnapshot(
+                provider: .codex,
+                burnPct: 0.0,
+                elapsedPct: 0.0,
+                resetsAt: rl.resetsAt,
+                fiveHourBurnPct: nil,
+                source: .liveServerQuota,
+                rawUnitsThisWeek: rl.creditsBalance ?? 0.0,
+                detailLine: detail,
+                measuredAt: now,
+                planLabel: creditPlanLabel,
+                isFreePlan: isFree,
+                hasCredits: true,
+                creditsUnlimited: rl.creditsUnlimited,
+                creditsBalance: rl.creditsBalance,
+                creditsExhausted: false,
+                isCreditBurnTracking: true
+            )
+        }
+
+        if useCreditsNow && creditsDepleted {
+            return UsageSnapshot(
+                provider: .codex,
+                burnPct: 100.0,
+                elapsedPct: 100.0,
+                resetsAt: rl.resetsAt,
+                source: .liveServerQuota,
+                rawUnitsThisWeek: rl.creditsBalance ?? 0.0,
+                detailLine: rl.spendControlReached
+                    ? "Codex spend control reached"
+                    : "Codex credits exhausted (0 cr remaining)",
+                measuredAt: now,
+                planLabel: "Credits",
+                isFreePlan: isFree,
+                hasCredits: false,
+                creditsUnlimited: false,
+                creditsBalance: rl.creditsBalance ?? 0.0,
+                creditsExhausted: true,
+                isCreditBurnTracking: true
+            )
+        }
+
+        let creditsSuffix: String
+        if hasActiveCredits {
+            creditsSuffix = rl.creditsUnlimited
+                ? " · unlimited cr"
+                : " · \(formatCredits(rl.creditsBalance ?? 0.0)) cr"
+        } else {
+            creditsSuffix = ""
+        }
 
         if rl.resetsAt <= now {
             let detail: String
             if isFree {
-                if rl.hasCredits, let bal = rl.creditsBalance, bal > 0 {
-                    detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Credit Burn in Settings)"
+                if hasActiveCredits, !providerConfig.useCreditsOverPlanLimits, let bal = rl.creditsBalance, bal > 0 {
+                    detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Auto-use Credits in Settings)"
                 } else {
                     detail = "Codex Free plan (window reset) — skipped"
                 }
             } else {
-                detail = "Codex window reset (0.0% used)"
+                detail = "Codex window reset (0.0% used)\(creditsSuffix)"
             }
             return UsageSnapshot(
                 provider: .codex,
@@ -916,7 +854,7 @@ public enum UsageTelemetry {
                 measuredAt: now,
                 planLabel: planLabel,
                 isFreePlan: isFree,
-                hasCredits: rl.hasCredits,
+                hasCredits: hasActiveCredits,
                 creditsUnlimited: rl.creditsUnlimited,
                 creditsBalance: rl.creditsBalance
             )
@@ -931,15 +869,15 @@ public enum UsageTelemetry {
         let days = rl.windowMinutes / 1440.0
         let detail: String
         if isFree {
-            if rl.hasCredits, let bal = rl.creditsBalance, bal > 0 {
-                detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Credit Burn in Settings)"
+            if hasActiveCredits, !providerConfig.useCreditsOverPlanLimits, let bal = rl.creditsBalance, bal > 0 {
+                detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Auto-use Credits in Settings)"
             } else {
                 detail = String(format: "Codex Free plan: %.1f%% used (%.0fd window) — skipped", burn, days)
             }
         } else if let planLabel {
-            detail = String(format: "Codex %@: %.1f%% used (%.0fd window)", planLabel, burn, days)
+            detail = String(format: "Codex %@: %.1f%% used (%.0fd window)%@", planLabel, burn, days, creditsSuffix)
         } else {
-            detail = String(format: "Codex server limit: %.1f%% used (%.0fd window)", burn, days)
+            detail = String(format: "Codex server limit: %.1f%% used (%.0fd window)%@", burn, days, creditsSuffix)
         }
         return UsageSnapshot(
             provider: .codex,
@@ -952,7 +890,7 @@ public enum UsageTelemetry {
             measuredAt: now,
             planLabel: planLabel,
             isFreePlan: isFree,
-            hasCredits: rl.hasCredits,
+            hasCredits: hasActiveCredits,
             creditsUnlimited: rl.creditsUnlimited,
             creditsBalance: rl.creditsBalance
         )

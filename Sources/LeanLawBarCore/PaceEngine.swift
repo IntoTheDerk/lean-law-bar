@@ -205,7 +205,7 @@ public enum PaceEngine {
     ) -> Bool {
         guard usage.isFreePlan else { return false }
         if providerConfig.allowFreePlan { return false }
-        if providerConfig.useCreditsOverPlanLimits && !usage.creditsExhausted { return false }
+        if providerConfig.useCreditsOverPlanLimits && usage.hasCredits && !usage.creditsExhausted { return false }
         return true
     }
 
@@ -319,6 +319,20 @@ public enum PaceEngine {
                 deltaPct: delta,
                 reserveCapPct: reserveCap,
                 overrideActive: false
+            )
+        }
+
+        if providerConfig.useCreditsOverPlanLimits && usage.isCreditBurnTracking && usage.hasCredits && !usage.creditsExhausted {
+            return PaceDecision(
+                canRun: true,
+                reason: .usingCredits,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: 100.0,
+                overrideActive: false,
+                runwayMode: closeOutRequested ? .wrapUp : .normal,
+                runwayReason: closeOutRequested ? "manual close-out" : nil
             )
         }
 

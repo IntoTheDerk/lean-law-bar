@@ -434,7 +434,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         maxConcurrentRuns: Int = 1,
         allowFreePlan: Bool = false,
         profileHomeOverride: String = "",
-        useCreditsOverPlanLimits: Bool = false,
+        useCreditsOverPlanLimits: Bool = true,
         creditBudgetTotal: Double = 0.0,
         creditStartDate: Date? = nil,
         creditExpiresAt: Date? = nil
@@ -504,7 +504,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.maxConcurrentRuns = min(8, max(1, rawRuns))
         self.allowFreePlan = try c.decodeIfPresent(Bool.self, forKey: .allowFreePlan) ?? false
         self.profileHomeOverride = try c.decodeIfPresent(String.self, forKey: .profileHomeOverride) ?? ""
-        self.useCreditsOverPlanLimits = try c.decodeIfPresent(Bool.self, forKey: .useCreditsOverPlanLimits) ?? false
+        self.useCreditsOverPlanLimits = try c.decodeIfPresent(Bool.self, forKey: .useCreditsOverPlanLimits) ?? true
         let rawCreditTotal = try c.decodeIfPresent(Double.self, forKey: .creditBudgetTotal) ?? 0.0
         self.creditBudgetTotal = max(0.0, rawCreditTotal)
         self.creditStartDate = try c.decodeIfPresent(Date.self, forKey: .creditStartDate)
@@ -1809,6 +1809,7 @@ public enum PaceReason: String, Codable, Sendable {
     case providerDisabled
     case freePlanBlocked
     case creditsExhausted
+    case usingCredits
     case failureBackoff
     case overrideActive
     case onBatteryPower
@@ -1826,6 +1827,7 @@ public enum PaceReason: String, Codable, Sendable {
         case .providerDisabled: return "Provider off"
         case .freePlanBlocked: return "Free plan (blocked)"
         case .creditsExhausted: return "Credits exhausted"
+        case .usingCredits: return "Using credits"
         case .failureBackoff: return "Cooling down after failures"
         case .overrideActive: return "Override active"
         case .onBatteryPower: return "Paused on battery"

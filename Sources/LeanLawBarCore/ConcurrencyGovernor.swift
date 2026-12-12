@@ -210,6 +210,13 @@ public enum ConcurrencyGovernor {
             return (maxSlots, "Override \(maxSlots)/\(maxSlots)")
         }
 
+        if decision.reason == .usingCredits {
+            if decision.runwayMode == .wrapUp {
+                return (1, "Auto 1/\(maxSlots) (wrap-up)")
+            }
+            return (maxSlots, "Credits \(maxSlots)/\(maxSlots)")
+        }
+
         if decision.reason == .endOfWeekSweep {
             if decision.runwayMode == .wrapUp {
                 return (1, "Auto 1/\(maxSlots) (\(safetyNote ?? "wrap-up"))")

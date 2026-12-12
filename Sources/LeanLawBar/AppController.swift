@@ -1605,8 +1605,12 @@ final class AppController: ObservableObject {
             return
         }
         if manualTrigger, let snap = usageSnapshots[provider] {
+            let usingActiveCredits = pcfg.useCreditsOverPlanLimits
+                && snap.isCreditBurnTracking
+                && snap.hasCredits
+                && !snap.creditsExhausted
             let reserveCap = max(0.0, 100.0 - pcfg.reserveHeadroomPct)
-            if snap.burnPct >= reserveCap && !pcfg.overrideState.isActive() {
+            if !usingActiveCredits && snap.burnPct >= reserveCap && !pcfg.overrideState.isActive() {
                 lastErrorMessage = "\(provider.displayName) is at \(Int(snap.burnPct))% (>= \(Int(reserveCap))% reserve cap). Grant an Override to force run."
                 return
             }
