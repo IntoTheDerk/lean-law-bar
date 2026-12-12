@@ -46,6 +46,45 @@ public enum UsageTelemetry {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude/burn", isDirectory: true)
     }
 
+    public static func resolvedCustomCodexHome(overridePath: String) -> URL? {
+        let trimmed = overridePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true)
+    }
+
+    public static func codexHomeDirectory(
+        overridePath: String = "",
+        fileManager: FileManager = .default
+    ) -> URL {
+        resolvedCustomCodexHome(overridePath: overridePath)
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+    }
+
+    public static func codexSessionsDir(
+        overridePath: String = "",
+        fileManager: FileManager = .default
+    ) -> URL {
+        codexHomeDirectory(overridePath: overridePath, fileManager: fileManager)
+            .appendingPathComponent("sessions", isDirectory: true)
+    }
+
+    public static func codexAuthURL(
+        overridePath: String = "",
+        fileManager: FileManager = .default
+    ) -> URL {
+        codexHomeDirectory(overridePath: overridePath, fileManager: fileManager)
+            .appendingPathComponent("auth.json", isDirectory: false)
+    }
+
+    public static func codexModelsCacheURL(
+        overridePath: String = "",
+        fileManager: FileManager = .default
+    ) -> URL {
+        codexHomeDirectory(overridePath: overridePath, fileManager: fileManager)
+            .appendingPathComponent("models_cache.json", isDirectory: false)
+    }
+
     public static func defaultCodexSessionsDir(fileManager: FileManager = .default) -> URL {
         fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions", isDirectory: true)
     }
@@ -269,19 +308,34 @@ public enum UsageTelemetry {
         public var windowMinutes: Double
         public var resetsAt: Date
         public var planType: String?
+        public var creditsPresent: Bool
+        public var hasCredits: Bool
+        public var creditsUnlimited: Bool
+        public var creditsBalance: Double?
+        public var spendControlReached: Bool
 
         public init(
             timestamp: Date,
             usedPercent: Double,
             windowMinutes: Double,
             resetsAt: Date,
-            planType: String? = nil
+            planType: String? = nil,
+            creditsPresent: Bool = false,
+            hasCredits: Bool = false,
+            creditsUnlimited: Bool = false,
+            creditsBalance: Double? = nil,
+            spendControlReached: Bool = false
         ) {
             self.timestamp = timestamp
             self.usedPercent = usedPercent
             self.windowMinutes = windowMinutes
             self.resetsAt = resetsAt
             self.planType = planType
+            self.creditsPresent = creditsPresent
+            self.hasCredits = hasCredits
+            self.creditsUnlimited = creditsUnlimited
+            self.creditsBalance = creditsBalance
+            self.spendControlReached = spendControlReached
         }
     }
 
@@ -307,8 +361,36 @@ public enum UsageTelemetry {
         let rate_limits: CodexRateLimits?
     }
 
+    private struct CodexCredits: Decodable {
+        let has_credits: Bool?
+        let unlimited: Bool?
+        let balance: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case has_credits
+            case unlimited
+            case balance
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.has_credits = try c.decodeIfPresent(Bool.self, forKey: .has_credits)
+            self.unlimited = try c.decodeIfPresent(Bool.self, forKey: .unlimited)
+            if let num = try? c.decodeIfPresent(Double.self, forKey: .balance) {
+                self.balance = num
+            } else if let str = try? c.decodeIfPresent(String.self, forKey: .balance),
+                      let num = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                self.balance = num
+            } else {
+                self.balance = nil
+            }
+        }
+    }
+
     private struct CodexRateLimits: Decodable {
         let primary: CodexWindow?
+        let credits: CodexCredits?
+        let spend_control_reached: Bool?
         let plan_type: String?
     }
 
@@ -489,19 +571,30 @@ public enum UsageTelemetry {
             guard lineSlice.range(of: tokenCountMarker) != nil,
                   let env = try? decoder.decode(CodexLineEnvelope.self, from: Data(lineSlice)),
                   env.payload?.type == "token_count",
-                  let primary = env.payload?.rate_limits?.primary,
-                  let used = primary.used_percent,
-                  let resetsEpoch = primary.resets_at else {
+                  let rateLimits = env.payload?.rate_limits else {
+                return
+            }
+            let primary = rateLimits.primary
+            let hasPrimary = primary?.used_percent != nil && primary?.resets_at != nil
+            let creditsObj = rateLimits.credits
+            guard hasPrimary || creditsObj != nil else {
                 return
             }
             let ts = parseISO8601(env.timestamp, fractional: fractional, basic: basic) ?? fallbackTimestamp
-            let windowMinutes = primary.window_minutes ?? 10080.0
+            let used = primary?.used_percent ?? 100.0
+            let windowMinutes = primary?.window_minutes ?? 10080.0
+            let resetsAt = (primary?.resets_at).map { Date(timeIntervalSince1970: $0) } ?? ts
             let parsed = CodexRateLimitParsed(
                 timestamp: ts,
                 usedPercent: used,
                 windowMinutes: windowMinutes,
-                resetsAt: Date(timeIntervalSince1970: resetsEpoch),
-                planType: env.payload?.rate_limits?.plan_type
+                resetsAt: resetsAt,
+                planType: rateLimits.plan_type,
+                creditsPresent: creditsObj != nil,
+                hasCredits: creditsObj?.has_credits ?? false,
+                creditsUnlimited: creditsObj?.unlimited ?? false,
+                creditsBalance: creditsObj?.balance,
+                spendControlReached: rateLimits.spend_control_reached ?? false
             )
             if let existing = latest {
                 if parsed.timestamp >= existing.timestamp {
@@ -515,7 +608,7 @@ public enum UsageTelemetry {
     }
 
     public static func scanCodexSessions(
-        sessionsDir: URL = defaultCodexSessionsDir(),
+        sessionsDir: URL? = nil,
         authURL: URL? = nil,
         providerConfig: ProviderConfig,
         timeZone: TimeZone,
@@ -523,8 +616,20 @@ public enum UsageTelemetry {
         maxFilesToInspect: Int = 20
     ) -> UsageSnapshot {
         let fm = FileManager.default
-        let effectiveAuthURL = authURL
-            ?? (sessionsDir.standardizedFileURL == defaultCodexSessionsDir().standardizedFileURL ? defaultCodexAuthURL() : nil)
+        let customHome = resolvedCustomCodexHome(overridePath: providerConfig.profileHomeOverride)
+        let effectiveSessionsDir = sessionsDir ?? codexSessionsDir(overridePath: providerConfig.profileHomeOverride)
+        let effectiveAuthURL: URL?
+        if let authURL {
+            effectiveAuthURL = authURL
+        } else if sessionsDir == nil {
+            effectiveAuthURL = codexAuthURL(overridePath: providerConfig.profileHomeOverride)
+        } else if sessionsDir!.standardizedFileURL == defaultCodexSessionsDir().standardizedFileURL {
+            effectiveAuthURL = defaultCodexAuthURL()
+        } else {
+            effectiveAuthURL = nil
+        }
+
+        let authFileExists = effectiveAuthURL.map { fm.fileExists(atPath: $0.path) } ?? false
         var authPlan: CodexAuthPlanInfo?
         var authMTime: Date?
         if let effectiveAuthURL,
@@ -542,7 +647,7 @@ public enum UsageTelemetry {
 
         var filesWithDates: [(url: URL, mtime: Date, size: Int64)] = []
         if let enumerator = fm.enumerator(
-            at: sessionsDir,
+            at: effectiveSessionsDir,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) {
@@ -584,6 +689,154 @@ public enum UsageTelemetry {
             }
         }
 
+        if providerConfig.useCreditsOverPlanLimits {
+            let isFree: Bool
+            if let rl = newestRateLimit {
+                if let sessionPlan = rl.planType {
+                    if isFreePlanName(sessionPlan) {
+                        isFree = true
+                    } else if let authPlan, authPlan.isFreeOrExpired {
+                        let authNewer = (authMTime == nil || authMTime! >= rl.timestamp)
+                        let subAlreadyExpired = (authPlan.subscriptionEndedAt != nil && authPlan.subscriptionEndedAt! <= now && rl.timestamp <= authPlan.subscriptionEndedAt!)
+                        isFree = authNewer || subAlreadyExpired
+                    } else {
+                        isFree = false
+                    }
+                } else {
+                    isFree = authPlan?.isFreeOrExpired ?? false
+                }
+            } else {
+                isFree = authPlan?.isFreeOrExpired ?? false
+            }
+
+            let creditElapsed: Double
+            let daysLeftSuffix: String
+            if let exp = providerConfig.creditExpiresAt {
+                if exp <= now {
+                    return UsageSnapshot(
+                        provider: .codex,
+                        burnPct: 100.0,
+                        elapsedPct: 100.0,
+                        resetsAt: exp,
+                        source: newestRateLimit != nil ? .liveServerQuota : .unavailable,
+                        rawUnitsThisWeek: newestRateLimit?.creditsBalance ?? 0.0,
+                        detailLine: "Codex credit window expired",
+                        measuredAt: now,
+                        planLabel: "Credits",
+                        isFreePlan: isFree,
+                        hasCredits: false,
+                        creditsUnlimited: newestRateLimit?.creditsUnlimited ?? false,
+                        creditsBalance: newestRateLimit?.creditsBalance ?? 0.0,
+                        creditsExhausted: true,
+                        isCreditBurnTracking: true
+                    )
+                }
+                let start = min(providerConfig.creditStartDate ?? now, exp.addingTimeInterval(-3600))
+                let windowSecs = max(3600.0, exp.timeIntervalSince(start))
+                creditElapsed = PaceEngine.elapsedPercent(resetsAt: exp, windowSeconds: windowSecs, now: now)
+                let daysLeft = max(1, Int(ceil(exp.timeIntervalSince(now) / 86400.0)))
+                daysLeftSuffix = " · \(daysLeft)d left"
+            } else {
+                creditElapsed = fallbackWindow.elapsedPct
+                daysLeftSuffix = ""
+            }
+
+            guard let rl = newestRateLimit else {
+                let detail: String
+                if let customHome, !authFileExists {
+                    detail = "Codex profile not signed in yet (\(customHome.lastPathComponent)) — sign in via Settings"
+                } else if providerConfig.creditBudgetTotal > 0 {
+                    detail = "Codex Credits (\(formatCredits(providerConfig.creditBudgetTotal)) cr target\(daysLeftSuffix) · awaiting first session)"
+                } else {
+                    detail = "Codex Credits mode active (awaiting first session)"
+                }
+                return UsageSnapshot(
+                    provider: .codex,
+                    burnPct: 0.0,
+                    elapsedPct: creditElapsed,
+                    resetsAt: providerConfig.creditExpiresAt ?? fallbackWindow.weekEnd,
+                    source: .unavailable,
+                    rawUnitsThisWeek: providerConfig.creditBudgetTotal,
+                    detailLine: detail,
+                    measuredAt: now,
+                    planLabel: isFree ? "Free + Credits" : "Credits",
+                    isFreePlan: isFree,
+                    hasCredits: true,
+                    creditsUnlimited: false,
+                    creditsBalance: providerConfig.creditBudgetTotal > 0 ? providerConfig.creditBudgetTotal : nil,
+                    creditsExhausted: false,
+                    isCreditBurnTracking: true
+                )
+            }
+
+            let exhausted = rl.spendControlReached
+                || (rl.creditsPresent && !rl.creditsUnlimited && (!rl.hasCredits || (rl.creditsBalance ?? 0.0) <= 0.0))
+            if exhausted {
+                return UsageSnapshot(
+                    provider: .codex,
+                    burnPct: 100.0,
+                    elapsedPct: creditElapsed,
+                    resetsAt: providerConfig.creditExpiresAt ?? rl.resetsAt,
+                    source: .liveServerQuota,
+                    rawUnitsThisWeek: rl.creditsBalance ?? 0.0,
+                    detailLine: rl.spendControlReached
+                        ? "Codex spend control reached"
+                        : "Codex credits exhausted (0 cr remaining)",
+                    measuredAt: now,
+                    planLabel: "Credits",
+                    isFreePlan: isFree,
+                    hasCredits: false,
+                    creditsUnlimited: rl.creditsUnlimited,
+                    creditsBalance: rl.creditsBalance ?? 0.0,
+                    creditsExhausted: true,
+                    isCreditBurnTracking: true
+                )
+            }
+
+            let burnPct: Double
+            if let bal = rl.creditsBalance, !rl.creditsUnlimited, providerConfig.creditBudgetTotal > 0 {
+                let effectiveTotal = max(providerConfig.creditBudgetTotal, bal)
+                burnPct = round2(min(100.0, max(0.0, ((effectiveTotal - bal) / effectiveTotal) * 100.0)))
+            } else {
+                burnPct = 0.0
+            }
+
+            let basePlan = isFree ? "Free" : (formatPlanDisplayName(rl.planType ?? authPlan?.planType) ?? "Paid")
+            let planPctStr = "plan \(Int(round(rl.usedPercent)))%"
+            let detail: String
+            if rl.creditsUnlimited {
+                detail = "Codex Unlimited Credits\(daysLeftSuffix) (\(planPctStr))"
+            } else if let bal = rl.creditsBalance {
+                if providerConfig.creditBudgetTotal > 0 {
+                    let effectiveTotal = max(providerConfig.creditBudgetTotal, bal)
+                    detail = "Codex Credits: \(formatCredits(bal)) / \(formatCredits(effectiveTotal)) cr left\(daysLeftSuffix) (\(planPctStr))"
+                } else {
+                    detail = "Codex Credits: \(formatCredits(bal)) cr left\(daysLeftSuffix) (\(planPctStr))"
+                }
+            } else {
+                detail = "Codex Credits mode\(daysLeftSuffix) (\(planPctStr))"
+            }
+
+            return UsageSnapshot(
+                provider: .codex,
+                burnPct: burnPct,
+                elapsedPct: creditElapsed,
+                resetsAt: providerConfig.creditExpiresAt ?? rl.resetsAt,
+                fiveHourBurnPct: nil,
+                source: .liveServerQuota,
+                rawUnitsThisWeek: rl.creditsBalance ?? burnPct,
+                detailLine: detail,
+                measuredAt: now,
+                planLabel: "\(basePlan) + Credits",
+                isFreePlan: isFree,
+                hasCredits: rl.hasCredits || !rl.creditsPresent,
+                creditsUnlimited: rl.creditsUnlimited,
+                creditsBalance: rl.creditsBalance,
+                creditsExhausted: false,
+                isCreditBurnTracking: true
+            )
+        }
+
         guard let rl = newestRateLimit else {
             if let authPlan, authPlan.isFreeOrExpired {
                 return UsageSnapshot(
@@ -597,6 +850,18 @@ public enum UsageTelemetry {
                     measuredAt: now,
                     planLabel: "Free",
                     isFreePlan: true
+                )
+            }
+            if let customHome, !authFileExists {
+                return UsageSnapshot(
+                    provider: .codex,
+                    burnPct: 0.0,
+                    elapsedPct: fallbackWindow.elapsedPct,
+                    resetsAt: fallbackWindow.weekEnd,
+                    source: .unavailable,
+                    rawUnitsThisWeek: 0.0,
+                    detailLine: "Codex profile not signed in yet (\(customHome.lastPathComponent))",
+                    measuredAt: now
                 )
             }
             return UsageSnapshot(
@@ -630,9 +895,16 @@ public enum UsageTelemetry {
         let planLabel = isFree ? "Free" : formatPlanDisplayName(rl.planType ?? authPlan?.planType)
 
         if rl.resetsAt <= now {
-            let detail = isFree
-                ? "Codex Free plan (window reset) — skipped"
-                : "Codex window reset (0.0% used)"
+            let detail: String
+            if isFree {
+                if rl.hasCredits, let bal = rl.creditsBalance, bal > 0 {
+                    detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Credit Burn in Settings)"
+                } else {
+                    detail = "Codex Free plan (window reset) — skipped"
+                }
+            } else {
+                detail = "Codex window reset (0.0% used)"
+            }
             return UsageSnapshot(
                 provider: .codex,
                 burnPct: 0.0,
@@ -643,7 +915,10 @@ public enum UsageTelemetry {
                 detailLine: detail,
                 measuredAt: now,
                 planLabel: planLabel,
-                isFreePlan: isFree
+                isFreePlan: isFree,
+                hasCredits: rl.hasCredits,
+                creditsUnlimited: rl.creditsUnlimited,
+                creditsBalance: rl.creditsBalance
             )
         }
 
@@ -656,7 +931,11 @@ public enum UsageTelemetry {
         let days = rl.windowMinutes / 1440.0
         let detail: String
         if isFree {
-            detail = String(format: "Codex Free plan: %.1f%% used (%.0fd window) — skipped", burn, days)
+            if rl.hasCredits, let bal = rl.creditsBalance, bal > 0 {
+                detail = "Codex Free plan (\(formatCredits(bal)) cr available — enable Credit Burn in Settings)"
+            } else {
+                detail = String(format: "Codex Free plan: %.1f%% used (%.0fd window) — skipped", burn, days)
+            }
         } else if let planLabel {
             detail = String(format: "Codex %@: %.1f%% used (%.0fd window)", planLabel, burn, days)
         } else {
@@ -672,7 +951,10 @@ public enum UsageTelemetry {
             detailLine: detail,
             measuredAt: now,
             planLabel: planLabel,
-            isFreePlan: isFree
+            isFreePlan: isFree,
+            hasCredits: rl.hasCredits,
+            creditsUnlimited: rl.creditsUnlimited,
+            creditsBalance: rl.creditsBalance
         )
     }
 
@@ -1207,6 +1489,15 @@ public enum UsageTelemetry {
         guard let value, !value.isEmpty else { return nil }
         return makeISOFormatter(fractional: true).date(from: value)
             ?? makeISOFormatter(fractional: false).date(from: value)
+    }
+
+    public static func formatCredits(_ value: Double) -> String {
+        let rounded = Int(max(0.0, value).rounded())
+        let fmt = NumberFormatter()
+        fmt.numberStyle = .decimal
+        fmt.usesGroupingSeparator = true
+        fmt.locale = Locale(identifier: "en_US")
+        return fmt.string(from: NSNumber(value: rounded)) ?? String(rounded)
     }
 
     private static func round2(_ v: Double) -> Double {

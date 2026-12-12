@@ -802,6 +802,7 @@ struct ModesGlossaryView: View {
         ("Runway (Normal → Conserve → Wrap-up)", "Automatically tapers to 1 worker and skips new claims/audits as quota, pace, schedule, or weekly reset approaches."),
         ("Close Out", "Runs 1 worker (25m cap) to finish hanging Ready PRs, Steward feedback, confirmed Draft promotions, orphaned Drafts, and active Claims, then pauses automatically."),
         ("Override", "Temporarily bypasses weekly pace & reserve caps for the chosen window (always stops on free/expired plans)."),
+        ("Credit Burn (Codex)", "Runs an isolated CODEX_HOME profile if configured and burns expiring Codex credits past 5h/weekly plan limits (even on Free plans), paced against your expiry deadline."),
         ("Open Claims (48h lease)", "Claimed unsubmitted blocks expire after 48h of inactivity and are prioritized before starting new claims."),
         ("Gate 3 / Gate 4 / Judge", "Cross-family checks: independent finding verification (Gate 3), confirmed fix/promotion (Gate 4), or blind second reading.")
     ]
@@ -1431,11 +1432,20 @@ private struct ProviderCardView: View {
                     )
                     .fixedSize(horizontal: true, vertical: false)
                 }
-                if snap.isFreePlan && !pcfg.allowFreePlan {
+                let blockedByFree = PaceEngine.isBlockedByFreePlan(providerConfig: pcfg, usage: snap)
+                if blockedByFree {
                     freePlanPill()
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 if inlineMetadataPills {
+                    if let customHome = codexCustomHomeBadge(pcfg: pcfg) {
+                        codexProfilePill(name: customHome)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if snap.isCreditBurnTracking && !snap.creditsExhausted {
+                        creditsPill(snap: snap)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     sourceBadgePill(snap: snap)
                         .fixedSize(horizontal: true, vertical: false)
                     if let fh = snap.fiveHourBurnPct {
@@ -1488,6 +1498,12 @@ private struct ProviderCardView: View {
                         .foregroundStyle(BrandTheme.inkSoft)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 5) {
+                        if let customHome = codexCustomHomeBadge(pcfg: pcfg) {
+                            codexProfilePill(name: customHome)
+                        }
+                        if snap.isCreditBurnTracking && !snap.creditsExhausted {
+                            creditsPill(snap: snap)
+                        }
                         sourceBadgePill(snap: snap)
                         if let fh = snap.fiveHourBurnPct {
                             fiveHourPill(fh: fh)
@@ -1511,7 +1527,7 @@ private struct ProviderCardView: View {
                             runNowButton(
                                 pcfg: pcfg,
                                 runningCount: providerRuns.count,
-                                isBlockedByFreePlan: snap.isFreePlan && !pcfg.allowFreePlan
+                                isBlockedByFreePlan: PaceEngine.isBlockedByFreePlan(providerConfig: pcfg, usage: snap)
                             )
                         }
 
@@ -1530,7 +1546,7 @@ private struct ProviderCardView: View {
                                 runNowButton(
                                     pcfg: pcfg,
                                     runningCount: providerRuns.count,
-                                    isBlockedByFreePlan: snap.isFreePlan && !pcfg.allowFreePlan
+                                    isBlockedByFreePlan: PaceEngine.isBlockedByFreePlan(providerConfig: pcfg, usage: snap)
                                 )
                             }
                         }
@@ -1678,6 +1694,46 @@ private struct ProviderCardView: View {
         .lineLimit(1)
     }
 
+    private func codexCustomHomeBadge(pcfg: ProviderConfig) -> String? {
+        guard provider == .codex,
+              let url = UsageTelemetry.resolvedCustomCodexHome(overridePath: pcfg.profileHomeOverride) else {
+            return nil
+        }
+        return url.lastPathComponent
+    }
+
+    private func codexProfilePill(name: String) -> some View {
+        BrandPill(
+            text: name,
+            foreground: BrandTheme.ink,
+            background: BrandTheme.surface,
+            border: BrandTheme.line
+        )
+        .lineLimit(1)
+    }
+
+    private func creditsPill(snap: UsageSnapshot) -> some View {
+        let label: String
+        if snap.creditsUnlimited {
+            label = "Unlimited cr"
+        } else if let bal = snap.creditsBalance {
+            if bal >= 1000 {
+                label = String(format: "%.1fk cr", bal / 1000.0)
+            } else {
+                label = "\(UsageTelemetry.formatCredits(bal)) cr"
+            }
+        } else {
+            label = "Credits"
+        }
+        return BrandPill(
+            text: label,
+            foreground: BrandTheme.emeraldText,
+            background: BrandTheme.emeraldFill.opacity(0.14),
+            border: BrandTheme.emeraldFill.opacity(0.28)
+        )
+        .lineLimit(1)
+    }
+
     private func overrideIndicatorPill(pcfg: ProviderConfig) -> some View {
         let text = pcfg.overrideState.isActive() ? "Override: \(pcfg.overrideState.label)" : "Override"
         return BrandPill(
@@ -1732,7 +1788,7 @@ private struct ProviderCardView: View {
                 .font(.system(size: 13.5 * ts, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(BrandTheme.ink)
-            Text(String(format: "burned · vs %.1f%% week", snap.elapsedPct))
+            Text(String(format: snap.isCreditBurnTracking ? "burned · vs %.1f%% window" : "burned · vs %.1f%% week", snap.elapsedPct))
                 .font(.system(size: 11 * ts, weight: .regular))
                 .monospacedDigit()
                 .foregroundStyle(BrandTheme.inkSoft)
@@ -1770,7 +1826,7 @@ private struct ProviderCardView: View {
             return ("\(decision.reason.displayLabel) ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
         }
         switch decision.reason {
-        case .freePlanBlocked, .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
+        case .freePlanBlocked, .creditsExhausted, .reserveCapReached, .fiveHourWindowHot, .failureBackoff:
             return ("\(decision.reason.displayLabel) !", BrandTheme.crimsonBadgeText, BrandTheme.crimsonFaint, BrandTheme.crimson.opacity(0.28))
         case .aheadOfWeeklyPace:
             return ("Ahead of pace !", BrandTheme.amberText, BrandTheme.amberBg, BrandTheme.amberFill.opacity(0.32))

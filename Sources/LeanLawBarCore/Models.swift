@@ -378,6 +378,11 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
     public var roleOverrides: [TaskRole: RoleModelOverride]
     public var maxConcurrentRuns: Int
     public var allowFreePlan: Bool
+    public var profileHomeOverride: String
+    public var useCreditsOverPlanLimits: Bool
+    public var creditBudgetTotal: Double
+    public var creditStartDate: Date?
+    public var creditExpiresAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -400,6 +405,11 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         case roleOverrides
         case maxConcurrentRuns
         case allowFreePlan
+        case profileHomeOverride
+        case useCreditsOverPlanLimits
+        case creditBudgetTotal
+        case creditStartDate
+        case creditExpiresAt
     }
 
     public init(
@@ -422,7 +432,12 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         fallbackModel: String = "",
         roleOverrides: [TaskRole: RoleModelOverride] = [:],
         maxConcurrentRuns: Int = 1,
-        allowFreePlan: Bool = false
+        allowFreePlan: Bool = false,
+        profileHomeOverride: String = "",
+        useCreditsOverPlanLimits: Bool = false,
+        creditBudgetTotal: Double = 0.0,
+        creditStartDate: Date? = nil,
+        creditExpiresAt: Date? = nil
     ) {
         self.enabled = enabled
         self.runOnlyWhenUnderPace = runOnlyWhenUnderPace
@@ -444,6 +459,11 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         self.roleOverrides = roleOverrides
         self.maxConcurrentRuns = min(8, max(1, maxConcurrentRuns))
         self.allowFreePlan = allowFreePlan
+        self.profileHomeOverride = profileHomeOverride
+        self.useCreditsOverPlanLimits = useCreditsOverPlanLimits
+        self.creditBudgetTotal = max(0.0, creditBudgetTotal)
+        self.creditStartDate = creditStartDate
+        self.creditExpiresAt = creditExpiresAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -483,6 +503,12 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
         let rawRuns = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentRuns) ?? 1
         self.maxConcurrentRuns = min(8, max(1, rawRuns))
         self.allowFreePlan = try c.decodeIfPresent(Bool.self, forKey: .allowFreePlan) ?? false
+        self.profileHomeOverride = try c.decodeIfPresent(String.self, forKey: .profileHomeOverride) ?? ""
+        self.useCreditsOverPlanLimits = try c.decodeIfPresent(Bool.self, forKey: .useCreditsOverPlanLimits) ?? false
+        let rawCreditTotal = try c.decodeIfPresent(Double.self, forKey: .creditBudgetTotal) ?? 0.0
+        self.creditBudgetTotal = max(0.0, rawCreditTotal)
+        self.creditStartDate = try c.decodeIfPresent(Date.self, forKey: .creditStartDate)
+        self.creditExpiresAt = try c.decodeIfPresent(Date.self, forKey: .creditExpiresAt)
     }
 
     public static func defaultConfig(for provider: ProviderID) -> ProviderConfig {
@@ -1733,6 +1759,11 @@ public struct UsageSnapshot: Equatable, Sendable {
     public var measuredAt: Date
     public var planLabel: String?
     public var isFreePlan: Bool
+    public var hasCredits: Bool
+    public var creditsUnlimited: Bool
+    public var creditsBalance: Double?
+    public var creditsExhausted: Bool
+    public var isCreditBurnTracking: Bool
 
     public init(
         provider: ProviderID,
@@ -1746,7 +1777,12 @@ public struct UsageSnapshot: Equatable, Sendable {
         detailLine: String,
         measuredAt: Date = Date(),
         planLabel: String? = nil,
-        isFreePlan: Bool = false
+        isFreePlan: Bool = false,
+        hasCredits: Bool = false,
+        creditsUnlimited: Bool = false,
+        creditsBalance: Double? = nil,
+        creditsExhausted: Bool = false,
+        isCreditBurnTracking: Bool = false
     ) {
         self.provider = provider
         self.burnPct = max(0.0, burnPct)
@@ -1760,6 +1796,11 @@ public struct UsageSnapshot: Equatable, Sendable {
         self.measuredAt = measuredAt
         self.planLabel = planLabel
         self.isFreePlan = isFreePlan
+        self.hasCredits = hasCredits
+        self.creditsUnlimited = creditsUnlimited
+        self.creditsBalance = creditsBalance
+        self.creditsExhausted = creditsExhausted
+        self.isCreditBurnTracking = isCreditBurnTracking
     }
 }
 
@@ -1767,6 +1808,7 @@ public enum PaceReason: String, Codable, Sendable {
     case masterPaused
     case providerDisabled
     case freePlanBlocked
+    case creditsExhausted
     case failureBackoff
     case overrideActive
     case onBatteryPower
@@ -1783,6 +1825,7 @@ public enum PaceReason: String, Codable, Sendable {
         case .masterPaused: return "Master paused"
         case .providerDisabled: return "Provider off"
         case .freePlanBlocked: return "Free plan (blocked)"
+        case .creditsExhausted: return "Credits exhausted"
         case .failureBackoff: return "Cooling down after failures"
         case .overrideActive: return "Override active"
         case .onBatteryPower: return "Paused on battery"

@@ -1185,6 +1185,13 @@ enum AgentRunner {
         )
 
         var workerEnv = ShellHelper.enrichedEnvironment()
+        var customCodexHomePath: String?
+        if provider == .codex,
+           let customHome = UsageTelemetry.resolvedCustomCodexHome(overridePath: providerConfig.profileHomeOverride) {
+            try? FileManager.default.createDirectory(at: customHome, withIntermediateDirectories: true)
+            workerEnv["CODEX_HOME"] = customHome.path
+            customCodexHomePath = customHome.path
+        }
         if let shimsDirectory {
             let effectiveLocks = locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
             if ensureHostShims(shimsDirectory: shimsDirectory, locksDirectory: effectiveLocks) {
@@ -1195,13 +1202,14 @@ enum AgentRunner {
             }
         }
         let capturedEnv = workerEnv
+        let capturedProfileNote = customCodexHomePath.map { "Codex Profile: \($0)\n" } ?? ""
 
         return await Task.detached(priority: .utility) {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
             let logHandle = try? FileHandle(forWritingTo: logURL)
             defer { try? logHandle?.close() }
 
-            let header = "=== LeanLawBar Run (\(provider.displayName) · \(plan.shortBadgeLabel)) @ \(ISO8601DateFormatter().string(from: Date())) ===\nWorktree: \(worktreePath)\n\n"
+            let header = "=== LeanLawBar Run (\(provider.displayName) · \(plan.shortBadgeLabel)) @ \(ISO8601DateFormatter().string(from: Date())) ===\nWorktree: \(worktreePath)\n\(capturedProfileNote)\n"
             if let hd = header.data(using: .utf8) {
                 logHandle?.write(hd)
             }

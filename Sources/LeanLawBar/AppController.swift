@@ -367,7 +367,11 @@ final class AppController: ObservableObject {
         }.value
         async let agyModelsTask = fetchAgyModels(config: currentConfig)
         async let codexModelsTask = Task.detached(priority: .utility) { () -> [ModelCatalogEntry] in
-            let cacheURL = ModelRouting.defaultCodexModelsCacheURL()
+            let overrideHome = currentConfig.providers[.codex]?.profileHomeOverride ?? ""
+            let customURL = UsageTelemetry.codexModelsCacheURL(overridePath: overrideHome)
+            let cacheURL = FileManager.default.fileExists(atPath: customURL.path)
+                ? customURL
+                : ModelRouting.defaultCodexModelsCacheURL()
             guard let data = try? Data(contentsOf: cacheURL) else { return [] }
             return ModelRouting.parseCodexModelsCache(data)
         }.value
@@ -538,6 +542,15 @@ final class AppController: ObservableObject {
                 if ver.succeeded {
                     let first = ver.stdout.split(separator: "\n").first.map(String.init) ?? ""
                     detail = "\(first) (\(path))"
+                }
+            }
+            if provider == .codex {
+                let profile = codexProfileSignedInStatus(using: config)
+                if profile.isCustom {
+                    let authNote = profile.signedIn
+                        ? "signed in\(profile.planLabel.map { " (\($0))" } ?? "")"
+                        : "sign in needed"
+                    detail += " · profile \(profile.displayPath) (\(authNote))"
                 }
             }
             items.append(SetupCheckItem(
@@ -1575,9 +1588,15 @@ final class AppController: ObservableObject {
         let activeForProvider = activeRuns.values.count { $0.provider == provider }
         guard activeForProvider < pcfg.maxConcurrentRuns else { return }
 
-        if let snap = usageSnapshots[provider], snap.isFreePlan && !pcfg.allowFreePlan {
+        if let snap = usageSnapshots[provider], PaceEngine.isBlockedByFreePlan(providerConfig: pcfg, usage: snap) {
             if manualTrigger {
                 lastErrorMessage = "\(provider.displayName) is on a free/expired plan (\(snap.planLabel ?? "Free")). LeanLawBar skips free plans automatically."
+            }
+            return
+        }
+        if pcfg.useCreditsOverPlanLimits, let snap = usageSnapshots[provider], snap.creditsExhausted {
+            if manualTrigger {
+                lastErrorMessage = "\(provider.displayName) credits are exhausted or expired."
             }
             return
         }
@@ -2187,7 +2206,13 @@ final class AppController: ObservableObject {
         case "cli-gemini":
             ShellHelper.openTerminalWithCommand("agy login")
         case "cli-codex":
-            ShellHelper.openTerminalWithCommand("codex login")
+            let overrideHome = config.providers[.codex]?.profileHomeOverride ?? ""
+            if let customHome = UsageTelemetry.resolvedCustomCodexHome(overridePath: overrideHome) {
+                let escaped = customHome.path.replacingOccurrences(of: "'", with: "'\\''")
+                ShellHelper.openTerminalWithCommand("mkdir -p '\(escaped)' && CODEX_HOME='\(escaped)' codex login")
+            } else {
+                ShellHelper.openTerminalWithCommand("codex login")
+            }
         case "gh":
             ShellHelper.openTerminalWithCommand("gh auth login")
         case "lean":
@@ -2231,6 +2256,31 @@ final class AppController: ObservableObject {
         } else {
             openConfigFolder()
         }
+    }
+
+    func openCodexProfileLogin() {
+        openAuthTerminal(for: "cli-codex")
+    }
+
+    func codexProfileSignedInStatus(using targetConfig: AppConfig? = nil) -> (isCustom: Bool, displayPath: String, signedIn: Bool, planLabel: String?) {
+        let cfg = targetConfig ?? config
+        let overridePath = cfg.providers[.codex]?.profileHomeOverride ?? ""
+        let customHome = UsageTelemetry.resolvedCustomCodexHome(overridePath: overridePath)
+        let homeURL = UsageTelemetry.codexHomeDirectory(overridePath: overridePath)
+        let authURL = UsageTelemetry.codexAuthURL(overridePath: overridePath)
+        let fm = FileManager.default
+        let authData = try? Data(contentsOf: authURL)
+        let signedIn = authData != nil && fm.fileExists(atPath: authURL.path)
+        let parsedPlan = authData.flatMap { UsageTelemetry.parseCodexAuthPlan($0) }
+        let label = parsedPlan.flatMap { info -> String? in
+            if info.isFreeOrExpired { return "Free" }
+            return UsageTelemetry.formatPlanDisplayName(info.planType)
+        }
+        let userHome = fm.homeDirectoryForCurrentUser.path
+        let displayPath = homeURL.path.hasPrefix(userHome)
+            ? "~" + homeURL.path.dropFirst(userHome.count)
+            : homeURL.path
+        return (customHome != nil, displayPath, signedIn, label)
     }
 
     func openURL(_ urlString: String) {

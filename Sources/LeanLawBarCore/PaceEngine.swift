@@ -199,6 +199,16 @@ public enum PaceEngine {
         return usage.burnPct < policy.endOfWeekMaxBurnPct
     }
 
+    public static func isBlockedByFreePlan(
+        providerConfig: ProviderConfig,
+        usage: UsageSnapshot
+    ) -> Bool {
+        guard usage.isFreePlan else { return false }
+        if providerConfig.allowFreePlan { return false }
+        if providerConfig.useCreditsOverPlanLimits && !usage.creditsExhausted { return false }
+        return true
+    }
+
     public static func evaluate(
         masterEnabled: Bool,
         providerConfig: ProviderConfig,
@@ -238,7 +248,19 @@ public enum PaceEngine {
             )
         }
 
-        if usage.isFreePlan && !providerConfig.allowFreePlan {
+        if providerConfig.useCreditsOverPlanLimits && usage.creditsExhausted {
+            return PaceDecision(
+                canRun: false,
+                reason: .creditsExhausted,
+                burnPct: usage.burnPct,
+                elapsedPct: usage.elapsedPct,
+                deltaPct: delta,
+                reserveCapPct: reserveCap,
+                overrideActive: overrideActive
+            )
+        }
+
+        if isBlockedByFreePlan(providerConfig: providerConfig, usage: usage) {
             return PaceDecision(
                 canRun: false,
                 reason: .freePlanBlocked,

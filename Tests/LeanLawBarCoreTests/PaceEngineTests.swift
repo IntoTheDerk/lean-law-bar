@@ -437,4 +437,99 @@ final class PaceEngineTests: XCTestCase {
         XCTAssertEqual(dOverride.runwayMode, .wrapUp)
         XCTAssertEqual(dOverride.runwayReason, "manual close-out")
     }
+
+    func testCodexCreditBurnAllowsFreePlanUntilExhaustedAndEncodesCompatibly() throws {
+        let now = UsageTelemetry.parseISO8601("2026-12-12T18:00:00Z")!
+        var cfg = ProviderConfig.defaultConfig(for: .codex)
+        cfg.enabled = true
+        cfg.reserveHeadroomPct = 0 // burn full credit pool
+        cfg.useCreditsOverPlanLimits = true
+        cfg.profileHomeOverride = "~/.codex-leanlaw"
+        cfg.creditBudgetTotal = 60_000
+        cfg.creditStartDate = now.addingTimeInterval(-5 * 86400)
+        cfg.creditExpiresAt = now.addingTimeInterval(10 * 86400)
+
+        let activeCreditsSnap = UsageSnapshot(
+            provider: .codex,
+            burnPct: 25.0,
+            elapsedPct: 33.33,
+            resetsAt: cfg.creditExpiresAt,
+            source: .liveServerQuota,
+            detailLine: "Codex Credits: 45,000 / 60,000 cr left",
+            measuredAt: now,
+            planLabel: "Free + Credits",
+            isFreePlan: true,
+            hasCredits: true,
+            creditsBalance: 45_000,
+            creditsExhausted: false,
+            isCreditBurnTracking: true
+        )
+        let dActive = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: activeCreditsSnap, now: now)
+        XCTAssertTrue(dActive.canRun)
+        XCTAssertEqual(dActive.reason, .underWeeklyPace)
+        XCTAssertEqual(dActive.runwayMode, .taper) // 8.33% pace runway -> Conserve
+
+        var nearPaceSnap = activeCreditsSnap
+        nearPaceSnap.burnPct = 30.0 // 3.33% <= 5% pace runway -> Wrap-up
+        let dNearPace = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: nearPaceSnap, now: now)
+        XCTAssertTrue(dNearPace.canRun)
+        XCTAssertEqual(dNearPace.runwayMode, .wrapUp)
+
+        // Behind pace with plenty of runway -> normal mode
+        let aheadTimeSnap = UsageSnapshot(
+            provider: .codex,
+            burnPct: 25.0,
+            elapsedPct: 60.0,
+            resetsAt: cfg.creditExpiresAt,
+            source: .liveServerQuota,
+            detailLine: "Codex Credits: 45,000 / 60,000 cr left",
+            measuredAt: now,
+            planLabel: "Free + Credits",
+            isFreePlan: true,
+            hasCredits: true,
+            creditsBalance: 45_000,
+            creditsExhausted: false,
+            isCreditBurnTracking: true
+        )
+        let dNormal = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: aheadTimeSnap, now: now)
+        XCTAssertTrue(dNormal.canRun)
+        XCTAssertEqual(dNormal.runwayMode, .normal)
+
+        // Exhausted credits block even with permanent override
+        var exhaustedCfg = cfg
+        exhaustedCfg.overrideState = .permanent
+        let exhaustedSnap = UsageSnapshot(
+            provider: .codex,
+            burnPct: 100.0,
+            elapsedPct: 50.0,
+            resetsAt: cfg.creditExpiresAt,
+            source: .liveServerQuota,
+            detailLine: "Codex credits exhausted",
+            measuredAt: now,
+            planLabel: "Credits",
+            isFreePlan: true,
+            hasCredits: false,
+            creditsBalance: 0,
+            creditsExhausted: true,
+            isCreditBurnTracking: true
+        )
+        let dExhausted = PaceEngine.evaluate(masterEnabled: true, providerConfig: exhaustedCfg, usage: exhaustedSnap, now: now)
+        XCTAssertFalse(dExhausted.canRun)
+        XCTAssertEqual(dExhausted.reason, .creditsExhausted)
+
+        // Config round-trip & legacy JSON compatibility
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(ProviderConfig.self, from: encoded)
+        XCTAssertEqual(decoded.profileHomeOverride, "~/.codex-leanlaw")
+        XCTAssertTrue(decoded.useCreditsOverPlanLimits)
+        XCTAssertEqual(decoded.creditBudgetTotal, 60_000, accuracy: 0.01)
+
+        let legacyJSON = #"{"enabled":false,"maxConcurrentRuns":1}"#.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(ProviderConfig.self, from: legacyJSON)
+        XCTAssertEqual(legacyDecoded.profileHomeOverride, "")
+        XCTAssertFalse(legacyDecoded.useCreditsOverPlanLimits)
+        XCTAssertEqual(legacyDecoded.creditBudgetTotal, 0.0, accuracy: 0.01)
+        XCTAssertNil(legacyDecoded.creditStartDate)
+        XCTAssertNil(legacyDecoded.creditExpiresAt)
+    }
 }
