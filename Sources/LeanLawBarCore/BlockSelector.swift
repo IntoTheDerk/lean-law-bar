@@ -231,6 +231,7 @@ public enum BlockSelector {
         myMergedPRs: [CompletedPRInfo] = [],
         openIssueNumbers: Set<Int> = [],
         openIssuesComplete: Bool = false,
+        runwayMode: RunwayMode = .normal,
         now: Date = Date()
     ) -> WorkAssignment? {
         let modes = Set(config.enabledWorkModes)
@@ -266,14 +267,15 @@ public enum BlockSelector {
             }
             .sorted { lhs, rhs in
                 if lhs.needsAttention != rhs.needsAttention { return lhs.needsAttention && !rhs.needsAttention }
-                if lhs.hasFailingChecks != rhs.hasFailingChecks { return lhs.hasFailingChecks && !rhs.hasFailingChecks }
-                if lhs.hasMergeConflicts != rhs.hasMergeConflicts { return lhs.hasMergeConflicts && !rhs.hasMergeConflicts }
+                if lhs.isDraft != rhs.isDraft { return !lhs.isDraft && rhs.isDraft }
                 let lReq = lhs.reviewDecision?.uppercased() == "CHANGES_REQUESTED"
                 let rReq = rhs.reviewDecision?.uppercased() == "CHANGES_REQUESTED"
                 if lReq != rReq { return lReq && !rReq }
                 if lhs.hasUnaddressedFeedback != rhs.hasUnaddressedFeedback {
                     return lhs.hasUnaddressedFeedback && !rhs.hasUnaddressedFeedback
                 }
+                if lhs.hasFailingChecks != rhs.hasFailingChecks { return lhs.hasFailingChecks && !rhs.hasFailingChecks }
+                if lhs.hasMergeConflicts != rhs.hasMergeConflicts { return lhs.hasMergeConflicts && !rhs.hasMergeConflicts }
                 return (lhs.updatedAt ?? .distantFuture) < (rhs.updatedAt ?? .distantFuture)
             }
 
@@ -296,6 +298,10 @@ public enum BlockSelector {
         // 1. Protect active PRs needing action, clean up orphaned Draft fix PRs, and advance active claims first
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs where pr.needsAttention {
+                let isHumanFeedback = pr.hasUnaddressedFeedback || pr.reviewDecision?.uppercased() == "CHANGES_REQUESTED"
+                if runwayMode == .wrapUp && pr.isDraft && !isHumanFeedback {
+                    continue
+                }
                 let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
                 if reservedBlockIDs.contains(blockID)
                     || reservedBlockIDs.contains("pr-\(pr.number)")
@@ -371,6 +377,50 @@ public enum BlockSelector {
 
         if steering.workBias == .maintenanceOnly {
             return nil
+        }
+
+        if runwayMode == .wrapUp {
+            return pickFindingWork(
+                for: provider,
+                config: config,
+                openFindings: openFindings,
+                openPRs: openPRs,
+                githubUser: githubUser,
+                reservedBlockIDs: reservedBlockIDs,
+                modes: modes,
+                fixesOnly: true,
+                promoteExistingDraftsOnly: true,
+                now: now
+            )
+        }
+
+        if runwayMode == .taper {
+            if let promotePick = pickFindingWork(
+                for: provider,
+                config: config,
+                openFindings: openFindings,
+                openPRs: openPRs,
+                githubUser: githubUser,
+                reservedBlockIDs: reservedBlockIDs,
+                modes: modes,
+                fixesOnly: true,
+                promoteExistingDraftsOnly: true,
+                now: now
+            ) {
+                return promotePick
+            }
+            return pickFindingWork(
+                for: provider,
+                config: config,
+                openFindings: openFindings,
+                openPRs: openPRs,
+                githubUser: githubUser,
+                reservedBlockIDs: reservedBlockIDs,
+                modes: modes,
+                fixesOnly: false,
+                promoteExistingDraftsOnly: false,
+                now: now
+            )
         }
 
         // 2. Pinned block if set
@@ -715,6 +765,7 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String>,
         modes: Set<WorkMode>,
         fixesOnly: Bool,
+        promoteExistingDraftsOnly: Bool = false,
         now: Date = Date()
     ) -> WorkAssignment? {
         guard modes.contains(.findingDetermination) else { return nil }
@@ -786,7 +837,14 @@ public enum BlockSelector {
             return false
         }
 
-        if let fixItem = eligible.first(where: { $0.status.lowercased() == "confirmed" }) {
+        let draftConfirmedPick = eligible.first { item in
+            item.status.lowercased() == "confirmed"
+                && openFixPR(forFinding: item, openPRs: openPRs)?.isDraft == true
+        }
+        let chosenFixItem = draftConfirmedPick
+            ?? (promoteExistingDraftsOnly ? nil : eligible.first(where: { $0.status.lowercased() == "confirmed" }))
+
+        if let fixItem = chosenFixItem {
             let safeSlug = findingSlug(for: fixItem)
             let branchSlug = findingBranchSlug(for: fixItem)
             if let draftPR = openFixPR(forFinding: fixItem, openPRs: openPRs), draftPR.isDraft {
@@ -818,7 +876,7 @@ public enum BlockSelector {
             )
         }
 
-        if !fixesOnly, let reviewItem = eligible.first {
+        if !fixesOnly && !promoteExistingDraftsOnly, let reviewItem = eligible.first {
             let safeSlug = findingSlug(for: reviewItem)
             let branchSlug = findingBranchSlug(for: reviewItem)
             let isDisputed = reviewItem.status.lowercased() == "not-reproduced"

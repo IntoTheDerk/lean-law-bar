@@ -201,4 +201,148 @@ final class PaceEngineTests: XCTestCase {
         XCTAssertTrue(allowed.canRun)
         XCTAssertEqual(allowed.reason, .overrideActive)
     }
+
+    func testRunwayModeTransitionsAcrossWeeklyFiveHourPaceAndScheduleBoundaries() {
+        let now = UsageTelemetry.parseISO8601("2026-12-10T10:00:00Z")!
+        var cfg = ProviderConfig.defaultConfig(for: .gemini)
+        cfg.reserveHeadroomPct = 20 // 80% weekly cap
+        let policy = AutoDragPolicy.forPreset(.steadyPace) // 5h guard = 82%
+
+        // 1. Plenty of runway -> .normal
+        let normalSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 30,
+            elapsedPct: 60,
+            resetsAt: now.addingTimeInterval(48 * 3600),
+            fiveHourBurnPct: 20,
+            source: .liveServerQuota,
+            detailLine: "normal"
+        )
+        let dNormal = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: normalSnap, now: now, policy: policy)
+        XCTAssertEqual(dNormal.runwayMode, .normal)
+        XCTAssertNil(dNormal.runwayReason)
+
+        // 2. Weekly headroom 14% (66% vs 80%) -> .taper
+        let taperSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 66,
+            elapsedPct: 90,
+            resetsAt: now.addingTimeInterval(36 * 3600),
+            fiveHourBurnPct: 10,
+            source: .liveServerQuota,
+            detailLine: "taper"
+        )
+        let dTaper = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: taperSnap, now: now, policy: policy)
+        XCTAssertEqual(dTaper.runwayMode, .taper)
+
+        // 3. Weekly headroom 9% (71% vs 80%) -> .wrapUp
+        let wrapSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 71,
+            elapsedPct: 90,
+            resetsAt: now.addingTimeInterval(36 * 3600),
+            fiveHourBurnPct: 10,
+            source: .liveServerQuota,
+            detailLine: "wrap"
+        )
+        let dWrap = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: wrapSnap, now: now, policy: policy)
+        XCTAssertEqual(dWrap.runwayMode, .wrapUp)
+
+        // 4. 5h headroom 12% (70% vs 82%) -> .wrapUp
+        let fiveHourWrapSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 20,
+            elapsedPct: 60,
+            resetsAt: now.addingTimeInterval(48 * 3600),
+            fiveHourBurnPct: 70,
+            source: .liveServerQuota,
+            detailLine: "5h"
+        )
+        let d5h = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: fiveHourWrapSnap, now: now, policy: policy)
+        XCTAssertEqual(d5h.runwayMode, .wrapUp)
+
+        // 5. Pace headroom 4% (46% burn vs 50% elapsed) -> .wrapUp
+        let paceWrapSnap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 46,
+            elapsedPct: 50,
+            resetsAt: now.addingTimeInterval(72 * 3600),
+            fiveHourBurnPct: 10,
+            source: .liveServerQuota,
+            detailLine: "pace"
+        )
+        let dPace = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: paceWrapSnap, now: now, policy: policy)
+        XCTAssertEqual(dPace.runwayMode, .wrapUp)
+        XCTAssertEqual(dPace.runwayReason, "near weekly pace")
+
+        // 6. Overnight schedule (22:00 -> 08:00 America/Edmonton = UTC-7 in Dec):
+        // Thursday 06:45 MST = 13:45 UTC -> 75m left -> .wrapUp
+        let tz = TimeZone(identifier: "America/Edmonton")!
+        let nightPolicy = AutoDragPolicy.forPreset(.nightOwl)
+        let thuLateNight = UsageTelemetry.parseISO8601("2026-12-10T13:45:00Z")!
+        let dNightWrap = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: UsageSnapshot(
+                provider: .gemini,
+                burnPct: 20,
+                elapsedPct: 60,
+                resetsAt: thuLateNight.addingTimeInterval(48 * 3600),
+                fiveHourBurnPct: 10,
+                source: .liveServerQuota,
+                detailLine: "night"
+            ),
+            now: thuLateNight,
+            policy: nightPolicy,
+            timeZone: tz
+        )
+        XCTAssertEqual(dNightWrap.runwayMode, .wrapUp)
+        XCTAssertTrue(dNightWrap.runwayReason?.contains("75m left") == true)
+
+        // Thursday 05:30 MST = 12:30 UTC -> 150m left -> .taper
+        let thuMidNight = UsageTelemetry.parseISO8601("2026-12-10T12:30:00Z")!
+        let dNightTaper = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: UsageSnapshot(
+                provider: .gemini,
+                burnPct: 20,
+                elapsedPct: 60,
+                resetsAt: thuMidNight.addingTimeInterval(48 * 3600),
+                fiveHourBurnPct: 10,
+                source: .liveServerQuota,
+                detailLine: "night-taper"
+            ),
+            now: thuMidNight,
+            policy: nightPolicy,
+            timeZone: tz
+        )
+        XCTAssertEqual(dNightTaper.runwayMode, .taper)
+
+        // Saturday 06:45 MST -> weekend bypass -> .normal
+        let satMorning = UsageTelemetry.parseISO8601("2026-12-12T13:45:00Z")!
+        let dWeekend = PaceEngine.evaluate(
+            masterEnabled: true,
+            providerConfig: cfg,
+            usage: UsageSnapshot(
+                provider: .gemini,
+                burnPct: 20,
+                elapsedPct: 60,
+                resetsAt: satMorning.addingTimeInterval(48 * 3600),
+                fiveHourBurnPct: 10,
+                source: .liveServerQuota,
+                detailLine: "wknd"
+            ),
+            now: satMorning,
+            policy: nightPolicy,
+            timeZone: tz
+        )
+        XCTAssertEqual(dWeekend.runwayMode, .normal)
+
+        // 7. Override active -> .normal
+        var overrideCfg = cfg
+        overrideCfg.overrideState = .permanent
+        let dOverride = PaceEngine.evaluate(masterEnabled: true, providerConfig: overrideCfg, usage: wrapSnap, now: now, policy: policy)
+        XCTAssertEqual(dOverride.runwayMode, .normal)
+    }
 }

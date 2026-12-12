@@ -439,4 +439,61 @@ final class ConcurrencyGovernorTests: XCTestCase {
         XCTAssertLessThanOrEqual(launches[.claude] ?? 0, 2)
         XCTAssertNil(launches[.codex])
     }
+
+    func testEndOfWeekSweepWithLowRemainingQuotaTapersToSingleWorkerAndWrapUp() {
+        let now = Date()
+        var cfg = ProviderConfig.defaultConfig(for: .gemini)
+        cfg.maxConcurrentRuns = 4
+        var policy = AutoDragPolicy.forPreset(.steadyPace) // endOfWeekMaxBurnPct = 90.0
+        policy.endOfWeekSweepEnabled = true
+        policy.endOfWeekSweepHours = 24
+
+        // 81% burned vs 90% sweep cap (9% left) with 21h to reset -> .wrapUp & 1 worker
+        let snapWrap = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 81.0,
+            elapsedPct: 87.5,
+            resetsAt: now.addingTimeInterval(21 * 3600),
+            fiveHourBurnPct: 2.0,
+            source: .liveServerQuota,
+            detailLine: "late sweep"
+        )
+        let dWrap = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapWrap, now: now, policy: policy)
+        XCTAssertEqual(dWrap.reason, .endOfWeekSweep)
+        XCTAssertEqual(dWrap.runwayMode, .wrapUp)
+        let resWrap = ConcurrencyGovernor.effectiveProviderTarget(
+            provider: .gemini,
+            providerConfig: cfg,
+            usage: snapWrap,
+            decision: dWrap,
+            policy: policy,
+            autoScaleEnabled: true,
+            now: now
+        )
+        XCTAssertEqual(resWrap.target, 1)
+
+        // 76% burned vs 90% sweep cap (14% left) with 23h to reset -> urgency=1 -> 1 worker (not forced to 2)
+        let snapTaper = UsageSnapshot(
+            provider: .gemini,
+            burnPct: 76.0,
+            elapsedPct: 86.3,
+            resetsAt: now.addingTimeInterval(23 * 3600),
+            fiveHourBurnPct: 2.0,
+            source: .liveServerQuota,
+            detailLine: "sweep conserve"
+        )
+        let dTaper = PaceEngine.evaluate(masterEnabled: true, providerConfig: cfg, usage: snapTaper, now: now, policy: policy)
+        XCTAssertEqual(dTaper.reason, .endOfWeekSweep)
+        XCTAssertEqual(dTaper.runwayMode, .taper)
+        let resTaper = ConcurrencyGovernor.effectiveProviderTarget(
+            provider: .gemini,
+            providerConfig: cfg,
+            usage: snapTaper,
+            decision: dTaper,
+            policy: policy,
+            autoScaleEnabled: true,
+            now: now
+        )
+        XCTAssertEqual(resTaper.target, 1)
+    }
 }

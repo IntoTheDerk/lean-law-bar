@@ -6,7 +6,9 @@ public enum PromptBuilder {
         provider: ProviderID,
         config: AppConfig,
         plan: ResolvedExecutionPlan? = nil,
-        promptStore: PromptStore = PromptStore()
+        promptStore: PromptStore = PromptStore(),
+        runwayMode: RunwayMode = .normal,
+        runwayReason: String? = nil
     ) -> String {
         let resolved = plan ?? ModelRouting.resolveExecutionPlan(
             for: provider,
@@ -48,6 +50,30 @@ public enum PromptBuilder {
             3. If confirmed (and never otherwise), close Draft PR #\(prNum) cleanly citing the Finding outcome (`gh pr close \(prNum) -R \(assignment.targetRepoSlug) --comment "Closing pre-prepared Draft fix PR per Finding Protocol Step 5: linked Finding #<n> closed/resolved without confirmation." --delete-branch`).
             4. If the finding is actually active/confirmed or another contributor's work depends on it, leave it open and report clearly.
             """
+        }
+        switch runwayMode {
+        case .wrapUp:
+            let reasonSuffix = runwayReason.map { " (\($0))" } ?? ""
+            rendered += """
+
+
+            RUNWAY WRAP-UP MODE (ACTIVE\(reasonSuffix)):
+            Quota or schedule runway is nearly exhausted. Close out this item cleanly and quickly so nothing is left hanging for the project:
+            - Keep scope strictly minimal: resolve only blocking checks/conflicts/feedback, promote the ready Draft PR (`gh pr ready`), close the orphaned draft, or push a clean checkpoint/progress update on the active claim.
+            - Execute checks directly with the runner model; do NOT spawn extra advisor subagents unless an isolated blind second reading is strictly required for PR promotion/submission.
+            - Do NOT open new `Claim:` issues, new finding issues, or follow-up PRs.
+            - If an active claim cannot finish cleanly within ~15–20 minutes, push verified progress or post a clear handoff/status comment (or release the claim cleanly if blocked) well before timeout so the 48h lease is never left dangling.
+            """
+        case .taper:
+            let reasonSuffix = runwayReason.map { " (\($0))" } ?? ""
+            rendered += """
+
+
+            RUNWAY CONSERVE MODE\(reasonSuffix):
+            Remaining quota/schedule runway is moderate. Complete this task in one focused pass; avoid unnecessary subagent escalations, tangents, or opening new claims/audits.
+            """
+        case .normal:
+            break
         }
         return rendered
     }

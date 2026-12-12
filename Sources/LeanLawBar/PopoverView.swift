@@ -1556,11 +1556,18 @@ private struct ProviderCardView: View {
             return ("...", BrandTheme.inkSoft, BrandTheme.surface, BrandTheme.line)
         }
         if decision.canRun {
-            if decision.reason == .endOfWeekSweep {
-                return ("Sweep ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
-            }
             if decision.overrideActive {
                 return ("Override ✓", BrandTheme.overrideBlue, BrandTheme.overrideBlue.opacity(0.14), BrandTheme.overrideBlue.opacity(0.28))
+            }
+            if decision.runwayMode == .wrapUp {
+                return ("Wrap-up ✓", BrandTheme.amberText, BrandTheme.amberBg, BrandTheme.amberFill.opacity(0.32))
+            }
+            if decision.reason == .endOfWeekSweep {
+                let label = decision.runwayMode == .taper ? "Sweep · Conserve ✓" : "Sweep ✓"
+                return (label, BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
+            }
+            if decision.runwayMode == .taper {
+                return ("Conserve ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
             }
             return ("\(decision.reason.displayLabel) ✓", BrandTheme.emeraldText, BrandTheme.emeraldFill.opacity(0.14), BrandTheme.emeraldFill.opacity(0.28))
         }

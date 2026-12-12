@@ -2239,4 +2239,155 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(findingPick?.kind, .findingDetermination)
         XCTAssertEqual(findingPick?.findingIssueNumber, 901)
     }
+
+    func testWrapUpModeClosesHangingItemsOnlyAndSkipsUnconfirmedDraftCIAndNewWork() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .crossFamilyJudging, .findingDetermination, .claimAndEncode, .flawFindings]
+
+        let draftCIFailPR = GitHubPRInfo(
+            number: 218,
+            title: "Fix ETA-123",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/eta-123",
+            isDraft: true,
+            hasFailingChecks: true
+        )
+        let readyCIFailPR = GitHubPRInfo(
+            number: 834,
+            title: "Fix DIV-112-2.3",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/div-112-2-gh-724-gemini",
+            isDraft: false,
+            hasFailingChecks: true
+        )
+        let draftFeedbackPR = GitHubPRInfo(
+            number: 429,
+            title: "Fix ITA-13-29",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-13-29",
+            isDraft: true,
+            hasUnaddressedFeedback: true
+        )
+        let doneBlock = RulesBlock(id: "bia-proposals", title: "Proposals", act: "BIA", status: "done")
+        let unclaimedBlock = RulesBlock(id: "ita-new-block", title: "New block", act: "ITA", status: "unclaimed")
+        let awaitingFinding = SiteFindingItem(
+            id: "ITA-99",
+            claimText: "Awaiting determination",
+            reporterFamily: "OpenAI",
+            status: "awaiting-validation",
+            issueNumber: 902
+        )
+        let confirmedNoDraftFinding = SiteFindingItem(
+            id: "ITA-100",
+            claimText: "Confirmed without draft PR",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 903
+        )
+        let confirmedWithDraftFinding = SiteFindingItem(
+            id: "ITA-13-29",
+            claimText: "Confirmed with draft PR #429",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 420
+        )
+        let draft429FixPR = GitHubPRInfo(
+            number: 429,
+            title: "Fix ITA-13-29",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-13-29",
+            isDraft: true,
+            referencedIssueNumbers: [420],
+            primaryLinkedIssueNumbers: [420]
+        )
+        let claim180 = GitHubClaimInfo(number: 180, title: "Claim: cc-offences-person", authorLogin: "IntoTheDerk")
+
+        // 1. Draft PR with only failing CI is SKIPPED in .wrapUp; Ready PR with failing CI IS selected
+        let pickReadyOverDraftCI = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [],
+            openPRs: [draftCIFailPR, readyCIFailPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            runwayMode: .wrapUp
+        )
+        XCTAssertEqual(pickReadyOverDraftCI?.kind, .prFeedback)
+        XCTAssertEqual(pickReadyOverDraftCI?.prNumber, 834)
+
+        // 2. Draft PR WITH Steward feedback IS selected in .wrapUp; Draft PR with only CI is NOT
+        let pickDraftFeedback = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [],
+            openPRs: [draftCIFailPR, draftFeedbackPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            runwayMode: .wrapUp
+        )
+        XCTAssertEqual(pickDraftFeedback?.kind, .prFeedback)
+        XCTAssertEqual(pickDraftFeedback?.prNumber, 429)
+
+        // 3. Confirmed finding WITH existing Draft PR is prioritized and promoted in .wrapUp
+        let pickPromoteDraft = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [],
+            openPRs: [draftCIFailPR, draft429FixPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [confirmedNoDraftFinding, confirmedWithDraftFinding, awaitingFinding],
+            runwayMode: .wrapUp
+        )
+        XCTAssertEqual(pickPromoteDraft?.kind, .findingFix)
+        XCTAssertEqual(pickPromoteDraft?.prNumber, 429)
+
+        // 4. Active open Claim IS selected in .wrapUp
+        let pickClaim = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [claim180],
+            openPRs: [draftCIFailPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            runwayMode: .wrapUp
+        )
+        XCTAssertEqual(pickClaim?.kind, .activeClaim)
+        XCTAssertEqual(pickClaim?.claimIssueNumber, 180)
+
+        // 5. When only Draft CI (no feedback) + new finding/judging/encoding/audit remain, .wrapUp returns nil
+        let wrapUpIdle = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [],
+            openPRs: [draftCIFailPR],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [confirmedNoDraftFinding, awaitingFinding],
+            runwayMode: .wrapUp
+        )
+        XCTAssertNil(wrapUpIdle)
+
+        // 6. .taper skips new encoding & full judging, while allowing bounded Gate 3 determination
+        let taperPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [doneBlock, unclaimedBlock],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding],
+            runwayMode: .taper
+        )
+        XCTAssertEqual(taperPick?.kind, .findingDetermination)
+        XCTAssertEqual(taperPick?.findingIssueNumber, 902)
+    }
 }

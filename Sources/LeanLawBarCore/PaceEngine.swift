@@ -98,6 +98,91 @@ public enum PaceEngine {
         return hour >= start || hour < end
     }
 
+    public static func minutesRemainingInActiveWindow(
+        policy: AutoDragPolicy,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> Int? {
+        guard policy.onlyRunDuringActiveHours else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.weekday, .hour, .minute], from: now)
+        let weekday = comps.weekday ?? 2
+        if policy.allowWeekendsAnytime && (weekday == 1 || weekday == 7) {
+            return nil
+        }
+        let start = min(23, max(0, policy.activeStartHour))
+        let end = min(23, max(0, policy.activeEndHour))
+        if start == end { return nil }
+        guard isWithinActiveWindow(policy: policy, timeZone: timeZone, now: now) else { return nil }
+
+        let currentHour = comps.hour ?? 0
+        let currentMinute = comps.minute ?? 0
+        let currentTotal = currentHour * 60 + currentMinute
+        let endTotal = end * 60
+        if start < end {
+            return max(0, endTotal - currentTotal)
+        }
+        if currentHour >= start {
+            return max(0, (24 * 60 - currentTotal) + endTotal)
+        }
+        return max(0, endTotal - currentTotal)
+    }
+
+    public static func assessRunway(
+        reason: PaceReason,
+        providerConfig: ProviderConfig,
+        usage: UsageSnapshot,
+        activeCapPct: Double,
+        policy: AutoDragPolicy,
+        timeZone: TimeZone,
+        now: Date = Date()
+    ) -> (mode: RunwayMode, reason: String?) {
+        guard reason != .overrideActive else {
+            return (.normal, nil)
+        }
+        let weeklyHeadroom = max(0.0, activeCapPct - usage.burnPct)
+        let fiveHourHeadroom = usage.fiveHourBurnPct.map { max(0.0, policy.maxFiveHourBurnPct - $0) } ?? 100.0
+        let paceHeadroom: Double
+        if providerConfig.runOnlyWhenUnderPace && reason != .endOfWeekSweep {
+            paceHeadroom = max(0.0, (usage.elapsedPct + providerConfig.paceSlackPct) - usage.burnPct)
+        } else {
+            paceHeadroom = 100.0
+        }
+        let activeWindowMinutesLeft = minutesRemainingInActiveWindow(policy: policy, timeZone: timeZone, now: now)
+        let hoursToReset = usage.resetsAt.map { max(0.0, $0.timeIntervalSince(now) / 3600.0) }
+
+        if weeklyHeadroom <= 10.0 {
+            return (.wrapUp, "\(Int(ceil(weeklyHeadroom)))% weekly runway")
+        }
+        if fiveHourHeadroom <= 15.0 {
+            return (.wrapUp, "\(Int(ceil(fiveHourHeadroom)))% 5h runway")
+        }
+        if paceHeadroom <= 5.0 {
+            return (.wrapUp, "near weekly pace")
+        }
+        if let mins = activeWindowMinutesLeft, mins <= 90 {
+            return (.wrapUp, "\(mins)m left in schedule")
+        }
+        if let hrs = hoursToReset, hrs <= 6.0 {
+            return (.wrapUp, "\(max(1, Int(ceil(hrs))))h to reset")
+        }
+
+        if weeklyHeadroom <= 18.0 {
+            return (.taper, "\(Int(round(weeklyHeadroom)))% weekly runway")
+        }
+        if fiveHourHeadroom <= 28.0 {
+            return (.taper, "\(Int(round(fiveHourHeadroom)))% 5h runway")
+        }
+        if paceHeadroom <= 12.0 {
+            return (.taper, "approaching pace")
+        }
+        if let mins = activeWindowMinutesLeft, mins <= 180 {
+            return (.taper, "\(max(1, mins / 60))h left in schedule")
+        }
+        return (.normal, nil)
+    }
+
     public static func isInEndOfWeekSweep(
         policy: AutoDragPolicy,
         usage: UsageSnapshot,
@@ -225,6 +310,15 @@ public enum PaceEngine {
         }
 
         if isInEndOfWeekSweep(policy: policy, usage: usage, now: now) {
+            let runway = assessRunway(
+                reason: .endOfWeekSweep,
+                providerConfig: providerConfig,
+                usage: usage,
+                activeCapPct: policy.endOfWeekMaxBurnPct,
+                policy: policy,
+                timeZone: timeZone,
+                now: now
+            )
             return PaceDecision(
                 canRun: true,
                 reason: .endOfWeekSweep,
@@ -232,7 +326,9 @@ public enum PaceEngine {
                 elapsedPct: usage.elapsedPct,
                 deltaPct: delta,
                 reserveCapPct: policy.endOfWeekMaxBurnPct,
-                overrideActive: false
+                overrideActive: false,
+                runwayMode: runway.mode,
+                runwayReason: runway.reason
             )
         }
 
@@ -249,6 +345,15 @@ public enum PaceEngine {
         }
 
         if !providerConfig.runOnlyWhenUnderPace {
+            let runway = assessRunway(
+                reason: .freeRunAllowed,
+                providerConfig: providerConfig,
+                usage: usage,
+                activeCapPct: reserveCap,
+                policy: policy,
+                timeZone: timeZone,
+                now: now
+            )
             return PaceDecision(
                 canRun: true,
                 reason: .freeRunAllowed,
@@ -256,7 +361,9 @@ public enum PaceEngine {
                 elapsedPct: usage.elapsedPct,
                 deltaPct: delta,
                 reserveCapPct: reserveCap,
-                overrideActive: false
+                overrideActive: false,
+                runwayMode: runway.mode,
+                runwayReason: runway.reason
             )
         }
 
@@ -272,6 +379,15 @@ public enum PaceEngine {
             )
         }
 
+        let runway = assessRunway(
+            reason: .underWeeklyPace,
+            providerConfig: providerConfig,
+            usage: usage,
+            activeCapPct: reserveCap,
+            policy: policy,
+            timeZone: timeZone,
+            now: now
+        )
         return PaceDecision(
             canRun: true,
             reason: .underWeeklyPace,
@@ -279,7 +395,9 @@ public enum PaceEngine {
             elapsedPct: usage.elapsedPct,
             deltaPct: delta,
             reserveCapPct: reserveCap,
-            overrideActive: false
+            overrideActive: false,
+            runwayMode: runway.mode,
+            runwayReason: runway.reason
         )
     }
 }

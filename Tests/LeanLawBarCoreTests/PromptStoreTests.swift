@@ -143,4 +143,38 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertTrue(PromptStore.defaultTemplate(for: .billLint).contains("lint_bill.py"))
         XCTAssertTrue(PromptStore.defaultTemplate(for: .showcaseSubmission).contains("showcase.txt"))
     }
+
+    func testBuildPromptIncludesWrapUpAndConserveDirectives() {
+        let cfg = AppConfig.default()
+        let assignment = WorkAssignment(
+            kind: .prFeedback,
+            blockID: "eta-123-residential-complex",
+            blockTitle: "Fix ETA-123",
+            reason: "Maintain PR",
+            branchName: "fix/eta-123"
+        )
+
+        let normalPrompt = PromptBuilder.buildPrompt(for: assignment, provider: .gemini, config: cfg, runwayMode: .normal)
+        XCTAssertFalse(normalPrompt.contains("RUNWAY WRAP-UP MODE"))
+        XCTAssertFalse(normalPrompt.contains("RUNWAY CONSERVE MODE"))
+
+        let taperPrompt = PromptBuilder.buildPrompt(
+            for: assignment,
+            provider: .gemini,
+            config: cfg,
+            runwayMode: .taper,
+            runwayReason: "14% weekly runway"
+        )
+        XCTAssertTrue(taperPrompt.contains("RUNWAY CONSERVE MODE (14% weekly runway)"))
+
+        let wrapPrompt = PromptBuilder.buildPrompt(
+            for: assignment,
+            provider: .gemini,
+            config: cfg,
+            runwayMode: .wrapUp,
+            runwayReason: "9% weekly runway"
+        )
+        XCTAssertTrue(wrapPrompt.contains("RUNWAY WRAP-UP MODE (ACTIVE (9% weekly runway))"))
+        XCTAssertTrue(wrapPrompt.contains("Do NOT open new"))
+    }
 }

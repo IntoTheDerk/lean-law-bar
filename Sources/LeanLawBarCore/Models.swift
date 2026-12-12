@@ -1797,6 +1797,20 @@ public enum PaceReason: String, Codable, Sendable {
     }
 }
 
+public enum RunwayMode: String, Codable, Equatable, Sendable {
+    case normal
+    case taper
+    case wrapUp
+
+    public var displayLabel: String {
+        switch self {
+        case .normal: return "Normal"
+        case .taper: return "Conserve"
+        case .wrapUp: return "Wrap-up"
+        }
+    }
+}
+
 public struct PaceDecision: Equatable, Sendable {
     public var canRun: Bool
     public var reason: PaceReason
@@ -1805,6 +1819,8 @@ public struct PaceDecision: Equatable, Sendable {
     public var deltaPct: Double
     public var reserveCapPct: Double
     public var overrideActive: Bool
+    public var runwayMode: RunwayMode
+    public var runwayReason: String?
 
     public init(
         canRun: Bool,
@@ -1813,7 +1829,9 @@ public struct PaceDecision: Equatable, Sendable {
         elapsedPct: Double,
         deltaPct: Double,
         reserveCapPct: Double,
-        overrideActive: Bool
+        overrideActive: Bool,
+        runwayMode: RunwayMode = .normal,
+        runwayReason: String? = nil
     ) {
         self.canRun = canRun
         self.reason = reason
@@ -1822,6 +1840,8 @@ public struct PaceDecision: Equatable, Sendable {
         self.deltaPct = deltaPct
         self.reserveCapPct = reserveCapPct
         self.overrideActive = overrideActive
+        self.runwayMode = runwayMode
+        self.runwayReason = runwayReason
     }
 }
 

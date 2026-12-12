@@ -611,6 +611,7 @@ final class AppController: ObservableObject {
         let tz = TimeZone(identifier: config.timezoneIdentifier) ?? .current
         let acPower = PowerMonitor.isOnACPower()
         self.onACPower = acPower
+        let previousRunwayModes = paceDecisions.mapValues(\.runwayMode)
 
         for provider in ProviderID.allCases {
             let pcfg = config.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
@@ -631,6 +632,9 @@ final class AppController: ObservableObject {
                 onACPower: acPower,
                 inFailureBackoff: inBackoff
             )
+        }
+        if paceDecisions.mapValues(\.runwayMode) != previousRunwayModes {
+            invalidateSelectorCache()
         }
         recomputeConcurrencyPlan()
     }
@@ -1357,6 +1361,7 @@ final class AppController: ObservableObject {
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
         var nextMap: [ProviderID: WorkAssignment] = [:]
         for provider in ProviderID.allCases {
+            let runwayMode = paceDecisions[provider]?.runwayMode ?? .normal
             if let assignment = BlockSelector.selectNextAssignment(
                 for: provider,
                 config: config,
@@ -1371,6 +1376,7 @@ final class AppController: ObservableObject {
                 myMergedPRs: myMergedPRs,
                 openIssueNumbers: openIssueNumbers,
                 openIssuesComplete: openIssuesComplete,
+                runwayMode: runwayMode,
                 now: now
             ) {
                 nextMap[provider] = assignment
@@ -1543,6 +1549,10 @@ final class AppController: ObservableObject {
             selectionConfig.steeringProfile.allowOpeningNewClaims = false
         }
 
+        let currentDecision = paceDecisions[provider]
+        let activeRunwayMode = manualTrigger ? .normal : (currentDecision?.runwayMode ?? .normal)
+        let activeRunwayReason = manualTrigger ? nil : currentDecision?.runwayReason
+
         guard let assignment = BlockSelector.selectNextAssignment(
             for: provider,
             config: selectionConfig,
@@ -1556,7 +1566,9 @@ final class AppController: ObservableObject {
             jurisdictions: siteData?.jurisdictions ?? [],
             myMergedPRs: myMergedPRs,
             openIssueNumbers: openIssueNumbers,
-            openIssuesComplete: openIssuesComplete
+            openIssuesComplete: openIssuesComplete,
+            runwayMode: activeRunwayMode,
+            now: now
         ) else {
             if manualTrigger {
                 lastErrorMessage = "No eligible block found for \(provider.displayName) under current Work & Steering settings."
@@ -1638,7 +1650,9 @@ final class AppController: ObservableObject {
                 provider: currentProvider,
                 config: config,
                 plan: plan,
-                promptStore: promptStore
+                promptStore: promptStore,
+                runwayMode: activeRunwayMode,
+                runwayReason: activeRunwayReason
             )
             if let checkpoint = pendingCheckpoint {
                 prompt = RelayHandoff.wrapPromptWithRelayContext(basePrompt: prompt, checkpoint: checkpoint)
@@ -1682,6 +1696,9 @@ final class AppController: ObservableObject {
             invalidateSelectorCache()
             recomputeConcurrencyPlan()
 
+            let effectiveMaxRunMinutes = (activeRunwayMode == .wrapUp)
+                ? min(config.autoDragPolicy.maxRunMinutes, 25)
+                : config.autoDragPolicy.maxRunMinutes
             let result = await AgentRunner.executeHeadless(
                 provider: currentProvider,
                 providerConfig: stepConfig,
@@ -1689,7 +1706,7 @@ final class AppController: ObservableObject {
                 worktreePath: worktreePath,
                 prompt: prompt,
                 logURL: logURL,
-                maxRunMinutes: config.autoDragPolicy.maxRunMinutes,
+                maxRunMinutes: effectiveMaxRunMinutes,
                 shimsDirectory: configStore.shimsDirectory,
                 locksDirectory: configStore.locksDirectory,
                 maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
@@ -1863,9 +1880,10 @@ final class AppController: ObservableObject {
             break
         }
 
-        // Optional Stage 2 blind second-reader pass for encoding runs (respects scale-down caps)
+        // Optional Stage 2 blind second-reader pass for encoding runs (respects scale-down caps & skips during wrap-up)
         recomputeConcurrencyPlan()
         if finalSucceeded,
+           activeRunwayMode != .wrapUp,
            config.autoSecondReaderPass,
            (assignment.kind == .claimAndEncode || assignment.kind == .activeClaim),
            let readerProvider = finalPlan.secondReaderProvider {

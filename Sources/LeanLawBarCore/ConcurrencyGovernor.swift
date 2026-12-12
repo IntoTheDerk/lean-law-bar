@@ -163,7 +163,7 @@ public enum ConcurrencyGovernor {
         let hoursToReset = snap.resetsAt.map { max(0.5, $0.timeIntervalSince(now) / 3600.0) }
             ?? max(1.0, (1.0 - snap.elapsedPct / 100.0) * 168.0)
 
-        let safetyCap: Int
+        var safetyCap: Int
         var safetyNote: String?
         if decision.reason == .overrideActive {
             safetyCap = maxSlots
@@ -185,15 +185,39 @@ public enum ConcurrencyGovernor {
             safetyNote = nil
         }
 
+        if decision.reason != .overrideActive {
+            switch decision.runwayMode {
+            case .wrapUp:
+                safetyCap = 1
+                if safetyNote == nil {
+                    safetyNote = "wrap-up"
+                }
+            case .taper:
+                if weeklyRemaining < 12.0 || fiveHourHeadroom < 22.0 {
+                    safetyCap = 1
+                } else {
+                    safetyCap = min(safetyCap, min(maxSlots, 2))
+                }
+                if safetyNote == nil {
+                    safetyNote = "conserve"
+                }
+            case .normal:
+                break
+            }
+        }
+
         if decision.reason == .overrideActive {
             return (maxSlots, "Override \(maxSlots)/\(maxSlots)")
         }
 
         if decision.reason == .endOfWeekSweep {
+            if decision.runwayMode == .wrapUp {
+                return (1, "Auto 1/\(maxSlots) (\(safetyNote ?? "wrap-up"))")
+            }
             let urgency = Int(ceil((weeklyRemaining / hoursToReset) / 1.5))
             let raw = (weeklyRemaining >= 20.0 && hoursToReset <= 18.0)
                 ? maxSlots
-                : min(maxSlots, max(2, urgency))
+                : min(maxSlots, max(1, urgency))
             let target = max(1, min(raw, safetyCap))
             let suffix = (target < raw && safetyNote != nil) ? " (\(safetyNote!))" : " (sweep)"
             return (target, "Auto \(target)/\(maxSlots)\(suffix)")
