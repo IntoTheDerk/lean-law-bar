@@ -2583,4 +2583,74 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertEqual(codexAfterExpiry?.blockID, "ita-administration")
     }
+
+    func testDraftFixPRTitleRecognizedAndIncidentalMentionDoesNotClearFixCooldown() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let draftPR735 = GitHubPRInfo(
+            number: 735,
+            title: "Draft fix: resolve ITA and BIA audit findings (#719–#734)",
+            authorLogin: "IntoTheDerk",
+            headRefName: "audit/gemini-1797027610",
+            isDraft: true,
+            referencedIssueNumbers: [719, 720, 721],
+            primaryLinkedIssueNumbers: [720, 721]
+        )
+        let pr917 = GitHubPRInfo(
+            number: 917,
+            title: "Fix ita-dividends-integration empty conditions",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/27-gh-479-gemini",
+            isDraft: false,
+            referencedIssueNumbers: [479, 720],
+            primaryLinkedIssueNumbers: [479]
+        )
+        let rulesPR881 = GitHubPRInfo(
+            number: 881,
+            title: "Rules block cc-homicide-causation",
+            authorLogin: "IntoTheDerk",
+            headRefName: "rules/cc-homicide-causation-gemini",
+            isDraft: false
+        )
+
+        XCTAssertTrue(BlockSelector.isFixPR(draftPR735))
+        XCTAssertTrue(BlockSelector.isFixPR(pr917))
+        XCTAssertFalse(BlockSelector.isFixPR(rulesPR881))
+
+        XCTAssertFalse(BlockSelector.hasOpenFixPR(forIssueNumber: 720, openPRs: [pr917]))
+        XCTAssertTrue(BlockSelector.hasOpenFixPR(forIssueNumber: 720, openPRs: [draftPR735]))
+
+        let confirmed720 = SiteFindingItem(
+            id: "DIV-83-1",
+            claimText: "DIV-83-1 leaves conditions empty",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "confirmed",
+            issueNumber: 720,
+            hasExistingDetermination: true
+        )
+        let unconfirmed721 = SiteFindingItem(
+            id: "DIV-83-2",
+            claimText: "DIV-83-2 awaiting determination",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "Google Gemini",
+            status: "awaiting-validation",
+            issueNumber: 721,
+            hasExistingDetermination: false
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR735, pr917],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [confirmed720, unconfirmed721]
+        )
+        XCTAssertNotEqual(pick?.kind, .findingFix)
+        XCTAssertEqual(pick?.findingIssueNumber, 721)
+    }
 }

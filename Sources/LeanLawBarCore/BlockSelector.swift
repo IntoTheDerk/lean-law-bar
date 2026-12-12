@@ -667,12 +667,27 @@ public enum BlockSelector {
         )
     }
 
+    public static func isFixPR(_ pr: GitHubPRInfo) -> Bool {
+        let refLower = pr.headRefName.lowercased()
+        let titleLower = pr.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return refLower.hasPrefix("fix/")
+            || titleLower.hasPrefix("fix")
+            || titleLower.hasPrefix("draft fix")
+    }
+
+    public static func hasOpenFixPR(forIssueNumber issueNumber: Int, openPRs: [GitHubPRInfo]) -> Bool {
+        openPRs.contains { pr in
+            guard isFixPR(pr) else { return false }
+            if !pr.primaryLinkedIssueNumbers.isEmpty {
+                return pr.primaryLinkedIssueNumbers.contains(issueNumber)
+            }
+            return pr.referencedIssueNumbers.contains(issueNumber)
+        }
+    }
+
     private static func openFixPR(forFinding finding: SiteFindingItem, openPRs: [GitHubPRInfo]) -> GitHubPRInfo? {
         let matches = openPRs.filter { pr in
-            let refLower = pr.headRefName.lowercased()
-            let titleLower = pr.title.lowercased()
-            let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
-            guard isFixPR else { return false }
+            guard isFixPR(pr) else { return false }
 
             if !pr.primaryLinkedIssueNumbers.isEmpty {
                 return finding.issueNumber != nil && pr.primaryLinkedIssueNumbers.contains(finding.issueNumber!)
@@ -702,10 +717,7 @@ public enum BlockSelector {
         openIssueNumbers: Set<Int>,
         openIssuesComplete: Bool
     ) -> String? {
-        let refLower = pr.headRefName.lowercased()
-        let titleLower = pr.title.lowercased()
-        let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
-        guard pr.isDraft, isFixPR, !pr.primaryLinkedIssueNumbers.isEmpty else { return nil }
+        guard pr.isDraft, isFixPR(pr), !pr.primaryLinkedIssueNumbers.isEmpty else { return nil }
 
         if openIssuesComplete && pr.primaryLinkedIssueNumbers.allSatisfy({ !openIssueNumbers.contains($0) }) {
             return "linked finding issue closed"

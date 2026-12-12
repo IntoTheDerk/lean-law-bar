@@ -2130,14 +2130,7 @@ final class AppController: ObservableObject {
         }
         if assignment.kind == .findingFix, assignment.prNumber == nil,
            let issueNum = assignment.findingIssueNumber {
-            let hasOpenFixPRNow = openPRs.contains { pr in
-                let refLower = pr.headRefName.lowercased()
-                let titleLower = pr.title.lowercased()
-                let isFixPR = refLower.hasPrefix("fix/") || titleLower.hasPrefix("fix")
-                guard isFixPR else { return false }
-                return pr.primaryLinkedIssueNumbers.contains(issueNum)
-                    || pr.referencedIssueNumbers.contains(issueNum)
-            }
+            let hasOpenFixPRNow = BlockSelector.hasOpenFixPR(forIssueNumber: issueNum, openPRs: openPRs)
             if finalSucceeded && !hasOpenFixPRNow {
                 recentFindingAttemptCooldown[issueNum] = Date().addingTimeInterval(2 * 3600)
             } else {
