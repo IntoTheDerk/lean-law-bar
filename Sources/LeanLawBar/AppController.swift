@@ -59,6 +59,7 @@ final class AppController: ObservableObject {
     private var inFlightReservedBlockIDs: Set<String> = []
     private var inFlightClaimRunIDs: Set<UUID> = []
     private var hasLoadedOpenPRsOnce = false
+    private var hasLoadedGitHubIssuesOnce = false
     private var checkpointRequestedRunIDs: Set<UUID> = []
     private var lastAutoRunAttempt: [ProviderID: Date] = [:]
     private var consecutiveFailures: [ProviderID: Int] = [:]
@@ -70,6 +71,7 @@ final class AppController: ObservableObject {
     private var lastDisabledTelemetryScanAt: Date?
     private var openIssueNumbers: Set<Int> = []
     private var openIssuesComplete: Bool = false
+    private var cachedGitHubOpenFindings: [SiteFindingItem] = []
     private var recentDraftPromotionCooldown: [Int: Date] = [:]
     private var selectorVersion: Int = 0
     private var cachedSelectorVersion: Int = -1
@@ -436,21 +438,27 @@ final class AppController: ObservableObject {
         let gh = await ghTask
         let liveSite = await siteTask
 
-        self.githubLogin = gh.login
-        self.hasFork = gh.hasFork
+        if let login = gh.login, !login.isEmpty {
+            self.githubLogin = login
+            self.hasFork = gh.hasFork
+            self.myMergedPRs = gh.myMergedPRs
+            self.myClosedClaims = gh.myClosedClaims
+        }
         if gh.openClaimsLoaded {
             self.openClaims = gh.openClaims
             self.openIssueNumbers = gh.openIssueNumbers
             self.openIssuesComplete = gh.openIssuesComplete
+            self.cachedGitHubOpenFindings = gh.openFindings
+            self.hasLoadedGitHubIssuesOnce = true
         }
         if gh.openPRsLoaded {
             self.openPRs = gh.openPRs
             self.hasLoadedOpenPRsOnce = true
         }
-        self.myMergedPRs = gh.myMergedPRs
-        self.myClosedClaims = gh.myClosedClaims
         self.githubError = gh.error
-        self.siteData = liveSite
+        if let liveSite {
+            self.siteData = liveSite
+        }
 
         // Merge local docs/rules-blocks.json with live site-data blocks (retaining site verifications & status)
         reloadMergedBlocks()
@@ -459,7 +467,7 @@ final class AppController: ObservableObject {
         let localQueue = SiteDataParser.loadLocalJudgementQueue(fromRepoDirectory: config.repoDirectory)
         var mergedQueue: [JudgementQueueItem] = []
         var seenQueueIDs = Set<String>()
-        for q in (liveSite?.judgementQueue ?? []) + localQueue {
+        for q in (self.siteData?.judgementQueue ?? []) + localQueue {
             if seenQueueIDs.insert(q.id).inserted {
                 mergedQueue.append(q)
             }
@@ -468,10 +476,10 @@ final class AppController: ObservableObject {
 
         // Merge GitHub open Finding issues + site-data findings (filtering closed primary-repo issues)
         self.openFindings = BlockSelector.mergeFindings(
-            githubOpenFindings: gh.openFindings,
-            siteFindings: liveSite?.findings ?? [],
-            openIssueNumbers: gh.openIssueNumbers,
-            githubIssuesLoaded: gh.openClaimsLoaded
+            githubOpenFindings: self.cachedGitHubOpenFindings,
+            siteFindings: self.siteData?.findings ?? [],
+            openIssueNumbers: self.openIssueNumbers,
+            githubIssuesLoaded: self.hasLoadedGitHubIssuesOnce
         )
         invalidateSelectorCache()
     }
@@ -1492,9 +1500,9 @@ final class AppController: ObservableObject {
         }
 
         await refreshGitHubIfStale(maxAgeSeconds: manualTrigger ? 0 : 15)
-        if githubLogin != nil && !hasLoadedOpenPRsOnce {
+        if githubLogin != nil && (!hasLoadedOpenPRsOnce || !hasLoadedGitHubIssuesOnce) {
             if manualTrigger {
-                lastErrorMessage = githubError ?? "Waiting for GitHub open PR list before starting workers."
+                lastErrorMessage = githubError ?? "Waiting for GitHub open PRs and issues before starting workers."
             }
             return
         }

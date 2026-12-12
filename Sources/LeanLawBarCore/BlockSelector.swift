@@ -665,11 +665,13 @@ public enum BlockSelector {
         return "linked finding \(labels)"
     }
 
-    private static func findingSlug(for finding: SiteFindingItem) -> String {
-        finding.id
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: " ", with: "-")
+    public static func findingSlug(for finding: SiteFindingItem) -> String {
+        let normalized = finding.id
             .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .replacingOccurrences(of: #"-{2,}"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        return normalized.isEmpty ? "finding-\(finding.issueNumber ?? 0)" : normalized
     }
 
     private static func pickFindingWork(

@@ -1940,4 +1940,87 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(lastPick?.blockID, "ita-block-53")
         XCTAssertLessThan(elapsed, 0.5)
     }
+
+    func testFindingSlugSanitizesPunctuationAndSlashes() {
+        let commaFinding = SiteFindingItem(
+            id: "CPP-17B,",
+            claimText: "Stale finding",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "muzammilrahimi",
+            status: "confirmed",
+            issueNumber: 357
+        )
+        XCTAssertEqual(BlockSelector.findingSlug(for: commaFinding), "cpp-17b")
+
+        let slashFinding = SiteFindingItem(
+            id: "tools/make-site-data.mjs",
+            claimText: "Script bug",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "muzammilrahimi",
+            status: "confirmed",
+            issueNumber: 293
+        )
+        XCTAssertEqual(BlockSelector.findingSlug(for: slashFinding), "tools-make-site-data.mjs")
+
+        let parenFinding = SiteFindingItem(
+            id: "  ITA 127(9) ",
+            claimText: "Parens test",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "muzammilrahimi",
+            status: "confirmed",
+            issueNumber: 188
+        )
+        XCTAssertEqual(BlockSelector.findingSlug(for: parenFinding), "ita-127-9")
+
+        let emptyPunctFinding = SiteFindingItem(
+            id: ".,/",
+            claimText: "Punct only",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "muzammilrahimi",
+            status: "confirmed",
+            issueNumber: 357
+        )
+        XCTAssertEqual(BlockSelector.findingSlug(for: emptyPunctFinding), "finding-357")
+    }
+
+    func testMergeFindingsFiltersClosedStaleSiteConfirmedWhenCachedIssuesLoaded() {
+        let staleConfirmed = SiteFindingItem(
+            id: "CPP-17B,",
+            claimText: "Closed stale confirmed finding",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "muzammilrahimi",
+            status: "confirmed",
+            issueNumber: 357,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/357"
+        )
+        let activeOpen = SiteFindingItem(
+            id: "ETA-123-SERVICE",
+            claimText: "Open finding",
+            repo: "lean-canadian-law",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "gdevenyi",
+            status: "awaiting-validation",
+            issueNumber: 684,
+            issueUrl: "https://github.com/richardsondx/lean-canadian-law/issues/684"
+        )
+
+        let merged = BlockSelector.mergeFindings(
+            githubOpenFindings: [activeOpen],
+            siteFindings: [staleConfirmed],
+            openIssueNumbers: [684],
+            githubIssuesLoaded: true
+        )
+        XCTAssertEqual(merged.map(\.issueNumber), [684])
+    }
 }
