@@ -392,6 +392,33 @@ final class AppController: ObservableObject {
         if let claudeSnap = await claudeSnapTask {
             usageSnapshots[.claude] = claudeSnap
         }
+
+        var syncedResetConfig = config
+        var resetConfigChanged = false
+        let syncNow = Date()
+        for provider in ProviderID.allCases {
+            guard let snap = usageSnapshots[provider],
+                  snap.source == .liveServerQuota,
+                  !snap.isCreditBurnTracking,
+                  !snap.isFreePlan,
+                  let resetsAt = snap.resetsAt,
+                  resetsAt > syncNow,
+                  resetsAt.timeIntervalSince(syncNow) <= 8 * 86400,
+                  let detected = UsageTelemetry.detectedResetSchedule(from: resetsAt, timeZone: tz) else {
+                continue
+            }
+            var pcfg = syncedResetConfig.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
+            if pcfg.resetWeekday != detected.weekday || pcfg.resetHour != detected.hour {
+                pcfg.resetWeekday = detected.weekday
+                pcfg.resetHour = detected.hour
+                syncedResetConfig.providers[provider] = pcfg
+                resetConfigChanged = true
+            }
+        }
+        if resetConfigChanged {
+            config = syncedResetConfig.normalized()
+            try? configStore.saveConfig(config)
+        }
         self.claudeBurnStatus = await claudeBurnTask
         let audit = await hubAuditTask
         self.hubAudit = audit

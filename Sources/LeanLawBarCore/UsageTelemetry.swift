@@ -222,7 +222,8 @@ public enum UsageTelemetry {
         }
 
         let fiveHourNote = fiveHourBurn.map { String(format: " · 5h %.0f%%", $0) } ?? ""
-        let detail = String(format: "%@: %.1f%% weekly used%@", targetGroup.name, burnPct, fiveHourNote)
+        let resetNote = resetsAt.flatMap { $0 > now ? " · \(formatResetCountdown(resetsAt: $0, now: now))" : nil } ?? ""
+        let detail = String(format: "%@: %.1f%% weekly used%@%@", targetGroup.name, burnPct, resetNote, fiveHourNote)
 
         let rawPlan = envelope.command?.data?.tier ?? envelope.command?.data?.plan
         let isFree = isFreePlanName(rawPlan)
@@ -833,6 +834,10 @@ public enum UsageTelemetry {
         }
 
         if rl.resetsAt <= now {
+            let windowSecs = max(60.0, rl.windowMinutes * 60.0)
+            let nextReset = rollForwardReset(rl.resetsAt, windowSeconds: windowSecs, now: now)
+            let elapsed = PaceEngine.elapsedPercent(resetsAt: nextReset, windowSeconds: windowSecs, now: now)
+            let resetNote = " · \(formatResetCountdown(resetsAt: nextReset, now: now))"
             let detail: String
             if isFree {
                 if hasActiveCredits, !providerConfig.useCreditsOverPlanLimits, let bal = rl.creditsBalance, bal > 0 {
@@ -841,13 +846,13 @@ public enum UsageTelemetry {
                     detail = "Codex Free plan (window reset) — skipped"
                 }
             } else {
-                detail = "Codex window reset (0.0% used)\(creditsSuffix)"
+                detail = "Codex window reset (0.0% used)\(resetNote)\(creditsSuffix)"
             }
             return UsageSnapshot(
                 provider: .codex,
                 burnPct: 0.0,
-                elapsedPct: 0.0,
-                resetsAt: rl.resetsAt.addingTimeInterval(rl.windowMinutes * 60.0),
+                elapsedPct: elapsed,
+                resetsAt: nextReset,
                 source: .liveServerQuota,
                 rawUnitsThisWeek: 0.0,
                 detailLine: detail,
@@ -867,6 +872,7 @@ public enum UsageTelemetry {
         )
         let burn = round2(min(100.0, max(0.0, rl.usedPercent)))
         let days = rl.windowMinutes / 1440.0
+        let resetNote = " · \(formatResetCountdown(resetsAt: rl.resetsAt, now: now))"
         let detail: String
         if isFree {
             if hasActiveCredits, !providerConfig.useCreditsOverPlanLimits, let bal = rl.creditsBalance, bal > 0 {
@@ -875,9 +881,9 @@ public enum UsageTelemetry {
                 detail = String(format: "Codex Free plan: %.1f%% used (%.0fd window) — skipped", burn, days)
             }
         } else if let planLabel {
-            detail = String(format: "Codex %@: %.1f%% used (%.0fd window)%@", planLabel, burn, days, creditsSuffix)
+            detail = String(format: "Codex %@: %.1f%% used (%.0fd window)%@%@", planLabel, burn, days, resetNote, creditsSuffix)
         } else {
-            detail = String(format: "Codex server limit: %.1f%% used (%.0fd window)%@", burn, days, creditsSuffix)
+            detail = String(format: "Codex server limit: %.1f%% used (%.0fd window)%@%@", burn, days, resetNote, creditsSuffix)
         }
         return UsageSnapshot(
             provider: .codex,
@@ -1288,21 +1294,25 @@ public enum UsageTelemetry {
             )
         }
 
-        // Check if we crossed a recent reset boundary (< 7 days old) with no newer live reading yet.
-        let recentlyExpired = candidates.filter { c in
-            guard let resetsAt = c.weeklyResetsAt, resetsAt <= now else { return false }
-            return now.timeIntervalSince(resetsAt) < PaceEngine.weekSeconds
-        }
+        // Check if we have any past reset boundary from live telemetry to roll forward automatically.
+        let expiredWithResets = candidates.filter { ($0.weeklyResetsAt ?? .distantFuture) <= now }
         var weightedTokens = 0.0
         var sessionFiles = 0
-        if let expired = recentlyExpired.max(by: { ($0.weeklyResetsAt ?? $0.timestamp) < ($1.weeklyResetsAt ?? $1.timestamp) }),
-           let resetsAt = expired.weeklyResetsAt {
+        var detectedNextReset: Date?
+        var detectedElapsed: Double?
+        if let expired = expiredWithResets.max(by: { ($0.weeklyResetsAt ?? $0.timestamp) < ($1.weeklyResetsAt ?? $1.timestamp) }),
+           let anchorReset = expired.weeklyResetsAt {
+            let nextReset = rollForwardReset(anchorReset, windowSeconds: PaceEngine.weekSeconds, now: now)
+            let windowStart = nextReset.addingTimeInterval(-PaceEngine.weekSeconds)
+            let elapsed = PaceEngine.elapsedPercent(resetsAt: nextReset, windowSeconds: PaceEngine.weekSeconds, now: now)
+            detectedNextReset = nextReset
+            detectedElapsed = elapsed
             var postResetTokens = 0.0
-            for entry in topEntries where entry.mtime > resetsAt {
+            for entry in topEntries where entry.mtime > windowStart {
                 let parsed = cachedClaudeWeightedTokens(
                     entry: entry,
-                    weekStart: window.weekStart,
-                    strictlyAfter: resetsAt
+                    weekStart: windowStart,
+                    strictlyAfter: windowStart
                 )
                 if parsed.records > 0 {
                     postResetTokens += parsed.weightedTokens
@@ -1312,14 +1322,15 @@ public enum UsageTelemetry {
             if postResetTokens == 0 {
                 let isFree = claudeConfigPlan?.isFree ?? false
                 let planLabel = isFree ? "Free" : claudeConfigPlan?.planName
+                let resetNote = formatResetCountdown(resetsAt: nextReset, now: now)
                 return UsageSnapshot(
                     provider: .claude,
                     burnPct: 0.0,
-                    elapsedPct: 0.0,
-                    resetsAt: resetsAt.addingTimeInterval(PaceEngine.weekSeconds),
+                    elapsedPct: elapsed,
+                    resetsAt: nextReset,
                     source: .liveServerQuota,
                     rawUnitsThisWeek: 0.0,
-                    detailLine: "Claude window reset (0.0% used)",
+                    detailLine: "Claude window reset (0.0% used) · \(resetNote)",
                     measuredAt: now,
                     planLabel: planLabel,
                     isFreePlan: isFree
@@ -1351,8 +1362,8 @@ public enum UsageTelemetry {
         return UsageSnapshot(
             provider: .claude,
             burnPct: burnPct,
-            elapsedPct: window.elapsedPct,
-            resetsAt: window.weekEnd,
+            elapsedPct: detectedElapsed ?? window.elapsedPct,
+            resetsAt: detectedNextReset ?? window.weekEnd,
             source: sessionFiles == 0 && providerConfig.reportedUsage?.weekID != window.weekID ? .localTokenLog : source,
             rawUnitsThisWeek: weightedTokens,
             detailLine: String(format: "%.2fM weighted tok (%d files%@)", millions, sessionFiles, suffix),
@@ -1427,6 +1438,40 @@ public enum UsageTelemetry {
         guard let value, !value.isEmpty else { return nil }
         return makeISOFormatter(fractional: true).date(from: value)
             ?? makeISOFormatter(fractional: false).date(from: value)
+    }
+
+    public static func rollForwardReset(
+        _ anchor: Date,
+        windowSeconds: TimeInterval,
+        now: Date = Date()
+    ) -> Date {
+        guard anchor <= now else { return anchor }
+        let w = max(60.0, windowSeconds)
+        let steps = floor(now.timeIntervalSince(anchor) / w) + 1.0
+        return anchor.addingTimeInterval(steps * w)
+    }
+
+    public static func detectedResetSchedule(
+        from resetsAt: Date,
+        timeZone: TimeZone
+    ) -> (weekday: Weekday, hour: Int)? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.weekday, .hour], from: resetsAt)
+        guard let wd = comps.weekday,
+              let weekday = Weekday.allCases.first(where: { $0.calendarWeekday == wd }),
+              let hour = comps.hour else {
+            return nil
+        }
+        return (weekday, min(23, max(0, hour)))
+    }
+
+    public static func formatResetCountdown(resetsAt: Date, now: Date = Date()) -> String {
+        let hrsLeft = max(0, Int((resetsAt.timeIntervalSince(now) / 3600.0).rounded()))
+        if hrsLeft >= 24 {
+            return "resets in \(hrsLeft / 24)d \(hrsLeft % 24)h"
+        }
+        return "resets in \(hrsLeft)h"
     }
 
     public static func formatCredits(_ value: Double) -> String {

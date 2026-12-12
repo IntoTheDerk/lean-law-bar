@@ -666,4 +666,91 @@ final class UsageTelemetryTests: XCTestCase {
         XCTAssertTrue(exSnap.creditsExhausted)
         XCTAssertEqual(exSnap.burnPct, 100.0, accuracy: 0.01)
     }
+
+    func testAutoDetectedResetScheduleAndRollForwardAcrossWindows() throws {
+        // 1. Anchor 10 days in the past rolls forward by 2 weekly windows to the exact future weekday & hour
+        let anchor = UsageTelemetry.parseISO8601("2026-12-06T04:06:44Z")! // Sun 04:06Z -> Sat 21:06 MST (UTC-7)
+        let now = UsageTelemetry.parseISO8601("2026-12-16T10:00:00Z")! // 10 days later
+        let rolled = UsageTelemetry.rollForwardReset(anchor, windowSeconds: PaceEngine.weekSeconds, now: now)
+        XCTAssertEqual(rolled, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+
+        let edmonton = TimeZone(identifier: "America/Edmonton")!
+        let schedule = UsageTelemetry.detectedResetSchedule(from: rolled, timeZone: edmonton)
+        XCTAssertEqual(schedule?.weekday, .saturday)
+        XCTAssertEqual(schedule?.hour, 21)
+
+        // 2. Claude rolled-forward >7d expired boundary keeps detected reset schedule (both 0 post-reset tokens and >0 tokens)
+        let tmpClaude = FileManager.default.temporaryDirectory.appendingPathComponent("claude-roll-\(UUID().uuidString)")
+        let proj = tmpClaude.appendingPathComponent("proj1", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpClaude) }
+
+        let oldBridgeURL = tmpClaude.appendingPathComponent("missing-bridge.json")
+        let innerPayload = #"{"plan":{"status":"ok","plan":"Max","windows":[{"label":"Weekly · all models","percentUsed":44,"resetsAt":"2026-12-06T04:06:44Z"}]}}"#
+        let outerObj: [String: Any] = [
+            "timestamp": "2026-12-05T12:00:00Z",
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": [["type": "tool_result", "content": [["type": "text", "text": innerPayload]]]]
+            ]
+        ]
+        var fileData = try JSONSerialization.data(withJSONObject: outerObj)
+        fileData.append(Data("\n".utf8))
+        let sessionURL = proj.appendingPathComponent("s1.jsonl")
+        try fileData.write(to: sessionURL)
+
+        var claudeCfg = ProviderConfig.defaultConfig(for: .claude)
+        claudeCfg.weeklyBudgetUnits = 20_000_000
+
+        let zeroSnap = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmpClaude,
+            providerConfig: claudeCfg,
+            timeZone: edmonton,
+            now: now,
+            bridgeURL: oldBridgeURL
+        )
+        XCTAssertEqual(zeroSnap.source, .liveServerQuota)
+        XCTAssertEqual(zeroSnap.burnPct, 0.0, accuracy: 0.01)
+        XCTAssertEqual(zeroSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertGreaterThan(zeroSnap.elapsedPct, 40.0)
+
+        // Now add post-reset token activity (Dec 14, inside the current rolled window Dec 13..Dec 20)
+        let postResetTokFile = proj.appendingPathComponent("tokens.jsonl")
+        let tokLine = #"{"timestamp":"2026-12-14T12:00:00Z","message":{"usage":{"input_tokens":2000000,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"# + "\n"
+        try tokLine.write(to: postResetTokFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: UsageTelemetry.parseISO8601("2026-12-14T12:00:00Z")!], ofItemAtPath: postResetTokFile.path)
+
+        let postTokSnap = UsageTelemetry.scanClaudeUsage(
+            projectsDir: tmpClaude,
+            providerConfig: claudeCfg,
+            timeZone: edmonton,
+            now: now,
+            bridgeURL: oldBridgeURL
+        )
+        XCTAssertEqual(postTokSnap.burnPct, 10.0, accuracy: 0.05)
+        XCTAssertEqual(postTokSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertGreaterThan(postTokSnap.elapsedPct, 40.0)
+
+        // 3. Codex expired >7d plan reset_at rolls forward into future window with non-zero elapsedPct
+        let tmpCodex = FileManager.default.temporaryDirectory.appendingPathComponent("codex-roll-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpCodex, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpCodex) }
+
+        let oldEpoch = Int(anchor.timeIntervalSince1970)
+        let codexJSONL = """
+        {"timestamp":"2026-12-05T12:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":35.0,"window_minutes":10080,"resets_at":\(oldEpoch)},"plan_type":"pro"}}}
+        """.data(using: .utf8)!
+        try codexJSONL.write(to: tmpCodex.appendingPathComponent("r1.jsonl"))
+
+        let codexSnap = UsageTelemetry.scanCodexSessions(
+            sessionsDir: tmpCodex,
+            providerConfig: ProviderConfig.defaultConfig(for: .codex),
+            timeZone: edmonton,
+            now: now
+        )
+        XCTAssertEqual(codexSnap.burnPct, 0.0, accuracy: 0.01)
+        XCTAssertEqual(codexSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertGreaterThan(codexSnap.elapsedPct, 40.0)
+    }
 }

@@ -537,22 +537,10 @@ struct SettingsTabView: View {
                                     Text("Reset:")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(BrandTheme.inkSoft)
-                                    Picker("", selection: Binding(
-                                        get: { pcfg.resetWeekday },
-                                        set: { wd in
-                                            controller.updateConfig { cfg in
-                                                var p = cfg.providers[provider] ?? ProviderConfig.defaultConfig(for: provider)
-                                                p.resetWeekday = wd
-                                                cfg.providers[provider] = p
-                                            }
-                                        }
-                                    )) {
-                                        ForEach(Weekday.allCases) { wd in
-                                            Text(String(wd.displayName.prefix(3))).tag(wd)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .frame(width: 72)
+                                    Text(resetScheduleDisplay(for: provider, snap: controller.usageSnapshots[provider]))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(BrandTheme.ink)
+                                        .lineLimit(1)
                                 }
 
                                 HStack(spacing: 8) {
@@ -572,7 +560,7 @@ struct SettingsTabView: View {
                                     .monospacedDigit()
                                     Spacer()
                                 }
-                                Text("Reserve % stays unburned during normal pacing (e.g. 20% caps normal runs at 80% unless End-of-week sweep is enabled).")
+                                Text("Reserve % stays unburned during normal pacing (e.g. 20% caps normal runs at 80% unless End-of-week sweep is enabled). Reset schedules sync automatically from live telemetry.")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(BrandTheme.inkSoft)
 
@@ -780,6 +768,19 @@ struct SettingsTabView: View {
         .background(BrandTheme.surface, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(BrandTheme.line, lineWidth: 1))
         .padding(.top, 2)
+    }
+
+    private func resetScheduleDisplay(for provider: ProviderID, snap: UsageSnapshot?) -> String {
+        if snap?.isCreditBurnTracking == true {
+            return "Auto · Credits"
+        }
+        if let snap, snap.source == .liveServerQuota, let resetsAt = snap.resetsAt {
+            let fmt = DateFormatter()
+            fmt.timeZone = TimeZone(identifier: controller.config.timezoneIdentifier) ?? .current
+            fmt.dateFormat = "EEE h:mm a"
+            return "Auto · \(fmt.string(from: resetsAt))"
+        }
+        return "Auto (syncing)"
     }
 
     private var updatePillText: String {
