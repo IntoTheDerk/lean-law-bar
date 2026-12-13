@@ -246,6 +246,7 @@ public enum PromptBuilder {
             .replacingOccurrences(of: "{{branch_name}}", with: assignment.branchName)
             .replacingOccurrences(of: "{{claim_number}}", with: String(assignment.claimIssueNumber ?? 0))
             .replacingOccurrences(of: "{{pr_number}}", with: String(assignment.prNumber ?? 0))
+            .replacingOccurrences(of: "{{assignment_reason}}", with: assignment.reason)
             .replacingOccurrences(of: "{{target_repo}}", with: assignment.targetRepoSlug)
             .replacingOccurrences(of: "{{brief_url}}", with: brief)
             .replacingOccurrences(of: "{{statement_hash}}", with: stmtHash)

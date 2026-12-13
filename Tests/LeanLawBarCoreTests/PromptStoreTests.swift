@@ -203,4 +203,28 @@ final class PromptStoreTests: XCTestCase {
         let rendered = PromptBuilder.buildPrompt(for: assignment, provider: .codex, config: cfg)
         XCTAssertTrue(rendered.contains("instead of aborting"))
     }
+
+    func testPRFeedbackPromptTargetsUpstreamMainIgnoresPublishAndForbidsWorkflowEdits() {
+        let shared = PromptStore.defaultTemplate(for: .sharedRules)
+        XCTAssertTrue(shared.contains(".github/workflows/"))
+
+        let cfg = AppConfig.default()
+        let assignment = WorkAssignment(
+            kind: .prFeedback,
+            blockID: "ita-125-5b-notwithstanding",
+            blockTitle: "Fix ITA-125-5B",
+            reason: "PR #491 needs attention (Conflicts) — address inside 48h window",
+            branchName: "fix/finding-478-ita-125-5b-notwithstanding",
+            prNumber: 491,
+            existingHeadRef: "fix/finding-478-ita-125-5b-notwithstanding"
+        )
+
+        let rendered = PromptBuilder.buildPrompt(for: assignment, provider: .codex, config: cfg)
+        XCTAssertTrue(rendered.contains("Trigger reason: PR #491 needs attention (Conflicts) — address inside 48h window"))
+        XCTAssertTrue(rendered.contains("--json mergeable,mergeStateStatus"))
+        XCTAssertTrue(rendered.contains("git fetch upstream main && git merge upstream/main"))
+        XCTAssertTrue(rendered.contains("Ignore upstream maintenance checks `publish` (`Publish site data JSON`) and `readme-status`"))
+        XCTAssertTrue(rendered.contains("NEVER edit `.github/workflows/`"))
+        XCTAssertTrue(rendered.contains("do NOT edit files or post a duplicate no-op maintenance comment"))
+    }
 }

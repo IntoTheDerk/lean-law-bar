@@ -73,7 +73,7 @@ struct PromptsTabView: View {
                 .background(BrandTheme.card, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(BrandTheme.line))
             } else {
-                Text("Vars: {{block_id}} {{block_title}} {{model_family}} {{branch_name}} {{target_repo}} {{brief_url}} {{statement_hash}} {{finding_issue}} {{areas}} {{jurisdictions}} {{shared_rules}} {{advisor_guidance}}")
+                Text("Vars: {{block_id}} {{block_title}} {{model_family}} {{branch_name}} {{target_repo}} {{brief_url}} {{statement_hash}} {{finding_issue}} {{assignment_reason}} {{areas}} {{jurisdictions}} {{shared_rules}} {{advisor_guidance}}")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(BrandTheme.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)

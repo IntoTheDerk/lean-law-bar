@@ -81,7 +81,7 @@ public final class PromptStore {
             - Reviewer-of-record metadata: always record agent role, model family & version (`{{model_family}}`), date, and source version; never record a credential or human sign-off.
             - Target jurisdictions: {{jurisdictions}}.
             - Priority areas of interest: {{areas}}.
-            - Work ONLY inside this isolated git worktree on branch `{{branch_name}}` (repo `{{target_repo}}`). Never modify `main`, never force-push, and never edit `lean-toolchain` or generated files under `Gen/`, `CaLaw/Index.lean`, or `CaLaw/Acts|Regs/`.
+            - Work ONLY inside this isolated git worktree on branch `{{branch_name}}` (repo `{{target_repo}}`). Never modify `main`, never force-push, and never edit `lean-toolchain`, `.github/workflows/`, or generated files under `Gen/`, `CaLaw/Index.lean`, or `CaLaw/Acts|Regs/`.
             - Never use `sorry` or `native_decide` anywhere in `CaLaw/` or `Rules/`. Never weaken any check to make it pass.
             - Build throttling: LeanLawBar provides a throttled `lake` shim (`$LEANLAWBAR_LAKE_SHIM` / `$LEANLAWBAR_SHIMS_DIR/lake`). Prefer `"$LEANLAWBAR_LAKE_SHIM"` or `PATH="$LEANLAWBAR_SHIMS_DIR:$PATH" lake ...` — NEVER prepend `$HOME/.elan/bin` ahead of `PATH` (only append `PATH="$PATH:$HOME/.elan/bin"` if `lean` is missing), and NEVER launch concurrent `lake build` commands in one run.
             - Build hygiene: `.lake` is pre-seeded via copy-on-write; prefer targeted `lake env lean <file>` checks while iterating and run full `lake build CaLaw` only once before finalizing/PR.
@@ -142,16 +142,17 @@ public final class PromptStore {
         case .prFeedback:
             return """
             You are maintaining open pull request #{{pr_number}} in `{{target_repo}}` for `{{block_id}}` (`{{block_title}}`).
+            Trigger reason: {{assignment_reason}}
 
             {{shared_rules}}
 
             {{advisor_guidance}}
 
             TASK:
-            1. Inspect PR #{{pr_number}} (`gh pr view {{pr_number}} -R {{target_repo}} --comments`) and CI checks (`gh pr checks {{pr_number}} -R {{target_repo}}`) — remember the 48-hour feedback window (`docs/contributor-prompt.md`).
-            2. If git conflicts exist with `main`, try `python3 tools/resolve_conflicts.py` for `CaLaw.lean` and `docs/rules-blocks.json`, and resolve any remaining files cleanly.
-            3. Address Steward review comments and failing checks without weakening any check or mixing fixes into a verdict-only PR; if rules changed per Steward feedback, re-run an independent blind second reading on the changed rules and verify all tallies reconcile. Re-run `lake build CaLaw`, `check_golden.py --committed-only`, `check_counts.py`, `python3 tools/check_design_rules.py`, and block/formula scripts (`comparators.py` / `accounting.py`).
-            4. Push fixes to the PR branch (`{{branch_name}}`) and reply clearly on PR #{{pr_number}} (if PR is a Draft whose linked finding is now Gate 3 Confirmed, finish Gate 4 checks & mark `gh pr ready`; if appealing a call, request a fresh Steward run per `CONTRIBUTING.md`).
+            1. Inspect PR #{{pr_number}} metadata & review state (`gh pr view {{pr_number}} -R {{target_repo}} --json mergeable,mergeStateStatus,reviewDecision,isDraft,comments,reviews`) and CI checks (`gh pr checks {{pr_number}} -R {{target_repo}}`) — remember the 48-hour feedback window (`docs/contributor-prompt.md`). Ignore upstream maintenance checks `publish` (`Publish site data JSON`) and `readme-status` (HTTP 403 on fork PRs is expected upstream token behavior): NEVER edit `.github/workflows/` to fix them, and if this branch previously modified `.github/workflows/` out of scope, restore those files from `upstream/main`.
+            2. Note that `origin` is your fork (`origin/main` and local `main` may be stale). Always check and resolve merge conflicts against `upstream/main` (`git fetch upstream main && git merge upstream/main`) — NOT `origin/main`. Whenever `mergeable == CONFLICTING`, `mergeStateStatus == DIRTY`, or merging `upstream/main` conflicts, run `python3 tools/resolve_conflicts.py` for `CaLaw.lean` and `docs/rules-blocks.json` and resolve remaining conflicts (such as `docs/error-patterns.md` pattern numbering, preserving all upstream entries) cleanly.
+            3. Address any unaddressed Steward review comments and genuine failing code checks (`build`, `design-rules`, `generated-files`) without weakening any check or mixing fixes into a verdict-only PR; if rules changed per Steward feedback, re-run an independent blind second reading on the changed rules and verify all tallies reconcile. Whenever the branch changed, re-run `lake build CaLaw`, `check_golden.py --committed-only`, `check_counts.py`, `python3 tools/check_design_rules.py`, and block/formula scripts (`comparators.py` / `accounting.py`).
+            4. Push fixes to `origin {{branch_name}}` and reply clearly on PR #{{pr_number}} (if PR is a Draft whose linked finding is now Gate 3 Confirmed, finish Gate 4 checks & mark `gh pr ready`; if appealing a call, request a fresh Steward run per `CONTRIBUTING.md`). If there are truly NO conflicts with `upstream/main`, NO unaddressed Steward feedback, and NO failing code checks, do NOT edit files or post a duplicate no-op maintenance comment on the PR — simply report the verified status cleanly.
             """
 
         case .advisor:
