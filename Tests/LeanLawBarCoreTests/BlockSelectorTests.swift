@@ -2879,4 +2879,49 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertFalse(s663.isConfirmed)
         XCTAssertNil(s663.negativeVerdict)
     }
+
+    func testSummarizeFindingCommentsHandlesActiveVoiceWithdrawalAndRetractReplace() {
+        let t0 = Date(timeIntervalSince1970: 1_800_200_000)
+
+        // 1. #451 pattern: active-voice withdrawal ("I withdraw the Confirmed determination above...")
+        let conf451 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Independent determination\n\n**Confirmed**\n- Reviewer of record: OpenAI Codex",
+            date: t0
+        )
+        let withdraw451 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Correction to my Gate 3 comment\n\nI withdraw the **Confirmed** determination above as nonconforming with the fresh-sample rule.",
+            date: t0.addingTimeInterval(25)
+        )
+        let s451 = SiteFindingItem.summarizeFindingComments([conf451, withdraw451])
+        XCTAssertFalse(s451.hasDetermination)
+        XCTAssertFalse(s451.isConfirmed)
+        XCTAssertNil(s451.confirmedAt)
+        XCTAssertNil(s451.negativeVerdict)
+        XCTAssertTrue(s451.determinationCommenters.contains("IntoTheDerk"))
+
+        // 2. Retract-and-replace pattern (#468 / #553)
+        let retractReplace = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Correction\n\nI retract my initial Confirmed verdict.\n\n**Verdict: Already known.**",
+            date: t0.addingTimeInterval(40)
+        )
+        let s468 = SiteFindingItem.summarizeFindingComments([conf451, retractReplace])
+        XCTAssertTrue(s468.hasDetermination)
+        XCTAssertFalse(s468.isConfirmed)
+        XCTAssertNil(s468.confirmedAt)
+        XCTAssertEqual(s468.negativeVerdict, "already-known")
+
+        // 3. Non-withdrawal statutory prose mentioning "withdraw" must still preserve Confirmed.
+        let legalWithdrawProse = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: "## Determination: Confirmed\n\nRule omits right to withdraw a proposal before court approval.\n- Anthropic Claude",
+            date: t0
+        )
+        let sLegal = SiteFindingItem.summarizeFindingComments([legalWithdrawProse])
+        XCTAssertTrue(sLegal.hasDetermination)
+        XCTAssertTrue(sLegal.isConfirmed)
+        XCTAssertEqual(sLegal.confirmedAt, t0)
+    }
 }

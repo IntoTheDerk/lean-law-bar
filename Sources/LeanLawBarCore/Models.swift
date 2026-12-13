@@ -842,11 +842,15 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
 
     private static func isWithdrawalComment(_ body: String) -> Bool {
         body.range(
-            of: #"(?im)^\s*(?:#{1,4}\s+)?(?:correction\s*:[^\n]*withdrawn|withdrawn\b)"#,
+            of: #"(?im)^\s*(?:#{1,4}\s+)?(?:correction\b[^\n]*(?:withdrawn|withdraw|retract)|withdrawn\b)"#,
             options: .regularExpression
         ) != nil
             || body.range(
-                of: #"(?i)\b(?:prior|preceding)\s+(?:gate\s*3\s+)?(?:determination|comment)\s+(?:is\s+)?withdrawn\b"#,
+                of: #"(?i)\b(?:prior|preceding|initial)\s+(?:gate\s*3\s+)?(?:determination|comment|verdict)\s+(?:is\s+)?(?:withdrawn|retracted|rescinded)\b"#,
+                options: .regularExpression
+            ) != nil
+            || body.range(
+                of: #"(?i)\b(?:i\s+)?(?:withdraw|retract|rescind)\s+(?:the|my)\s+(?:prior\s+|preceding\s+|initial\s+)?(?:\*\*|__|`)?(?:confirmed|gate\s*3|above)?(?:\*\*|__|`)?\s*(?:determination|verdict|comment)\b"#,
                 options: .regularExpression
             ) != nil
     }
@@ -950,12 +954,17 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
             }
 
             if isWithdrawalComment(body) {
+                hasDetermination = false
                 isConfirmed = false
                 confirmedAt = nil
                 negativeVerdict = nil
                 let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
                     determinationCommenters.append(login)
+                }
+                if let replacement = detectExplicitVerdict(in: body), replacement != "confirmed" {
+                    hasDetermination = true
+                    negativeVerdict = replacement
                 }
                 continue
             }
