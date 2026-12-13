@@ -2189,7 +2189,7 @@ final class BlockSelectorTests: XCTestCase {
             title: "Fix ETA-123-RES-COMPLEX",
             authorLogin: "IntoTheDerk",
             headRefName: "fix/eta-123-residential-complex",
-            isDraft: true,
+            isDraft: false,
             hasFailingChecks: true
         )
         let pr429 = GitHubPRInfo(
@@ -2197,7 +2197,7 @@ final class BlockSelectorTests: XCTestCase {
             title: "Fix ITA-13-29",
             authorLogin: "IntoTheDerk",
             headRefName: "fix/ita-13-29-particular-year",
-            isDraft: true,
+            isDraft: false,
             hasMergeConflicts: true
         )
 
@@ -2652,5 +2652,77 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertNotEqual(pick?.kind, .findingFix)
         XCTAssertEqual(pick?.findingIssueNumber, 721)
+    }
+
+    func testNormalModeSkipsUnconfirmedDraftFixPRConflictChurnWhileKeepingFeedbackAndReadyPRs() {
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination]
+
+        let draftFixConflictOnly = GitHubPRInfo(
+            number: 416,
+            title: "Fix DIV-129-6A: restore subparagraph 129(6)(a)(ii)",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/finding-407-div-129-6a-apportionment",
+            isDraft: true,
+            hasMergeConflicts: true,
+            referencedIssueNumbers: [407],
+            primaryLinkedIssueNumbers: [407]
+        )
+        let awaitingFinding = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "DIV-112-2 awaiting Gate 3",
+            reporterFamily: "Google Gemini",
+            status: "awaiting-validation",
+            issueNumber: 711
+        )
+
+        // 1. In .normal mode, a Draft Fix PR with only conflicts/CI (no human feedback) is skipped
+        let skipConflictPick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftFixConflictOnly],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding],
+            runwayMode: .normal
+        )
+        XCTAssertEqual(skipConflictPick?.kind, .findingDetermination)
+        XCTAssertEqual(skipConflictPick?.findingIssueNumber, 711)
+
+        // 2. A Draft Fix PR WITH human feedback IS still dispatched as .prFeedback
+        var draftFixHumanFeedback = draftFixConflictOnly
+        draftFixHumanFeedback.hasUnaddressedFeedback = true
+        let feedbackPick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftFixHumanFeedback],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding],
+            runwayMode: .normal
+        )
+        XCTAssertEqual(feedbackPick?.kind, .prFeedback)
+        XCTAssertEqual(feedbackPick?.prNumber, 416)
+
+        // 3. A Ready Fix PR with conflicts IS still dispatched as .prFeedback
+        var readyFixConflict = draftFixConflictOnly
+        readyFixConflict.isDraft = false
+        let readyPick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [readyFixConflict],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [awaitingFinding],
+            runwayMode: .normal
+        )
+        XCTAssertEqual(readyPick?.kind, .prFeedback)
+        XCTAssertEqual(readyPick?.prNumber, 416)
     }
 }

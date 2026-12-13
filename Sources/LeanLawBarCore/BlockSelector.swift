@@ -299,7 +299,7 @@ public enum BlockSelector {
         if modes.contains(.prFeedbackAndClaims) {
             for pr in myOpenPRs where pr.needsAttention {
                 let isHumanFeedback = pr.hasUnaddressedFeedback || pr.reviewDecision?.uppercased() == "CHANGES_REQUESTED"
-                if runwayMode == .wrapUp && pr.isDraft && !isHumanFeedback {
+                if pr.isDraft && !isHumanFeedback && (runwayMode == .wrapUp || isFixPR(pr)) {
                     continue
                 }
                 let blockID = openPRInferredBlockIDs[pr.number] ?? "pr-\(pr.number)"
