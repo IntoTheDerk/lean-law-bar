@@ -1600,6 +1600,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var maxHostCPUPct: Double
     public var maxHostMemoryPct: Double
     public var maxConcurrentLakeBuilds: Int
+    public var maxConcurrentLeanProcs: Int
+    public var leanThreadsPerProcess: Int
     public var repoDirectory: String
     public var selectedJurisdictions: [JurisdictionID]
     public var areasOfInterest: [AreaOfInterest]
@@ -1627,6 +1629,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case maxHostCPUPct
         case maxHostMemoryPct
         case maxConcurrentLakeBuilds
+        case maxConcurrentLeanProcs
+        case leanThreadsPerProcess
         case repoDirectory
         case selectedJurisdictions
         case areasOfInterest
@@ -1666,6 +1670,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
             maxHostCPUPct: 75.0,
             maxHostMemoryPct: 85.0,
             maxConcurrentLakeBuilds: 1,
+            maxConcurrentLeanProcs: 1,
+            leanThreadsPerProcess: 1,
             repoDirectory: defaultRepoDirectory(fileManager: fileManager),
             selectedJurisdictions: [.federal],
             areasOfInterest: AreaOfInterest.allCases,
@@ -1701,6 +1707,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         maxHostCPUPct: Double = 75.0,
         maxHostMemoryPct: Double = 85.0,
         maxConcurrentLakeBuilds: Int = 1,
+        maxConcurrentLeanProcs: Int = 1,
+        leanThreadsPerProcess: Int = 1,
         repoDirectory: String = AppConfig.defaultRepoDirectory(),
         selectedJurisdictions: [JurisdictionID] = [.federal],
         areasOfInterest: [AreaOfInterest] = AreaOfInterest.allCases,
@@ -1727,6 +1735,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.maxHostCPUPct = min(95.0, max(40.0, maxHostCPUPct))
         self.maxHostMemoryPct = min(95.0, max(60.0, maxHostMemoryPct))
         self.maxConcurrentLakeBuilds = min(4, max(1, maxConcurrentLakeBuilds))
+        self.maxConcurrentLeanProcs = min(4, max(1, maxConcurrentLeanProcs))
+        self.leanThreadsPerProcess = min(4, max(1, leanThreadsPerProcess))
         self.repoDirectory = repoDirectory
         self.selectedJurisdictions = selectedJurisdictions.isEmpty ? [.federal] : selectedJurisdictions
         self.areasOfInterest = areasOfInterest
@@ -1765,6 +1775,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.maxHostMemoryPct = min(95.0, max(60.0, rawMemBudget))
         let rawLake = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentLakeBuilds) ?? 1
         self.maxConcurrentLakeBuilds = min(4, max(1, rawLake))
+        let rawLeanProcs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentLeanProcs) ?? 1
+        self.maxConcurrentLeanProcs = min(4, max(1, rawLeanProcs))
+        let rawLeanThreads = try c.decodeIfPresent(Int.self, forKey: .leanThreadsPerProcess) ?? 1
+        self.leanThreadsPerProcess = min(4, max(1, rawLeanThreads))
         self.repoDirectory = try c.decodeIfPresent(String.self, forKey: .repoDirectory) ?? AppConfig.defaultRepoDirectory()
         let rawJurisdictions = try c.decodeIfPresent([JurisdictionID].self, forKey: .selectedJurisdictions) ?? [.federal]
         self.selectedJurisdictions = rawJurisdictions.isEmpty ? [.federal] : rawJurisdictions
@@ -1807,6 +1821,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         copy.maxHostCPUPct = min(95.0, max(40.0, copy.maxHostCPUPct))
         copy.maxHostMemoryPct = min(95.0, max(60.0, copy.maxHostMemoryPct))
         copy.maxConcurrentLakeBuilds = min(4, max(1, copy.maxConcurrentLakeBuilds))
+        copy.maxConcurrentLeanProcs = min(4, max(1, copy.maxConcurrentLeanProcs))
+        copy.leanThreadsPerProcess = min(4, max(1, copy.leanThreadsPerProcess))
         if copy.selectedJurisdictions.isEmpty {
             copy.selectedJurisdictions = [.federal]
         }

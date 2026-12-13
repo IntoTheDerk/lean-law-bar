@@ -444,12 +444,20 @@ final class AppController: ObservableObject {
             let repoDir = currentConfig.repoDirectory
             let activePaths = Set(activeRuns.values.compactMap(\.worktreePath)).union(activeWorktreePathsByRun.values)
             let allowMainSync = activeRuns.isEmpty && totalPendingStarts == 0
+            let shimsDir = configStore.shimsDirectory
+            let locksDir = configStore.locksDirectory
+            let maxLeanProcs = currentConfig.maxConcurrentLeanProcs
+            let leanThreads = currentConfig.leanThreadsPerProcess
             Task.detached(priority: .background) {
                 await AgentRunner.maintainRepository(
                     repoDirectory: repoDir,
                     worktreesDirectory: wtDir,
                     activeWorktreePaths: activePaths,
-                    allowMainSync: allowMainSync
+                    allowMainSync: allowMainSync,
+                    shimsDirectory: shimsDir,
+                    locksDirectory: locksDir,
+                    maxConcurrentLeanProcs: maxLeanProcs,
+                    leanThreadsPerProcess: leanThreads
                 )
             }
         }
@@ -1843,6 +1851,8 @@ final class AppController: ObservableObject {
                 shimsDirectory: configStore.shimsDirectory,
                 locksDirectory: configStore.locksDirectory,
                 maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
+                maxConcurrentLeanProcs: config.maxConcurrentLeanProcs,
+                leanThreadsPerProcess: config.leanThreadsPerProcess,
                 handle: handle
             ) { [weak self] update in
                 Task { @MainActor [weak self] in
@@ -2079,6 +2089,8 @@ final class AppController: ObservableObject {
                     shimsDirectory: configStore.shimsDirectory,
                     locksDirectory: configStore.locksDirectory,
                     maxConcurrentLakeBuilds: config.maxConcurrentLakeBuilds,
+                    maxConcurrentLeanProcs: config.maxConcurrentLeanProcs,
+                    leanThreadsPerProcess: config.leanThreadsPerProcess,
                     handle: readerHandle
                 ) { [weak self] update in
                     Task { @MainActor [weak self] in

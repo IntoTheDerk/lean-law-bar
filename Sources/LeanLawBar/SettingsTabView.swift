@@ -361,6 +361,46 @@ struct SettingsTabView: View {
                             .monospacedDigit()
                         }
 
+                        HStack {
+                            Text("Max Lean instances")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Stepper(
+                                "\(controller.config.maxConcurrentLeanProcs)",
+                                value: Binding(
+                                    get: { controller.config.maxConcurrentLeanProcs },
+                                    set: { val in controller.updateConfig { $0.maxConcurrentLeanProcs = val } }
+                                ),
+                                in: 1...4,
+                                step: 1
+                            )
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                        }
+
+                        HStack {
+                            Text("Lean threads per instance (-j)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BrandTheme.inkSoft)
+                            Spacer()
+                            Stepper(
+                                "\(controller.config.leanThreadsPerProcess)",
+                                value: Binding(
+                                    get: { controller.config.leanThreadsPerProcess },
+                                    set: { val in controller.updateConfig { $0.leanThreadsPerProcess = val } }
+                                ),
+                                in: 1...4,
+                                step: 1
+                            )
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                        }
+
+                        Text("Lean & Lake run strictly in macOS Background QoS (PRIO_DARWIN_BG, nice 20, throttled I/O).")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(BrandTheme.inkSoft)
+
                         Toggle("Enforce single-hub control (auto-park external runners on Start)", isOn: Binding(
                             get: { controller.config.enforceSingleHub },
                             set: { val in controller.updateConfig { $0.enforceSingleHub = val } }

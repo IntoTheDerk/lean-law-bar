@@ -1076,106 +1076,11 @@ enum AgentRunner {
     }
 
     static func lakeShimScript(shimsDirPath: String) -> String {
-        """
-        #!/bin/sh
-        # LeanLawBar host-safe lake build gate (prevents concurrent OOM/load stampedes)
-        SHIM_DIR="\(shimsDirPath)"
-        REAL_LAKE=""
-        if [ -x "$HOME/.elan/bin/lake" ]; then
-          REAL_LAKE="$HOME/.elan/bin/lake"
-        else
-          OLD_IFS="$IFS"
-          IFS=:
-          for d in $PATH; do
-            [ -z "$d" ] && continue
-            [ "$d" = "$SHIM_DIR" ] && continue
-            if [ -x "$d/lake" ]; then
-              REAL_LAKE="$d/lake"
-              break
-            fi
-          done
-          IFS="$OLD_IFS"
-        fi
-        if [ -z "$REAL_LAKE" ]; then
-          echo "LeanLawBar lake shim: real lake binary not found" >&2
-          exit 127
-        fi
+        HostBuildShims.lakeShimScript(shimsDirPath: shimsDirPath)
+    }
 
-        case "${1:-}" in
-          --version|--help|-h|check-build|check-test|check-lint|scripts|translate-config)
-            exec "$REAL_LAKE" "$@"
-            ;;
-        esac
-
-        LOCK_BASE="${LEANLAWBAR_LAKE_LOCK_DIR:-$HOME/Library/Application Support/LeanLawBar/locks}/lake"
-        mkdir -p "$LOCK_BASE" 2>/dev/null || true
-        MAX_SLOTS="${LEANLAWBAR_MAX_LAKE_BUILDS:-1}"
-        case "$MAX_SLOTS" in
-          ''|*[!0-9]*) MAX_SLOTS=1 ;;
-        esac
-        [ "$MAX_SLOTS" -lt 1 ] && MAX_SLOTS=1
-        [ "$MAX_SLOTS" -gt 4 ] && MAX_SLOTS=4
-
-        acquired=""
-        child_pid=""
-        cleanup() {
-          if [ -n "$child_pid" ]; then
-            kill -TERM "$child_pid" 2>/dev/null || true
-          fi
-          if [ -n "$acquired" ]; then
-            rm -rf "$acquired" 2>/dev/null || true
-            acquired=""
-          fi
-        }
-        trap 'cleanup; exit 143' INT TERM HUP
-        trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
-
-        announced_wait=0
-        while [ -z "$acquired" ]; do
-          i=0
-          while [ "$i" -lt "$MAX_SLOTS" ]; do
-            slot="$LOCK_BASE/slot-$i"
-            if mkdir "$slot" 2>/dev/null; then
-              echo "$$" > "$slot/pid"
-              acquired="$slot"
-              break
-            fi
-            if [ -f "$slot/pid" ]; then
-              owner_pid=$(cat "$slot/pid" 2>/dev/null)
-              if [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
-                rm -rf "$slot" 2>/dev/null || true
-                if mkdir "$slot" 2>/dev/null; then
-                  echo "$$" > "$slot/pid"
-                  acquired="$slot"
-                  break
-                fi
-              fi
-            fi
-            i=$((i + 1))
-          done
-          if [ -z "$acquired" ]; then
-            if [ "$announced_wait" -eq 0 ]; then
-              echo "[LeanLawBar] Waiting for lake build slot ($MAX_SLOTS max)..." >&2
-              announced_wait=1
-            fi
-            sleep 1
-          fi
-        done
-        if [ "$announced_wait" -eq 1 ]; then
-          echo "[LeanLawBar] Acquired lake build slot" >&2
-        fi
-
-        if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
-          /usr/sbin/taskpolicy -c utility /usr/bin/nice -n 10 "$REAL_LAKE" "$@" &
-        else
-          "$REAL_LAKE" "$@" &
-        fi
-        child_pid=$!
-        wait "$child_pid"
-        rc=$?
-        child_pid=""
-        exit "$rc"
-        """
+    static func leanShimScript(shimsDirPath: String) -> String {
+        HostBuildShims.leanShimScript(shimsDirPath: shimsDirPath)
     }
 
     @discardableResult
@@ -1183,14 +1088,23 @@ enum AgentRunner {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: shimsDirectory, withIntermediateDirectories: true)
+            try fm.createDirectory(at: shimsDirectory.appendingPathComponent("sysroots", isDirectory: true), withIntermediateDirectories: true)
             try fm.createDirectory(at: locksDirectory.appendingPathComponent("lake", isDirectory: true), withIntermediateDirectories: true)
+            try fm.createDirectory(at: locksDirectory.appendingPathComponent("lean", isDirectory: true), withIntermediateDirectories: true)
+
             let lakeURL = shimsDirectory.appendingPathComponent("lake", isDirectory: false)
-            let desired = lakeShimScript(shimsDirPath: shimsDirectory.path)
-            let existing = try? String(contentsOf: lakeURL, encoding: .utf8)
-            if existing != desired {
-                try desired.write(to: lakeURL, atomically: true, encoding: .utf8)
+            let desiredLake = lakeShimScript(shimsDirPath: shimsDirectory.path)
+            if (try? String(contentsOf: lakeURL, encoding: .utf8)) != desiredLake {
+                try desiredLake.write(to: lakeURL, atomically: true, encoding: .utf8)
             }
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lakeURL.path)
+
+            let leanURL = shimsDirectory.appendingPathComponent("lean", isDirectory: false)
+            let desiredLean = leanShimScript(shimsDirPath: shimsDirectory.path)
+            if (try? String(contentsOf: leanURL, encoding: .utf8)) != desiredLean {
+                try desiredLean.write(to: leanURL, atomically: true, encoding: .utf8)
+            }
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leanURL.path)
             return true
         } catch {
             return false
@@ -1208,6 +1122,8 @@ enum AgentRunner {
         shimsDirectory: URL? = nil,
         locksDirectory: URL? = nil,
         maxConcurrentLakeBuilds: Int = 1,
+        maxConcurrentLeanProcs: Int = 1,
+        leanThreadsPerProcess: Int = 1,
         handle: ActiveProcessHandle,
         onUpdate: @escaping @Sendable (ParsedStreamUpdate) -> Void
     ) async -> HeadlessExecutionResult {
@@ -1248,8 +1164,11 @@ enum AgentRunner {
                 workerEnv["PATH"] = shimsDirectory.path + (currentPath.isEmpty ? "" : ":\(currentPath)")
                 workerEnv["LEANLAWBAR_SHIMS_DIR"] = shimsDirectory.path
                 workerEnv["LEANLAWBAR_LAKE_SHIM"] = shimsDirectory.appendingPathComponent("lake").path
+                workerEnv["LEANLAWBAR_LEAN_SHIM"] = shimsDirectory.appendingPathComponent("lean").path
                 workerEnv["LEANLAWBAR_LAKE_LOCK_DIR"] = effectiveLocks.path
                 workerEnv["LEANLAWBAR_MAX_LAKE_BUILDS"] = String(min(4, max(1, maxConcurrentLakeBuilds)))
+                workerEnv["LEANLAWBAR_MAX_LEAN_PROCS"] = String(min(4, max(1, maxConcurrentLeanProcs)))
+                workerEnv["LEANLAWBAR_LEAN_THREADS"] = String(min(4, max(1, leanThreadsPerProcess)))
             }
         }
         let capturedEnv = workerEnv
@@ -1772,7 +1691,11 @@ enum AgentRunner {
         repoDirectory: String,
         worktreesDirectory: URL,
         activeWorktreePaths: Set<String>,
-        allowMainSync: Bool = true
+        allowMainSync: Bool = true,
+        shimsDirectory: URL? = nil,
+        locksDirectory: URL? = nil,
+        maxConcurrentLeanProcs: Int = 1,
+        leanThreadsPerProcess: Int = 1
     ) async {
         let fm = FileManager.default
         guard fm.fileExists(atPath: repoDirectory) else { return }
@@ -1824,20 +1747,44 @@ enum AgentRunner {
                 .appendingPathComponent(".lake/build/lib/lean/CaLaw.olean", isDirectory: false)
                 .path
             if updatedHead || !fm.fileExists(atPath: oleanPath) {
-                if let realLake = ShellHelper.resolveExecutable(named: "lake") {
+                if let shimsDirectory,
+                   ensureHostShims(
+                       shimsDirectory: shimsDirectory,
+                       locksDirectory: locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
+                   ) {
+                    let effectiveLocks = locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
+                    let basePath = ShellHelper.enrichedEnvironment()["PATH"] ?? ""
+                    let extraEnv: [String: String] = [
+                        "PATH": shimsDirectory.path + (basePath.isEmpty ? "" : ":\(basePath)"),
+                        "LEANLAWBAR_SHIMS_DIR": shimsDirectory.path,
+                        "LEANLAWBAR_LAKE_SHIM": shimsDirectory.appendingPathComponent("lake").path,
+                        "LEANLAWBAR_LEAN_SHIM": shimsDirectory.appendingPathComponent("lean").path,
+                        "LEANLAWBAR_LAKE_LOCK_DIR": effectiveLocks.path,
+                        "LEANLAWBAR_MAX_LAKE_BUILDS": "1",
+                        "LEANLAWBAR_MAX_LEAN_PROCS": String(min(4, max(1, maxConcurrentLeanProcs))),
+                        "LEANLAWBAR_LEAN_THREADS": String(min(4, max(1, leanThreadsPerProcess)))
+                    ]
+                    _ = await ShellHelper.run(
+                        executable: shimsDirectory.appendingPathComponent("lake").path,
+                        arguments: ["build", "CaLaw"],
+                        workingDirectory: repoDirectory,
+                        timeoutSeconds: 600,
+                        extraEnv: extraEnv
+                    )
+                } else if let realLake = ShellHelper.resolveExecutable(named: "lake") {
                     if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
                         _ = await ShellHelper.run(
                             executable: "/usr/sbin/taskpolicy",
-                            arguments: ["-c", "utility", "/usr/bin/nice", "-n", "10", realLake, "build", "CaLaw"],
+                            arguments: ["-b", "-c", "background", "-d", "throttle", "/usr/bin/nice", "-n", "20", realLake, "build", "CaLaw"],
                             workingDirectory: repoDirectory,
-                            timeoutSeconds: 300
+                            timeoutSeconds: 600
                         )
                     } else {
                         _ = await ShellHelper.run(
                             executable: realLake,
                             arguments: ["build", "CaLaw"],
                             workingDirectory: repoDirectory,
-                            timeoutSeconds: 300
+                            timeoutSeconds: 600
                         )
                     }
                 }
