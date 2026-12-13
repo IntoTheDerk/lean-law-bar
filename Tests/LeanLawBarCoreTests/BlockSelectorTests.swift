@@ -2924,4 +2924,58 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertTrue(sLegal.isConfirmed)
         XCTAssertEqual(sLegal.confirmedAt, t0)
     }
+
+    func testConfirmedFindingSkippedWhenFixPRAlreadyMerged() {
+        var cfg = AppConfig.default()
+        cfg.masterEnabled = false
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let findingMerged = SiteFindingItem(
+            id: "ITA-37-1",
+            claimText: "Missing current nature qualifier",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "anthropic",
+            status: "confirmed",
+            issueNumber: 509,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["openai"]
+        )
+        let findingPending = SiteFindingItem(
+            id: "ITA-37-1-a",
+            claimText: "Paragraph 37(1)(a) condition mismatch",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "anthropic",
+            status: "confirmed",
+            issueNumber: 510,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["openai"]
+        )
+        let mergedPR = CompletedPRInfo(
+            number: 517,
+            title: "Fix ITA-37-1: restore current nature qualifier",
+            headRefName: "fix/finding-509-ita-37-1-e-ii",
+            mergedAt: Date(),
+            url: "https://github.com/richardsondx/lean-canadian-law/pull/517"
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [findingMerged, findingPending],
+            myMergedPRs: [mergedPR]
+        )
+        XCTAssertEqual(pick?.kind, .findingFix)
+        XCTAssertEqual(pick?.findingIssueNumber, 510)
+    }
 }

@@ -385,6 +385,7 @@ public enum BlockSelector {
                 config: config,
                 openFindings: openFindings,
                 openPRs: openPRs,
+                myMergedPRs: myMergedPRs,
                 githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs,
                 modes: modes,
@@ -400,6 +401,7 @@ public enum BlockSelector {
                 config: config,
                 openFindings: openFindings,
                 openPRs: openPRs,
+                myMergedPRs: myMergedPRs,
                 githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs,
                 modes: modes,
@@ -414,6 +416,7 @@ public enum BlockSelector {
                 config: config,
                 openFindings: openFindings,
                 openPRs: openPRs,
+                myMergedPRs: myMergedPRs,
                 githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs,
                 modes: modes,
@@ -473,7 +476,7 @@ public enum BlockSelector {
             }
             if let fixPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
-                openPRs: openPRs, githubUser: githubUser,
+                openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: true, now: now
             ) {
                 return fixPick
@@ -489,7 +492,7 @@ public enum BlockSelector {
             }
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
-                openPRs: openPRs, githubUser: githubUser,
+                openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false, now: now
             ) {
                 return findingPick
@@ -506,7 +509,7 @@ public enum BlockSelector {
             }
             if let findingPick = pickFindingWork(
                 for: provider, config: config, openFindings: openFindings,
-                openPRs: openPRs, githubUser: githubUser,
+                openPRs: openPRs, myMergedPRs: myMergedPRs, githubUser: githubUser,
                 reservedBlockIDs: reservedBlockIDs, modes: modes, fixesOnly: false, now: now
             ) {
                 return findingPick
@@ -968,11 +971,30 @@ public enum BlockSelector {
         )
     }
 
+    private static func hasMergedFixPR(forFinding finding: SiteFindingItem, myMergedPRs: [CompletedPRInfo]) -> Bool {
+        guard let issueNum = finding.issueNumber else { return false }
+        let refPattern = "(?i)(?:^|[-/_])(?:finding|gh)-\(issueNum)(?:$|[-/_])"
+        return myMergedPRs.contains { pr in
+            let headLower = pr.headRefName.lowercased()
+            let titleLower = pr.title.lowercased()
+            let isFix = headLower.hasPrefix("fix/")
+                || headLower.contains("/fix-")
+                || titleLower.hasPrefix("fix ")
+                || titleLower.hasPrefix("fix:")
+            guard isFix else { return false }
+            if GitHubPRInfo.extractPrimaryLinkedIssueNumbers(title: pr.title, headRefName: pr.headRefName, body: "").contains(issueNum) {
+                return true
+            }
+            return headLower.range(of: refPattern, options: .regularExpression) != nil
+        }
+    }
+
     private static func pickFindingWork(
         for provider: ProviderID,
         config: AppConfig,
         openFindings: [SiteFindingItem],
         openPRs: [GitHubPRInfo],
+        myMergedPRs: [CompletedPRInfo] = [],
         githubUser: String?,
         reservedBlockIDs: Set<String>,
         modes: Set<WorkMode>,
@@ -1013,6 +1035,9 @@ public enum BlockSelector {
                         return false
                     }
                     return true
+                }
+                if hasMergedFixPR(forFinding: finding, myMergedPRs: myMergedPRs) {
+                    return false
                 }
                 if let reporter = finding.reporterGithub?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                    !reporter.isEmpty,

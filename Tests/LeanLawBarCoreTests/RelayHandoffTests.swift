@@ -239,4 +239,59 @@ final class RelayHandoffTests: XCTestCase {
         )
         XCTAssertEqual(target, .gemini)
     }
+
+    func testSelectWorktreesToPruneRespectsActiveCountAgeAndLowDisk() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let activePath = "/tmp/wt/codex-active"
+        let reposPath = "/tmp/wt/repos"
+        let recentA = "/tmp/wt/recent-a"
+        let recentB = "/tmp/wt/recent-b"
+        let recentExcessC = "/tmp/wt/recent-c"
+        let oldD = "/tmp/wt/old-d"
+
+        let candidates = [
+            WorktreeCandidate(path: activePath, modifiedAt: now.addingTimeInterval(-10 * 3600)),
+            WorktreeCandidate(path: reposPath, modifiedAt: now.addingTimeInterval(-20 * 3600)),
+            WorktreeCandidate(path: recentA, modifiedAt: now.addingTimeInterval(-300)),
+            WorktreeCandidate(path: recentB, modifiedAt: now.addingTimeInterval(-900)),
+            WorktreeCandidate(path: recentExcessC, modifiedAt: now.addingTimeInterval(-1800)),
+            WorktreeCandidate(path: oldD, modifiedAt: now.addingTimeInterval(-3 * 3600))
+        ]
+
+        // Normal disk: keeps active, repos, and at most maxIdleCount (2) under 2h; prunes excess + >2h
+        let normalPrune = Set(RelayHandoff.selectWorktreesToPrune(
+            candidates: candidates,
+            activeWorktreePaths: [activePath + "/"],
+            now: now,
+            availableDiskBytes: 50 * 1024 * 1024 * 1024,
+            maxIdleAgeSeconds: 2 * 3600,
+            maxIdleCount: 2,
+            lowDiskThresholdBytes: 15 * 1024 * 1024 * 1024,
+            lowDiskMinAgeSeconds: 600
+        ))
+        XCTAssertFalse(normalPrune.contains(activePath))
+        XCTAssertFalse(normalPrune.contains(reposPath))
+        XCTAssertFalse(normalPrune.contains(recentA))
+        XCTAssertFalse(normalPrune.contains(recentB))
+        XCTAssertTrue(normalPrune.contains(recentExcessC))
+        XCTAssertTrue(normalPrune.contains(oldD))
+
+        // Low disk (< 15 GiB): prunes all idle worktrees aged >= 10 minutes while sparing active and <10m
+        let lowDiskPrune = Set(RelayHandoff.selectWorktreesToPrune(
+            candidates: candidates,
+            activeWorktreePaths: [activePath],
+            now: now,
+            availableDiskBytes: 2 * 1024 * 1024 * 1024,
+            maxIdleAgeSeconds: 2 * 3600,
+            maxIdleCount: 16,
+            lowDiskThresholdBytes: 15 * 1024 * 1024 * 1024,
+            lowDiskMinAgeSeconds: 600
+        ))
+        XCTAssertFalse(lowDiskPrune.contains(activePath))
+        XCTAssertFalse(lowDiskPrune.contains(reposPath))
+        XCTAssertFalse(lowDiskPrune.contains(recentA)) // 300s < 600s
+        XCTAssertTrue(lowDiskPrune.contains(recentB))  // 900s >= 600s
+        XCTAssertTrue(lowDiskPrune.contains(recentExcessC))
+        XCTAssertTrue(lowDiskPrune.contains(oldD))
+    }
 }

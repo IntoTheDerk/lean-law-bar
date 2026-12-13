@@ -1697,97 +1697,67 @@ enum AgentRunner {
         return try? String(contentsOf: handoffURL, encoding: .utf8)
     }
 
-    static func maintainRepository(
+    static func availableDiskBytes(at directory: URL) -> Int64? {
+        if let vals = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let important = vals.volumeAvailableCapacityForImportantUsage,
+           important > 0 {
+            return important
+        }
+        if let vals = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+           let cap = vals.volumeAvailableCapacity {
+            return Int64(cap)
+        }
+        return nil
+    }
+
+    static func pruneStaleWorktrees(
         repoDirectory: String,
         worktreesDirectory: URL,
         activeWorktreePaths: Set<String>
     ) async {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: repoDirectory) else { return }
+        guard fm.fileExists(atPath: repoDirectory), fm.fileExists(atPath: worktreesDirectory.path) else { return }
 
-        _ = await ShellHelper.run(
-            executable: "git",
-            arguments: ["-C", repoDirectory, "fetch", "upstream"],
-            timeoutSeconds: 60
-        )
-
-        let statusRes = await ShellHelper.run(
-            executable: "git",
-            arguments: ["-C", repoDirectory, "status", "--porcelain"],
-            timeoutSeconds: 10
-        )
-        let branchRes = await ShellHelper.run(
-            executable: "git",
-            arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
-            timeoutSeconds: 10
-        )
-        var updatedHead = false
-        if statusRes.succeeded,
-           statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           branchRes.succeeded,
-           branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
-            let beforeRes = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
-                timeoutSeconds: 5
-            )
-            _ = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
-                timeoutSeconds: 20
-            )
-            let afterRes = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
-                timeoutSeconds: 5
-            )
-            if beforeRes.succeeded, afterRes.succeeded, beforeRes.stdout != afterRes.stdout {
-                updatedHead = true
-            }
+        let repoLockKey = URL(fileURLWithPath: repoDirectory, isDirectory: true).standardizedFileURL.path
+        await RepoPreparationCoordinator.shared.acquire(repoKey: repoLockKey)
+        defer {
+            Task { await RepoPreparationCoordinator.shared.release(repoKey: repoLockKey) }
         }
 
-        // Keep main repo .lake cache warm when idle so fresh worktrees copy precompiled artifacts via APFS CoW
-        let oleanPath = URL(fileURLWithPath: repoDirectory, isDirectory: true)
-            .appendingPathComponent(".lake/build/lib/lean/CaLaw.olean", isDirectory: false)
-            .path
-        if activeWorktreePaths.isEmpty && (updatedHead || !fm.fileExists(atPath: oleanPath)) {
-            if let realLake = ShellHelper.resolveExecutable(named: "lake") {
-                if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
-                    _ = await ShellHelper.run(
-                        executable: "/usr/sbin/taskpolicy",
-                        arguments: ["-c", "utility", "/usr/bin/nice", "-n", "10", realLake, "build", "CaLaw"],
-                        workingDirectory: repoDirectory,
-                        timeoutSeconds: 300
-                    )
-                } else {
-                    _ = await ShellHelper.run(
-                        executable: realLake,
-                        arguments: ["build", "CaLaw"],
-                        workingDirectory: repoDirectory,
-                        timeoutSeconds: 300
-                    )
-                }
-            }
-        }
-
-        // Remove stale inactive worktrees older than 24h
         if let items = try? fm.contentsOfDirectory(
             at: worktreesDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) {
-            let cutoff = Date().addingTimeInterval(-24 * 3600)
-            for wt in items {
-                guard wt.lastPathComponent != "repos" else { continue }
-                guard !activeWorktreePaths.contains(wt.path) else { continue }
-                if let vals = try? wt.resourceValues(forKeys: [.contentModificationDateKey]),
-                   let mtime = vals.contentModificationDate,
-                   mtime < cutoff {
-                    _ = await ShellHelper.run(
-                        executable: "git",
-                        arguments: ["-C", repoDirectory, "worktree", "remove", "--force", wt.path],
-                        timeoutSeconds: 15
-                    )
+            let candidates: [WorktreeCandidate] = items.compactMap { item in
+                guard item.lastPathComponent != "repos" else { return nil }
+                guard let vals = try? item.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
+                      vals.isDirectory == true else {
+                    return nil
+                }
+                return WorktreeCandidate(
+                    path: item.path,
+                    modifiedAt: vals.contentModificationDate ?? .distantPast
+                )
+            }
+            let availBytes = availableDiskBytes(at: worktreesDirectory)
+            let toRemove = RelayHandoff.selectWorktreesToPrune(
+                candidates: candidates,
+                activeWorktreePaths: activeWorktreePaths,
+                availableDiskBytes: availBytes
+            )
+            let normalizedRoot = worktreesDirectory.standardizedFileURL.path
+            for path in toRemove {
+                _ = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "worktree", "remove", "--force", path],
+                    timeoutSeconds: 20
+                )
+                if fm.fileExists(atPath: path) {
+                    let targetURL = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+                    if targetURL.path.hasPrefix(normalizedRoot + "/") && targetURL.lastPathComponent != "repos" {
+                        try? fm.removeItem(at: targetURL)
+                    }
                 }
             }
         }
@@ -1795,6 +1765,89 @@ enum AgentRunner {
             executable: "git",
             arguments: ["-C", repoDirectory, "worktree", "prune"],
             timeoutSeconds: 15
+        )
+    }
+
+    static func maintainRepository(
+        repoDirectory: String,
+        worktreesDirectory: URL,
+        activeWorktreePaths: Set<String>,
+        allowMainSync: Bool = true
+    ) async {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: repoDirectory) else { return }
+
+        if allowMainSync && activeWorktreePaths.isEmpty {
+            _ = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "fetch", "upstream"],
+                timeoutSeconds: 60
+            )
+
+            let statusRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "status", "--porcelain"],
+                timeoutSeconds: 10
+            )
+            let branchRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
+                timeoutSeconds: 10
+            )
+            var updatedHead = false
+            if statusRes.succeeded,
+               statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               branchRes.succeeded,
+               branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
+                let beforeRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                    timeoutSeconds: 5
+                )
+                _ = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
+                    timeoutSeconds: 20
+                )
+                let afterRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                    timeoutSeconds: 5
+                )
+                if beforeRes.succeeded, afterRes.succeeded, beforeRes.stdout != afterRes.stdout {
+                    updatedHead = true
+                }
+            }
+
+            // Keep main repo .lake cache warm when idle so fresh worktrees copy precompiled artifacts via APFS CoW
+            let oleanPath = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+                .appendingPathComponent(".lake/build/lib/lean/CaLaw.olean", isDirectory: false)
+                .path
+            if updatedHead || !fm.fileExists(atPath: oleanPath) {
+                if let realLake = ShellHelper.resolveExecutable(named: "lake") {
+                    if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
+                        _ = await ShellHelper.run(
+                            executable: "/usr/sbin/taskpolicy",
+                            arguments: ["-c", "utility", "/usr/bin/nice", "-n", "10", realLake, "build", "CaLaw"],
+                            workingDirectory: repoDirectory,
+                            timeoutSeconds: 300
+                        )
+                    } else {
+                        _ = await ShellHelper.run(
+                            executable: realLake,
+                            arguments: ["build", "CaLaw"],
+                            workingDirectory: repoDirectory,
+                            timeoutSeconds: 300
+                        )
+                    }
+                }
+            }
+        }
+
+        await pruneStaleWorktrees(
+            repoDirectory: repoDirectory,
+            worktreesDirectory: worktreesDirectory,
+            activeWorktreePaths: activeWorktreePaths
         )
     }
 

@@ -61,6 +61,16 @@ public struct RelayCheckpoint: Equatable, Sendable {
     }
 }
 
+public struct WorktreeCandidate: Equatable, Sendable {
+    public var path: String
+    public var modifiedAt: Date
+
+    public init(path: String, modifiedAt: Date) {
+        self.path = path
+        self.modifiedAt = modifiedAt
+    }
+}
+
 public enum RelayHandoff {
     public static let handoffFileName = ".leanlawbar-handoff.md"
 
@@ -380,6 +390,49 @@ public enum RelayHandoff {
             }
         }
         return matchCurrent()
+    }
+
+    /// Returns idle worktree paths to prune based on age, max idle count, and available disk space.
+    public static func selectWorktreesToPrune(
+        candidates: [WorktreeCandidate],
+        activeWorktreePaths: Set<String>,
+        now: Date = Date(),
+        availableDiskBytes: Int64? = nil,
+        maxIdleAgeSeconds: TimeInterval = 2 * 3600,
+        maxIdleCount: Int = 16,
+        lowDiskThresholdBytes: Int64 = 15 * 1024 * 1024 * 1024,
+        lowDiskMinAgeSeconds: TimeInterval = 10 * 60
+    ) -> [String] {
+        let normalizedActive = Set(activeWorktreePaths.map {
+            URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path
+        })
+        let idle = candidates.filter { candidate in
+            let url = URL(fileURLWithPath: candidate.path, isDirectory: true).standardizedFileURL
+            if url.lastPathComponent == "repos" { return false }
+            return !normalizedActive.contains(url.path)
+        }.sorted { lhs, rhs in
+            if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
+            return lhs.path < rhs.path
+        }
+
+        let isLowDisk = availableDiskBytes.map { $0 < lowDiskThresholdBytes } ?? false
+        if isLowDisk {
+            return idle.compactMap { candidate in
+                now.timeIntervalSince(candidate.modifiedAt) >= lowDiskMinAgeSeconds ? candidate.path : nil
+            }
+        }
+
+        var keptCount = 0
+        var toPrune: [String] = []
+        for candidate in idle {
+            let age = now.timeIntervalSince(candidate.modifiedAt)
+            if age < maxIdleAgeSeconds && keptCount < maxIdleCount {
+                keptCount += 1
+            } else {
+                toPrune.append(candidate.path)
+            }
+        }
+        return toPrune
     }
 
     private static func normalizedFamily(_ raw: String?) -> String? {

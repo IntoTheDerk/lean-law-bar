@@ -436,18 +436,20 @@ final class AppController: ObservableObject {
         recomputePaceDecisions()
         reloadMergedBlocks()
 
-        if currentConfig.autoDragPolicy.autoMaintainRepo,
-           activeRuns.isEmpty,
-           totalPendingStarts == 0,
-           (lastRepoMaintenanceAt == nil || Date().timeIntervalSince(lastRepoMaintenanceAt!) >= 3600) {
+        let isLowDisk = AgentRunner.availableDiskBytes(at: wtDir).map { $0 < 15 * 1024 * 1024 * 1024 } ?? false
+        let maintInterval: TimeInterval = isLowDisk ? 300 : 1800
+        if (currentConfig.autoDragPolicy.autoMaintainRepo || isLowDisk),
+           (lastRepoMaintenanceAt == nil || Date().timeIntervalSince(lastRepoMaintenanceAt!) >= maintInterval) {
             lastRepoMaintenanceAt = Date()
-            let wtDir = configStore.worktreesDirectory
             let repoDir = currentConfig.repoDirectory
+            let activePaths = Set(activeRuns.values.compactMap(\.worktreePath)).union(activeWorktreePathsByRun.values)
+            let allowMainSync = activeRuns.isEmpty && totalPendingStarts == 0
             Task.detached(priority: .background) {
                 await AgentRunner.maintainRepository(
                     repoDirectory: repoDir,
                     worktreesDirectory: wtDir,
-                    activeWorktreePaths: []
+                    activeWorktreePaths: activePaths,
+                    allowMainSync: allowMainSync
                 )
             }
         }
