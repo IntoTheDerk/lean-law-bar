@@ -205,6 +205,7 @@ private actor RepoPreparationCoordinator {
     private var activeRepos: Set<String> = []
     private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var lastUpstreamFetchByRepo: [String: Date] = [:]
+    private var warmingMainRepos: Set<String> = []
 
     func acquire(repoKey: String) async {
         while activeRepos.contains(repoKey) {
@@ -236,6 +237,18 @@ private actor RepoPreparationCoordinator {
 
     func markUpstreamFetched(repoKey: String) {
         lastUpstreamFetchByRepo[repoKey] = Date()
+    }
+
+    func tryBeginMainWarm(repoKey: String) -> Bool {
+        if warmingMainRepos.contains(repoKey) {
+            return false
+        }
+        warmingMainRepos.insert(repoKey)
+        return true
+    }
+
+    func endMainWarm(repoKey: String) {
+        warmingMainRepos.remove(repoKey)
     }
 }
 
@@ -361,7 +374,10 @@ enum AgentRunner {
             )
             await seedLakeCacheIfNeeded(
                 effectiveRepoDir: effectiveRepoDir,
-                worktreePath: reusablePath
+                worktreePath: reusablePath,
+                lakeSeedDirectory: (effectiveRepoDir == repoDirectory)
+                    ? worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
+                    : nil
             )
             let copiedDrafts = syncMatchingDrafts(
                 forBlockID: assignment.blockID,
@@ -423,7 +439,10 @@ enum AgentRunner {
                 )
                 await seedLakeCacheIfNeeded(
                     effectiveRepoDir: effectiveRepoDir,
-                    worktreePath: worktreeURL.path
+                    worktreePath: worktreeURL.path,
+                    lakeSeedDirectory: (effectiveRepoDir == repoDirectory)
+                        ? worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
+                        : nil
                 )
                 let copiedDrafts = syncMatchingDrafts(
                     forBlockID: assignment.blockID,
@@ -543,7 +562,10 @@ enum AgentRunner {
         )
         await seedLakeCacheIfNeeded(
             effectiveRepoDir: effectiveRepoDir,
-            worktreePath: worktreeURL.path
+            worktreePath: worktreeURL.path,
+            lakeSeedDirectory: (effectiveRepoDir == repoDirectory)
+                ? worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
+                : nil
         )
 
         // Carry over matching Stage-1/Stage-2 drafts (including filename & header block-ID matches)
@@ -1552,11 +1574,23 @@ enum AgentRunner {
         await ensureLocalGitExclude(entry: "src-data", inWorktree: worktreePath)
     }
 
-    static func seedLakeCacheIfNeeded(effectiveRepoDir: String, worktreePath: String) async {
+    static func seedLakeCacheIfNeeded(
+        effectiveRepoDir: String,
+        worktreePath: String,
+        lakeSeedDirectory: URL? = nil
+    ) async {
         let fm = FileManager.default
-        let srcLake = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
-        let srcBuild = srcLake.appendingPathComponent("build", isDirectory: true)
-        guard fm.fileExists(atPath: srcBuild.path) else { return }
+        let repoLake = URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
+        let repoBuild = repoLake.appendingPathComponent("build", isDirectory: true)
+        let srcLake: URL
+        if let lakeSeedDirectory,
+           fm.fileExists(atPath: lakeSeedDirectory.appendingPathComponent("build", isDirectory: true).path) {
+            srcLake = lakeSeedDirectory
+        } else if fm.fileExists(atPath: repoBuild.path) {
+            srcLake = repoLake
+        } else {
+            return
+        }
 
         let wtLake = URL(fileURLWithPath: worktreePath, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
         let wtBuild = wtLake.appendingPathComponent("build", isDirectory: true)
@@ -1687,6 +1721,117 @@ enum AgentRunner {
         )
     }
 
+    private static func syncMainAndReadCommitDate(
+        repoDirectory: String,
+        repoLockKey: String
+    ) async -> (updatedHead: Bool, headCommitDate: Date?) {
+        await RepoPreparationCoordinator.shared.acquire(repoKey: repoLockKey)
+        defer {
+            Task { await RepoPreparationCoordinator.shared.release(repoKey: repoLockKey) }
+        }
+
+        _ = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "fetch", "upstream"],
+            timeoutSeconds: 60
+        )
+
+        let statusRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "status", "--porcelain", "--untracked-files=no"],
+            timeoutSeconds: 10
+        )
+        let branchRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
+            timeoutSeconds: 10
+        )
+        var updatedHead = false
+        if statusRes.succeeded,
+           statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           branchRes.succeeded,
+           branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
+            let beforeRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                timeoutSeconds: 5
+            )
+            _ = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
+                timeoutSeconds: 20
+            )
+            let afterRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
+                timeoutSeconds: 5
+            )
+            if beforeRes.succeeded, afterRes.succeeded, beforeRes.stdout != afterRes.stdout {
+                updatedHead = true
+            }
+        }
+
+        let dateRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", repoDirectory, "show", "-s", "--format=%ct", "HEAD"],
+            timeoutSeconds: 5
+        )
+        let headCommitDate: Date?
+        if dateRes.succeeded,
+           let epoch = TimeInterval(dateRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            headCommitDate = Date(timeIntervalSince1970: epoch)
+        } else {
+            headCommitDate = nil
+        }
+        return (updatedHead, headCommitDate)
+    }
+
+    private static func snapshotLakeSeed(from repoDirectory: String, worktreesDirectory: URL) async {
+        let fm = FileManager.default
+        let srcLake = URL(fileURLWithPath: repoDirectory, isDirectory: true).appendingPathComponent(".lake", isDirectory: true)
+        guard fm.fileExists(atPath: srcLake.appendingPathComponent("build/lib/lean/CaLaw.olean", isDirectory: false).path) else {
+            return
+        }
+        if let items = try? fm.contentsOfDirectory(at: worktreesDirectory, includingPropertiesForKeys: nil) {
+            for item in items where item.lastPathComponent.hasPrefix(".lake-seed-tmp-") || item.lastPathComponent.hasPrefix(".lake-seed-old-") {
+                try? fm.removeItem(at: item)
+            }
+        }
+        let suffix = String(UUID().uuidString.prefix(8).lowercased())
+        let tmpSeed = worktreesDirectory.appendingPathComponent(".lake-seed-tmp-\(suffix)", isDirectory: true)
+        let seedURL = worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
+        let oldSeed = worktreesDirectory.appendingPathComponent(".lake-seed-old-\(suffix)", isDirectory: true)
+
+        var copyRes = await ShellHelper.run(
+            executable: "/bin/cp",
+            arguments: ["-cR", srcLake.path, tmpSeed.path],
+            timeoutSeconds: 60
+        )
+        if !copyRes.succeeded {
+            try? fm.removeItem(at: tmpSeed)
+            copyRes = await ShellHelper.run(
+                executable: "/bin/cp",
+                arguments: ["-R", srcLake.path, tmpSeed.path],
+                timeoutSeconds: 120
+            )
+        }
+        guard copyRes.succeeded else {
+            try? fm.removeItem(at: tmpSeed)
+            return
+        }
+        if fm.fileExists(atPath: seedURL.path) {
+            try? fm.moveItem(at: seedURL, to: oldSeed)
+        }
+        do {
+            try fm.moveItem(at: tmpSeed, to: seedURL)
+        } catch {
+            try? fm.removeItem(at: tmpSeed)
+        }
+        if fm.fileExists(atPath: oldSeed.path) {
+            try? fm.removeItem(at: oldSeed)
+        }
+    }
+
     static func maintainRepository(
         repoDirectory: String,
         worktreesDirectory: URL,
@@ -1700,93 +1845,82 @@ enum AgentRunner {
         let fm = FileManager.default
         guard fm.fileExists(atPath: repoDirectory) else { return }
 
-        if allowMainSync && activeWorktreePaths.isEmpty {
-            _ = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "fetch", "upstream"],
-                timeoutSeconds: 60
-            )
-
-            let statusRes = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "status", "--porcelain"],
-                timeoutSeconds: 10
-            )
-            let branchRes = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", repoDirectory, "rev-parse", "--abbrev-ref", "HEAD"],
-                timeoutSeconds: 10
-            )
-            var updatedHead = false
-            if statusRes.succeeded,
-               statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               branchRes.succeeded,
-               branchRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "main" {
-                let beforeRes = await ShellHelper.run(
-                    executable: "git",
-                    arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
-                    timeoutSeconds: 5
-                )
-                _ = await ShellHelper.run(
-                    executable: "git",
-                    arguments: ["-C", repoDirectory, "merge", "--ff-only", "upstream/main"],
-                    timeoutSeconds: 20
-                )
-                let afterRes = await ShellHelper.run(
-                    executable: "git",
-                    arguments: ["-C", repoDirectory, "rev-parse", "HEAD"],
-                    timeoutSeconds: 5
-                )
-                if beforeRes.succeeded, afterRes.succeeded, beforeRes.stdout != afterRes.stdout {
-                    updatedHead = true
-                }
+        let repoLockKey = URL(fileURLWithPath: repoDirectory, isDirectory: true).standardizedFileURL.path
+        if allowMainSync, await RepoPreparationCoordinator.shared.tryBeginMainWarm(repoKey: repoLockKey) {
+            defer {
+                Task { await RepoPreparationCoordinator.shared.endMainWarm(repoKey: repoLockKey) }
             }
+            let syncState = await syncMainAndReadCommitDate(
+                repoDirectory: repoDirectory,
+                repoLockKey: repoLockKey
+            )
 
-            // Keep main repo .lake cache warm when idle so fresh worktrees copy precompiled artifacts via APFS CoW
-            let oleanPath = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+            // Keep main repo .lake cache + atomic .lake-seed warm so fresh worktrees skip cold rebuilds
+            let oleanURL = URL(fileURLWithPath: repoDirectory, isDirectory: true)
                 .appendingPathComponent(".lake/build/lib/lean/CaLaw.olean", isDirectory: false)
-                .path
-            if updatedHead || !fm.fileExists(atPath: oleanPath) {
-                if let shimsDirectory,
-                   ensureHostShims(
-                       shimsDirectory: shimsDirectory,
-                       locksDirectory: locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
-                   ) {
-                    let effectiveLocks = locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
-                    let basePath = ShellHelper.enrichedEnvironment()["PATH"] ?? ""
-                    let extraEnv: [String: String] = [
-                        "PATH": shimsDirectory.path + (basePath.isEmpty ? "" : ":\(basePath)"),
-                        "LEANLAWBAR_SHIMS_DIR": shimsDirectory.path,
-                        "LEANLAWBAR_LAKE_SHIM": shimsDirectory.appendingPathComponent("lake").path,
-                        "LEANLAWBAR_LEAN_SHIM": shimsDirectory.appendingPathComponent("lean").path,
-                        "LEANLAWBAR_LAKE_LOCK_DIR": effectiveLocks.path,
-                        "LEANLAWBAR_MAX_LAKE_BUILDS": "1",
-                        "LEANLAWBAR_MAX_LEAN_PROCS": String(min(4, max(1, maxConcurrentLeanProcs))),
-                        "LEANLAWBAR_LEAN_THREADS": String(min(4, max(1, leanThreadsPerProcess)))
-                    ]
-                    _ = await ShellHelper.run(
-                        executable: shimsDirectory.appendingPathComponent("lake").path,
-                        arguments: ["build", "CaLaw"],
-                        workingDirectory: repoDirectory,
-                        timeoutSeconds: 600,
-                        extraEnv: extraEnv
-                    )
-                } else if let realLake = ShellHelper.resolveExecutable(named: "lake") {
-                    if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
-                        _ = await ShellHelper.run(
-                            executable: "/usr/sbin/taskpolicy",
-                            arguments: ["-b", "-c", "background", "-d", "throttle", "/usr/bin/nice", "-n", "20", realLake, "build", "CaLaw"],
-                            workingDirectory: repoDirectory,
-                            timeoutSeconds: 600
-                        )
-                    } else {
-                        _ = await ShellHelper.run(
-                            executable: realLake,
+            let oleanModifiedAt = (try? oleanURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let seedBuildExists = fm.fileExists(
+                atPath: worktreesDirectory.appendingPathComponent(".lake-seed/build/lib/lean/CaLaw.olean", isDirectory: false).path
+            )
+
+            if HostBuildShims.shouldWarmSharedLakeCache(
+                updatedHead: syncState.updatedHead,
+                oleanModifiedAt: oleanModifiedAt,
+                headCommitDate: syncState.headCommitDate,
+                seedExists: seedBuildExists
+            ) {
+                let needsBuild = syncState.updatedHead
+                    || oleanModifiedAt == nil
+                    || (syncState.headCommitDate != nil && oleanModifiedAt! < syncState.headCommitDate!)
+                var buildSucceeded = !needsBuild
+                if needsBuild {
+                    if let shimsDirectory,
+                       ensureHostShims(
+                           shimsDirectory: shimsDirectory,
+                           locksDirectory: locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
+                       ) {
+                        let effectiveLocks = locksDirectory ?? shimsDirectory.deletingLastPathComponent().appendingPathComponent("locks", isDirectory: true)
+                        let basePath = ShellHelper.enrichedEnvironment()["PATH"] ?? ""
+                        let extraEnv: [String: String] = [
+                            "PATH": shimsDirectory.path + (basePath.isEmpty ? "" : ":\(basePath)"),
+                            "LEANLAWBAR_SHIMS_DIR": shimsDirectory.path,
+                            "LEANLAWBAR_LAKE_SHIM": shimsDirectory.appendingPathComponent("lake").path,
+                            "LEANLAWBAR_LEAN_SHIM": shimsDirectory.appendingPathComponent("lean").path,
+                            "LEANLAWBAR_LAKE_LOCK_DIR": effectiveLocks.path,
+                            "LEANLAWBAR_MAX_LAKE_BUILDS": "1",
+                            "LEANLAWBAR_MAX_LEAN_PROCS": String(min(4, max(1, maxConcurrentLeanProcs))),
+                            "LEANLAWBAR_LEAN_THREADS": String(min(4, max(1, leanThreadsPerProcess)))
+                        ]
+                        let res = await ShellHelper.run(
+                            executable: shimsDirectory.appendingPathComponent("lake").path,
                             arguments: ["build", "CaLaw"],
                             workingDirectory: repoDirectory,
-                            timeoutSeconds: 600
+                            timeoutSeconds: 3600,
+                            extraEnv: extraEnv
                         )
+                        buildSucceeded = res.succeeded
+                    } else if let realLake = ShellHelper.resolveExecutable(named: "lake") {
+                        let res: ShellResult
+                        if fm.isExecutableFile(atPath: "/usr/sbin/taskpolicy") && fm.isExecutableFile(atPath: "/usr/bin/nice") {
+                            res = await ShellHelper.run(
+                                executable: "/usr/sbin/taskpolicy",
+                                arguments: ["-b", "-c", "background", "-d", "throttle", "/usr/bin/nice", "-n", "20", realLake, "build", "CaLaw"],
+                                workingDirectory: repoDirectory,
+                                timeoutSeconds: 3600
+                            )
+                        } else {
+                            res = await ShellHelper.run(
+                                executable: realLake,
+                                arguments: ["build", "CaLaw"],
+                                workingDirectory: repoDirectory,
+                                timeoutSeconds: 3600
+                            )
+                        }
+                        buildSucceeded = res.succeeded
                     }
+                }
+                if buildSucceeded {
+                    await snapshotLakeSeed(from: repoDirectory, worktreesDirectory: worktreesDirectory)
                 }
             }
         }

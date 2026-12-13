@@ -244,6 +244,7 @@ final class RelayHandoffTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let activePath = "/tmp/wt/codex-active"
         let reposPath = "/tmp/wt/repos"
+        let seedPath = "/tmp/wt/.lake-seed"
         let recentA = "/tmp/wt/recent-a"
         let recentB = "/tmp/wt/recent-b"
         let recentExcessC = "/tmp/wt/recent-c"
@@ -252,6 +253,7 @@ final class RelayHandoffTests: XCTestCase {
         let candidates = [
             WorktreeCandidate(path: activePath, modifiedAt: now.addingTimeInterval(-10 * 3600)),
             WorktreeCandidate(path: reposPath, modifiedAt: now.addingTimeInterval(-20 * 3600)),
+            WorktreeCandidate(path: seedPath, modifiedAt: now.addingTimeInterval(-20 * 3600)),
             WorktreeCandidate(path: recentA, modifiedAt: now.addingTimeInterval(-300)),
             WorktreeCandidate(path: recentB, modifiedAt: now.addingTimeInterval(-900)),
             WorktreeCandidate(path: recentExcessC, modifiedAt: now.addingTimeInterval(-1800)),
@@ -271,6 +273,7 @@ final class RelayHandoffTests: XCTestCase {
         ))
         XCTAssertFalse(normalPrune.contains(activePath))
         XCTAssertFalse(normalPrune.contains(reposPath))
+        XCTAssertFalse(normalPrune.contains(seedPath))
         XCTAssertFalse(normalPrune.contains(recentA))
         XCTAssertFalse(normalPrune.contains(recentB))
         XCTAssertTrue(normalPrune.contains(recentExcessC))
@@ -289,6 +292,7 @@ final class RelayHandoffTests: XCTestCase {
         ))
         XCTAssertFalse(lowDiskPrune.contains(activePath))
         XCTAssertFalse(lowDiskPrune.contains(reposPath))
+        XCTAssertFalse(lowDiskPrune.contains(seedPath))
         XCTAssertFalse(lowDiskPrune.contains(recentA)) // 300s < 600s
         XCTAssertTrue(lowDiskPrune.contains(recentB))  // 900s >= 600s
         XCTAssertTrue(lowDiskPrune.contains(recentExcessC))

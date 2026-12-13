@@ -408,7 +408,7 @@ public enum RelayHandoff {
         })
         let idle = candidates.filter { candidate in
             let url = URL(fileURLWithPath: candidate.path, isDirectory: true).standardizedFileURL
-            if url.lastPathComponent == "repos" { return false }
+            if url.lastPathComponent == "repos" || url.lastPathComponent.hasPrefix(".") { return false }
             return !normalizedActive.contains(url.path)
         }.sorted { lhs, rhs in
             if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }

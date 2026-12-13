@@ -165,4 +165,41 @@ final class HostBuildShimsTests: XCTestCase {
         XCTAssertTrue(logged.contains("SYSROOT=\(realSysroot.path)|ARGS=-j 3 Baz.lean"))
         XCTAssertFalse(logged.contains("-j 1 -j 3"))
     }
+
+    func testShouldWarmSharedLakeCacheDetectsStaleOleanAndMissingSeed() {
+        let headDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let olderOlean = headDate.addingTimeInterval(-3600)
+        let newerOlean = headDate.addingTimeInterval(60)
+
+        XCTAssertTrue(HostBuildShims.shouldWarmSharedLakeCache(
+            updatedHead: true,
+            oleanModifiedAt: newerOlean,
+            headCommitDate: headDate,
+            seedExists: true
+        ))
+        XCTAssertTrue(HostBuildShims.shouldWarmSharedLakeCache(
+            updatedHead: false,
+            oleanModifiedAt: nil,
+            headCommitDate: headDate,
+            seedExists: true
+        ))
+        XCTAssertTrue(HostBuildShims.shouldWarmSharedLakeCache(
+            updatedHead: false,
+            oleanModifiedAt: newerOlean,
+            headCommitDate: headDate,
+            seedExists: false
+        ))
+        XCTAssertTrue(HostBuildShims.shouldWarmSharedLakeCache(
+            updatedHead: false,
+            oleanModifiedAt: olderOlean,
+            headCommitDate: headDate,
+            seedExists: true
+        ))
+        XCTAssertFalse(HostBuildShims.shouldWarmSharedLakeCache(
+            updatedHead: false,
+            oleanModifiedAt: newerOlean,
+            headCommitDate: headDate,
+            seedExists: true
+        ))
+    }
 }

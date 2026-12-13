@@ -269,4 +269,19 @@ public enum HostBuildShims {
         exit "$rc"
         """
     }
+
+    public static func shouldWarmSharedLakeCache(
+        updatedHead: Bool,
+        oleanModifiedAt: Date?,
+        headCommitDate: Date?,
+        seedExists: Bool
+    ) -> Bool {
+        if updatedHead { return true }
+        guard let oleanModifiedAt else { return true }
+        if !seedExists { return true }
+        if let headCommitDate, oleanModifiedAt < headCommitDate {
+            return true
+        }
+        return false
+    }
 }

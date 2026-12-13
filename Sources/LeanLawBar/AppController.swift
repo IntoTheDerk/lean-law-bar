@@ -443,7 +443,7 @@ final class AppController: ObservableObject {
             lastRepoMaintenanceAt = Date()
             let repoDir = currentConfig.repoDirectory
             let activePaths = Set(activeRuns.values.compactMap(\.worktreePath)).union(activeWorktreePathsByRun.values)
-            let allowMainSync = activeRuns.isEmpty && totalPendingStarts == 0
+            let allowMainSync = currentConfig.autoDragPolicy.autoMaintainRepo
             let shimsDir = configStore.shimsDirectory
             let locksDir = configStore.locksDirectory
             let maxLeanProcs = currentConfig.maxConcurrentLeanProcs
