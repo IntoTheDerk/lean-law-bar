@@ -810,24 +810,29 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
 
     private static func detectModelFamilies(in text: String) -> [String] {
         let lower = text.lowercased()
-        var families: [String] = []
-        if lower.contains("anthropic") || lower.contains("claude") {
-            families.append("Anthropic Claude")
+        let mappings: [(String, [String])] = [
+            ("Anthropic Claude", ["anthropic", "claude"]),
+            ("Google Gemini", ["google", "gemini"]),
+            ("OpenAI", ["openai", "codex", "gpt-"]),
+        ]
+        var hits: [(String.Index, String)] = []
+        for (family, needles) in mappings {
+            if let earliest = needles.compactMap({ lower.range(of: $0)?.lowerBound }).min() {
+                hits.append((earliest, family))
+            }
         }
-        if lower.contains("google") || lower.contains("gemini") {
-            families.append("Google Gemini")
-        }
-        if lower.contains("openai") || lower.contains("codex") || lower.contains("gpt-") {
-            families.append("OpenAI")
-        }
-        return families
+        hits.sort { $0.0 < $1.0 }
+        return hits.map(\.1)
     }
 
     private static func detectReporterFamily(in text: String) -> String? {
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            if line.range(of: #"(?i)(reviewer of record|reported by|reporter|model family|model:|who:)"#, options: .regularExpression) != nil,
+            if line.range(
+                of: #"(?i)(reviewer of record|reported by|reporter|model family|model:|who:|audit(?:ed)?\s+by|filed\s+by|authored\s+by|agent:)"#,
+                options: .regularExpression
+            ) != nil,
                let family = detectModelFamilies(in: line).first {
                 return family
             }
@@ -835,27 +840,91 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
         return detectModelFamilies(in: text).first
     }
 
-    private static func isDeterminationComment(_ body: String) -> Bool {
-        body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
-            || body.range(of: #"(?i)##[^\n]*gate\s*3"#, options: .regularExpression) != nil
-            || body.localizedCaseInsensitiveContains("## gate 3")
-            || body.localizedCaseInsensitiveContains("independent reproducer")
-            || body.localizedCaseInsensitiveContains("gate 3 independent determin")
+    private static func isWithdrawalComment(_ body: String) -> Bool {
+        body.range(
+            of: #"(?im)^\s*(?:#{1,4}\s+)?(?:correction\s*:[^\n]*withdrawn|withdrawn\b)"#,
+            options: .regularExpression
+        ) != nil
+            || body.range(
+                of: #"(?i)\b(?:prior|preceding)\s+(?:gate\s*3\s+)?(?:determination|comment)\s+(?:is\s+)?withdrawn\b"#,
+                options: .regularExpression
+            ) != nil
     }
 
-    private static func detectNegativeVerdict(in body: String) -> String? {
-        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\bnot\s+reproduced\b"#, options: .regularExpression) != nil
-            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*not\s+reproduced\b"#, options: .regularExpression) != nil {
-            return "not-reproduced"
+    private static func isNonVerdictBlockerComment(_ body: String) -> Bool {
+        body.range(
+            of: #"(?i)\b(?:do not treat this as a verdict|this is not a verdict|no verdict issued|cannot issue (?:one of the four |a (?:compliant )?)?(?:gate\s*3 |protocol )?verdict|unable to issue a protocol verdict|non-verdict)\b"#,
+            options: .regularExpression
+        ) != nil
+            || body.range(
+                of: #"(?im)^\s*#{1,4}\s*gate\s*3\s+(?:review\s+)?(?:status|handoff|sampling\s+blocker)\b"#,
+                options: .regularExpression
+            ) != nil
+            || body.range(
+                of: #"(?im)^\s*#{1,4}[^\n]*\b(?:blocked\s+by\s+exhausted|fresh-sample\s+blocker|sampling\s+blocker|blocked;\s*no\s+verdict)\b"#,
+                options: .regularExpression
+            ) != nil
+    }
+
+    private static func isDeterminationComment(_ body: String) -> Bool {
+        let lower = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("linked draft fix pr") {
+            return false
         }
-        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\balready\s+known\b"#, options: .regularExpression) != nil
-            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*already\s+known\b"#, options: .regularExpression) != nil {
-            return "already-known"
+        return body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
+            || body.range(of: #"(?i)##[^\n]*gate\s*3"#, options: .regularExpression) != nil
+            || lower.contains("## gate 3")
+            || body.range(of: #"(?i)\bindependent\s+(?:gate\s*3\s+)?(?:reproducer|determiner|reviewer)\b"#, options: .regularExpression) != nil
+            || body.range(of: #"(?i)(?<!awaiting\s)gate\s*3\s+independent\s+determin"#, options: .regularExpression) != nil
+            || body.range(of: #"(?i)\bgate\s*3\s+(?:independent\s+)?determination(?:\s+posted)?\s*:"#, options: .regularExpression) != nil
+    }
+
+    private static func firstCaptureGroup(pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsText = text as NSString
+        let range = NSRange(location: 0, length: nsText.length)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1 else {
+            return nil
         }
-        if body.range(of: #"(?i)(?:verdict|determination)[^\n]*\bout\s+of\s+scope\b"#, options: .regularExpression) != nil
-            || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*out\s+of\s+scope\b"#, options: .regularExpression) != nil {
-            return "out-of-scope"
+        let captureRange = match.range(at: 1)
+        guard captureRange.location != NSNotFound else { return nil }
+        return nsText.substring(with: captureRange)
+    }
+
+    private static func normalizeVerdictToken(_ raw: String) -> String? {
+        let normalized = raw
+            .split(whereSeparator: \.isWhitespace)
+            .map { $0.lowercased() }
+            .joined(separator: " ")
+        switch normalized {
+        case "confirmed": return "confirmed"
+        case "not reproduced": return "not-reproduced"
+        case "already known": return "already-known"
+        case "out of scope": return "out-of-scope"
+        default: return nil
         }
+    }
+
+    private static func detectExplicitVerdict(in body: String) -> String? {
+        // Check 1: Explicit labeled verdict ("Verdict: ...", "## Gate 3 Determination: ...").
+        // Match `partially confirmed` here first so it short-circuits before sub-claim headings.
+        let labeledPattern = #"(?im)(?:^|#{1,4}\s+|[-*]\s+|\*\*|__|`)?(?:(?:gate\s*3\s+)?(?:independent\s+)?determination(?:\s*\(gate\s*3\))?(?:\s+posted)?|verdict)(?:\s|\*\*|__|`)?[:—–\-]+(?:\s|\*\*|__|`)*(partially\s+confirmed|confirmed|not\s+reproduced|already\s+known|out\s+of\s+scope)\b"#
+        if let raw = firstCaptureGroup(pattern: labeledPattern, in: body) {
+            return normalizeVerdictToken(raw)
+        }
+
+        // Check 2: Standalone markdown heading verdict (e.g., "## Confirmed").
+        let headingPattern = #"(?im)^\s*#{1,4}\s*(?:\*\*|__|`)?\s*(confirmed|not\s+reproduced|already\s+known|out\s+of\s+scope)(?:\*\*|__|`)?[.!]?\s*$"#
+        if let raw = firstCaptureGroup(pattern: headingPattern, in: body) {
+            return normalizeVerdictToken(raw)
+        }
+
+        // Check 3: Standalone or paragraph-leading verdict line (e.g., "**Confirmed for ...**").
+        let linePattern = #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*(confirmed|not\s+reproduced|already\s+known|out\s+of\s+scope)\b"#
+        if let raw = firstCaptureGroup(pattern: linePattern, in: body) {
+            return normalizeVerdictToken(raw)
+        }
+
         return nil
     }
 
@@ -880,6 +949,25 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 reporterFamily = detectReporterFamily(in: body)
             }
 
+            if isWithdrawalComment(body) {
+                isConfirmed = false
+                confirmedAt = nil
+                negativeVerdict = nil
+                let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                    determinationCommenters.append(login)
+                }
+                continue
+            }
+
+            if isNonVerdictBlockerComment(body) {
+                let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !login.isEmpty && !determinationCommenters.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                    determinationCommenters.append(login)
+                }
+                continue
+            }
+
             if isDeterminationComment(body) {
                 hasDetermination = true
                 let login = comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -889,18 +977,20 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
                 for family in detectModelFamilies(in: body) where !determinationFamilies.contains(family) {
                     determinationFamilies.append(family)
                 }
-                if body.range(of: #"(?i)(verdict|determination)[^\n]*\bconfirmed\b"#, options: .regularExpression) != nil
-                    || body.range(of: #"(?im)^\s*(?:[-*]\s+)?(?:\*\*|__|`)?\s*confirmed\b"#, options: .regularExpression) != nil {
-                    isConfirmed = true
-                    if let d = comment.date {
-                        if let existing = confirmedAt {
-                            if d > existing { confirmedAt = d }
-                        } else {
-                            confirmedAt = d
+                if let verdict = detectExplicitVerdict(in: body) {
+                    if verdict == "confirmed" {
+                        isConfirmed = true
+                        negativeVerdict = nil
+                        if let d = comment.date {
+                            if let existing = confirmedAt {
+                                if d > existing { confirmedAt = d }
+                            } else {
+                                confirmedAt = d
+                            }
                         }
+                    } else {
+                        negativeVerdict = verdict
                     }
-                } else if let neg = detectNegativeVerdict(in: body) {
-                    negativeVerdict = neg
                 }
             }
         }
@@ -916,7 +1006,8 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
            !login.isEmpty {
             for comment in comments where comment.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(login) == .orderedSame {
                 let body = comment.body
-                if !isDeterminationComment(body), let family = detectReporterFamily(in: body) {
+                if !isDeterminationComment(body) && !isWithdrawalComment(body) && !isNonVerdictBlockerComment(body),
+                   let family = detectReporterFamily(in: body) {
                     reporterFamily = family
                     break
                 }

@@ -2725,4 +2725,158 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(readyPick?.kind, .prFeedback)
         XCTAssertEqual(readyPick?.prNumber, 416)
     }
+
+    func testSummarizeFindingCommentsHandlesWithdrawalsBlockersAuditAttributionAndStrictVerdicts() {
+        // 1. #536 pattern: Already known prose containing "second confirmed" must not mark confirmed.
+        let known536 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: """
+            ## Gate 3 independent determination — ITA-37-6
+
+            **Verdict: Already known.** It is already represented and closes as Already known; it does not create a second confirmed pattern or authorize a fix.
+            - Reviewer of record: OpenAI Codex, GPT-6
+            """
+        )
+        let s536 = SiteFindingItem.summarizeFindingComments([known536])
+        XCTAssertTrue(s536.hasDetermination)
+        XCTAssertFalse(s536.isConfirmed)
+        XCTAssertEqual(s536.negativeVerdict, "already-known")
+
+        // 2. #568 pattern: Withdrawal comments reset any earlier Confirmed verdict.
+        let t0 = Date(timeIntervalSince1970: 1_800_100_000)
+        let oldConf = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Gate 3 Determination\n\n**Verdict:** Confirmed\n- OpenAI Codex",
+            date: t0
+        )
+        let withdrawn1 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "WITHDRAWN — This attempted Gate 3 determination is invalid. Do not treat this as a verdict.",
+            date: t0.addingTimeInterval(60)
+        )
+        let withdrawn2 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Correction: prior Gate 3 determination withdrawn\n\nPlease disregard the preceding \"Confirmed\" comment.",
+            date: t0.addingTimeInterval(120)
+        )
+        let s568 = SiteFindingItem.summarizeFindingComments([oldConf, withdrawn1, withdrawn2])
+        XCTAssertFalse(s568.isConfirmed)
+        XCTAssertNil(s568.confirmedAt)
+        XCTAssertNil(s568.negativeVerdict)
+        XCTAssertTrue(s568.determinationCommenters.contains("IntoTheDerk"))
+
+        // 3. #583 pattern: Non-verdict fresh-sample blocker & handoff comments must not mark confirmed or hasDetermination.
+        let blocker583 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Gate 3 status: fresh-sample blocker\n\nI leave #583 open and do not label this determination Confirmed."
+        )
+        let handoff583 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Gate 3 handoff / clarification (non-verdict; same model family as reporter)\n\nNo Gate 3 determination is issued here because this run uses Google Gemini."
+        )
+        let s583 = SiteFindingItem.summarizeFindingComments([blocker583, handoff583])
+        XCTAssertFalse(s583.hasDetermination)
+        XCTAssertFalse(s583.isConfirmed)
+        XCTAssertNil(s583.negativeVerdict)
+        XCTAssertTrue(s583.determinationCommenters.contains("IntoTheDerk"))
+
+        // 4. #898 pattern: "audit by OpenAI GPT-6 (Codex)" wins even when sample rows name Claude & Gemini.
+        let vp898 = PRFeedbackEvent(
+            authorLogin: "cnghockey",
+            body: """
+            ## Validation pack
+
+            Independent output audit by OpenAI GPT-6 (Codex), 2026-12-12.
+            Sample rows:
+            - Row 1 verified by Anthropic Claude Fable
+            - Row 2 verified by Google Gemini 4 Neon
+            """
+        )
+        let s898 = SiteFindingItem.summarizeFindingComments([vp898])
+        XCTAssertEqual(s898.reporterFamily, "OpenAI")
+        let item898 = SiteFindingItem(
+            id: "gh-898",
+            claimText: "Judging-history PR link mismatch",
+            reporterGithub: "cnghockey",
+            reporterFamily: s898.reporterFamily,
+            status: s898.isConfirmed ? "confirmed" : (s898.negativeVerdict ?? "awaiting-validation"),
+            issueNumber: 898,
+            hasExistingDetermination: s898.hasDetermination,
+            determinationCommenters: s898.determinationCommenters,
+            determinationFamilies: s898.determinationFamilies
+        )
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.findingDetermination]
+        XCTAssertNil(
+            BlockSelector.selectNextAssignment(
+                for: .codex,
+                config: cfg,
+                blocks: [],
+                openClaims: [],
+                openPRs: [],
+                githubUser: "IntoTheDerk",
+                reservedBlockIDs: [],
+                openFindings: [item898]
+            )
+        )
+        let geminiPick = BlockSelector.selectNextAssignment(
+            for: .gemini,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [item898]
+        )
+        XCTAssertEqual(geminiPick?.kind, .findingDetermination)
+        XCTAssertEqual(geminiPick?.findingIssueNumber, 898)
+
+        // 5. #848 & #508 patterns: Paragraph-first "**Confirmed**" + "Gate 3 determination posted: Confirmed" and "## Confirmed".
+        let det848 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "**Confirmed**\n\n**Reviewer of record:** Independent Gate 3 reproducer; OpenAI Codex (GPT-6).",
+            date: t0
+        )
+        let post848 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Gate 3 determination posted: Confirmed. 7-day window applies.",
+            date: t0.addingTimeInterval(30)
+        )
+        let s848 = SiteFindingItem.summarizeFindingComments([det848, post848])
+        XCTAssertTrue(s848.hasDetermination)
+        XCTAssertTrue(s848.isConfirmed)
+
+        let det508 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Confirmed\n### Reviewer of record\nAgent role: Independent Gate 3 reproducer\nModel family: OpenAI Codex"
+        )
+        let s508 = SiteFindingItem.summarizeFindingComments([det508])
+        XCTAssertTrue(s508.hasDetermination)
+        XCTAssertTrue(s508.isConfirmed)
+
+        // 6. #598 pattern: "Linked draft fix PR (awaiting Gate 3 independent determination...)" must not trigger hasDetermination.
+        let link598 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "Linked draft fix PR (awaiting Gate 3 independent determination; 7-day reporter window from 2026-12-11): https://github.com/richardsondx/lean-canadian-law/pull/601"
+        )
+        let s598 = SiteFindingItem.summarizeFindingComments([link598])
+        XCTAssertFalse(s598.hasDetermination)
+        XCTAssertTrue(s598.determinationCommenters.isEmpty)
+
+        // 7. #663 pattern: "Partially Confirmed" must not fall through to "### Confirmed sub-claims".
+        let partial663 = PRFeedbackEvent(
+            authorLogin: "muzammilrahimi",
+            body: """
+            ## Gate 3 Independent Determination: Partially Confirmed
+            ### Verdict: **Partially Confirmed**
+            ### Confirmed sub-claims
+            - Sub-claim 1 confirmed.
+            """
+        )
+        let s663 = SiteFindingItem.summarizeFindingComments([partial663])
+        XCTAssertTrue(s663.hasDetermination)
+        XCTAssertFalse(s663.isConfirmed)
+        XCTAssertNil(s663.negativeVerdict)
+    }
 }
