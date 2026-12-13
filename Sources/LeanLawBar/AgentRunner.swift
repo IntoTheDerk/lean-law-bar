@@ -122,6 +122,55 @@ final class ActiveProcessHandle: @unchecked Sendable {
         return ordered.reversed()
     }
 
+    static func hasActiveBuildDescendant(of rootPID: pid_t) -> Bool {
+        guard rootPID > 1 else { return false }
+        let psRes = ShellHelper.runSync(
+            executable: "/bin/ps",
+            arguments: ["-axo", "pid=,ppid=,comm="],
+            timeoutSeconds: 3
+        )
+        guard psRes.succeeded else { return false }
+
+        var childrenByParent: [pid_t: [pid_t]] = [:]
+        var commByPID: [pid_t: String] = [:]
+        for line in psRes.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
+            let trimmed = line.drop(while: { $0.isWhitespace })
+            guard let pidEnd = trimmed.firstIndex(where: { $0.isWhitespace }),
+                  let pidVal = Int32(trimmed[..<pidEnd]) else {
+                continue
+            }
+            let afterPid = trimmed[pidEnd...].drop(while: { $0.isWhitespace })
+            guard let ppidEnd = afterPid.firstIndex(where: { $0.isWhitespace }),
+                  let ppidVal = Int32(afterPid[..<ppidEnd]) else {
+                continue
+            }
+            let comm = afterPid[ppidEnd...].trimmingCharacters(in: .whitespacesAndNewlines)
+            childrenByParent[ppidVal, default: []].append(pidVal)
+            if !comm.isEmpty {
+                commByPID[pidVal] = comm
+            }
+        }
+
+        var visited: Set<pid_t> = [rootPID]
+        var queue: [pid_t] = childrenByParent[rootPID] ?? []
+        var idx = 0
+        while idx < queue.count {
+            let pid = queue[idx]
+            idx += 1
+            guard visited.insert(pid).inserted else { continue }
+            if let comm = commByPID[pid] {
+                let base = URL(fileURLWithPath: comm).lastPathComponent.lowercased()
+                if base == "lake" || base == "lean" {
+                    return true
+                }
+            }
+            if let next = childrenByParent[pid] {
+                queue.append(contentsOf: next)
+            }
+        }
+        return false
+    }
+
     static func terminateProcessTree(rootPID: pid_t, waitSync: Bool = false) {
         guard rootPID > 1 else { return }
         let descendants = descendantPIDs(of: rootPID)
@@ -1242,6 +1291,8 @@ enum AgentRunner {
                 private var finalSummary: String?
                 private var outBuffer = Data()
                 private var errBuffer = Data()
+                private var lastOutputAt = Date()
+                private var waitingOnLakeLock = false
 
                 init(provider: ProviderID) {
                     self.provider = provider
@@ -1256,6 +1307,9 @@ enum AgentRunner {
                 ) {
                     var pendingLines: [String] = []
                     lock.lock()
+                    if !data.isEmpty {
+                        lastOutputAt = Date()
+                    }
                     if isErrorPipe {
                         errBuffer.append(data)
                         pendingLines = drainLines(from: &errBuffer, flushRemainder: flushRemainder)
@@ -1265,6 +1319,9 @@ enum AgentRunner {
                     }
                     for clean in pendingLines {
                         let parsed = StreamEventParser.parseLine(clean, provider: provider)
+                        if let wait = parsed.waitingOnLakeLock {
+                            waitingOnLakeLock = wait
+                        }
                         if let logText = parsed.logLine, !logText.isEmpty,
                            let d = (logText + "\n").data(using: .utf8) {
                             logHandle?.write(d)
@@ -1282,6 +1339,20 @@ enum AgentRunner {
                         if parsed.phase != nil || parsed.detailLine != nil || parsed.waitingOnLakeLock != nil {
                             onUpdate(parsed)
                         }
+                    }
+                    lock.unlock()
+                }
+
+                func activityState() -> (lastOutputAt: Date, waitingOnLakeLock: Bool) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return (lastOutputAt, waitingOnLakeLock)
+                }
+
+                func appendSystemNote(_ note: String, logHandle: FileHandle?) {
+                    lock.lock()
+                    if let data = note.data(using: .utf8) {
+                        logHandle?.write(data)
                     }
                     lock.unlock()
                 }
@@ -1320,7 +1391,8 @@ enum AgentRunner {
                 func summary(exitCode: Int32) -> String {
                     lock.lock()
                     defer { lock.unlock() }
-                    let tail = finalSummary ?? lastLines.last ?? (exitCode == 0 ? "Completed" : "Exited with status \(exitCode)")
+                    let tail = StreamEventParser.bestSummaryLine(from: lastLines, explicitFinalSummary: finalSummary)
+                        ?? (exitCode == 0 ? "Completed" : "Exited with status \(exitCode)")
                     return String(tail.prefix(160))
                 }
             }
@@ -1356,14 +1428,25 @@ enum AgentRunner {
             }
 
             final class TimeoutState: @unchecked Sendable {
+                enum Kind {
+                    case none
+                    case deadline
+                    case silentStall(minutes: Int)
+                }
+
                 private let lock = NSLock()
-                private var value = false
+                private var value: Kind = .none
                 func markTimedOut() {
                     lock.lock()
-                    value = true
+                    value = .deadline
                     lock.unlock()
                 }
-                func isTimedOut() -> Bool {
+                func markSilentStall(minutes: Int) {
+                    lock.lock()
+                    value = .silentStall(minutes: minutes)
+                    lock.unlock()
+                }
+                func currentKind() -> Kind {
                     lock.lock()
                     defer { lock.unlock() }
                     return value
@@ -1371,13 +1454,39 @@ enum AgentRunner {
             }
 
             let timeoutState = TimeoutState()
+            let idleStallSeconds: TimeInterval = 12 * 60
             let deadline = Date().addingTimeInterval(TimeInterval(max(1, maxRunMinutes) * 60))
             let watchdog = DispatchWorkItem {
+                var lastBuildCheckAt = Date.distantPast
                 while proc.isRunning {
-                    if Date() >= deadline {
+                    let now = Date()
+                    if now >= deadline {
                         timeoutState.markTimedOut()
                         ActiveProcessHandle.terminateProcessTree(rootPID: proc.processIdentifier, waitSync: true)
                         break
+                    }
+                    let activity = tracker.activityState()
+                    if !activity.waitingOnLakeLock
+                        && now.timeIntervalSince(activity.lastOutputAt) >= idleStallSeconds
+                        && now.timeIntervalSince(lastBuildCheckAt) >= 30 {
+                        lastBuildCheckAt = now
+                        let hasBuild = ActiveProcessHandle.hasActiveBuildDescendant(of: proc.processIdentifier)
+                        if StreamEventParser.shouldTerminateForSilentStall(
+                            now: now,
+                            lastOutputAt: activity.lastOutputAt,
+                            waitingOnLakeLock: activity.waitingOnLakeLock,
+                            hasActiveBuildChild: hasBuild,
+                            idleStallSeconds: idleStallSeconds
+                        ) {
+                            let mins = Int(idleStallSeconds / 60)
+                            tracker.appendSystemNote(
+                                "\n[LeanLawBar] Terminating stalled worker after \(mins)m with no output.\n",
+                                logHandle: logHandle
+                            )
+                            timeoutState.markSilentStall(minutes: mins)
+                            ActiveProcessHandle.terminateProcessTree(rootPID: proc.processIdentifier, waitSync: true)
+                            break
+                        }
                     }
                     Thread.sleep(forTimeInterval: 1.0)
                 }
@@ -1405,7 +1514,8 @@ enum AgentRunner {
                     recentLines: recent
                 )
             }
-            if timeoutState.isTimedOut() {
+            switch timeoutState.currentKind() {
+            case .deadline:
                 return HeadlessExecutionResult(
                     succeeded: false,
                     summary: "Timed out after \(maxRunMinutes)m",
@@ -1414,6 +1524,17 @@ enum AgentRunner {
                     exitCode: proc.terminationStatus,
                     recentLines: recent
                 )
+            case .silentStall(let mins):
+                return HeadlessExecutionResult(
+                    succeeded: false,
+                    summary: "Stalled (no output for \(mins)m)",
+                    timedOut: true,
+                    cancelledByUser: false,
+                    exitCode: proc.terminationStatus,
+                    recentLines: recent
+                )
+            case .none:
+                break
             }
 
             let summaryText = tracker.summary(exitCode: proc.terminationStatus)

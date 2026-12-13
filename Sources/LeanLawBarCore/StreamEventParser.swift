@@ -344,4 +344,47 @@ public enum StreamEventParser {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .last(where: { !$0.isEmpty }) ?? ""
     }
+
+    public static func shouldTerminateForSilentStall(
+        now: Date,
+        lastOutputAt: Date,
+        waitingOnLakeLock: Bool,
+        hasActiveBuildChild: Bool,
+        idleStallSeconds: TimeInterval = 720
+    ) -> Bool {
+        if waitingOnLakeLock || hasActiveBuildChild || idleStallSeconds <= 0 {
+            return false
+        }
+        return now.timeIntervalSince(lastOutputAt) >= idleStallSeconds
+    }
+
+    public static func bestSummaryLine(from lines: [String], explicitFinalSummary: String?) -> String? {
+        if let explicit = explicitFinalSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            return explicit
+        }
+
+        var lastNonEmpty: String?
+        for raw in lines.reversed() {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if lastNonEmpty == nil {
+                lastNonEmpty = trimmed
+            }
+            if trimmed.caseInsensitiveCompare("tokens used") == .orderedSame {
+                continue
+            }
+            if trimmed.range(of: #"^\d[\d,]*$"#, options: .regularExpression) != nil {
+                continue
+            }
+            if trimmed.range(of: #"^[-=]{3,}$"#, options: .regularExpression) != nil {
+                continue
+            }
+            if trimmed.range(of: #"^[\}\]\),;]+$"#, options: .regularExpression) != nil {
+                continue
+            }
+            return trimmed
+        }
+        return lastNonEmpty
+    }
 }

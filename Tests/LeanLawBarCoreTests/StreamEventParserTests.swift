@@ -64,4 +64,65 @@ final class StreamEventParserTests: XCTestCase {
         XCTAssertEqual(u2.detailLine, "run_command: lake build CaLaw")
         XCTAssertEqual(u2.waitingOnLakeLock, false)
     }
+
+    func testShouldTerminateForSilentStallRespectsThresholdLakeLockAndBuildChildren() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+        XCTAssertFalse(
+            StreamEventParser.shouldTerminateForSilentStall(
+                now: start.addingTimeInterval(11 * 60 + 59),
+                lastOutputAt: start,
+                waitingOnLakeLock: false,
+                hasActiveBuildChild: false
+            )
+        )
+        XCTAssertTrue(
+            StreamEventParser.shouldTerminateForSilentStall(
+                now: start.addingTimeInterval(12 * 60),
+                lastOutputAt: start,
+                waitingOnLakeLock: false,
+                hasActiveBuildChild: false
+            )
+        )
+        XCTAssertFalse(
+            StreamEventParser.shouldTerminateForSilentStall(
+                now: start.addingTimeInterval(25 * 60),
+                lastOutputAt: start,
+                waitingOnLakeLock: true,
+                hasActiveBuildChild: false
+            )
+        )
+        XCTAssertFalse(
+            StreamEventParser.shouldTerminateForSilentStall(
+                now: start.addingTimeInterval(25 * 60),
+                lastOutputAt: start,
+                waitingOnLakeLock: false,
+                hasActiveBuildChild: true
+            )
+        )
+    }
+
+    func testBestSummaryLineSkipsCodexTokenTrailersAndNoise() {
+        XCTAssertEqual(
+            StreamEventParser.bestSummaryLine(
+                from: ["Posted Gate 3 determination: Confirmed.", "tokens used", "49,835"],
+                explicitFinalSummary: nil
+            ),
+            "Posted Gate 3 determination: Confirmed."
+        )
+        XCTAssertEqual(
+            StreamEventParser.bestSummaryLine(
+                from: ["Checks complete.", "---", "}", "38,674"],
+                explicitFinalSummary: nil
+            ),
+            "Checks complete."
+        )
+        XCTAssertEqual(
+            StreamEventParser.bestSummaryLine(
+                from: ["Posted Gate 3 determination: Confirmed.", "tokens used", "49,835"],
+                explicitFinalSummary: "Explicit final summary"
+            ),
+            "Explicit final summary"
+        )
+    }
 }
