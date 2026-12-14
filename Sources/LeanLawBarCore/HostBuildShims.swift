@@ -48,6 +48,7 @@ public enum HostBuildShims {
         child_pid=""
         cleanup() {
           if [ -n "$child_pid" ]; then
+            pkill -TERM -P "$child_pid" 2>/dev/null || true
             kill -TERM "$child_pid" 2>/dev/null || true
           fi
           if [ -n "$acquired" ]; then
@@ -128,6 +129,7 @@ public enum HostBuildShims {
           fi
         fi
 
+        export LEANLAWBAR_LAKE_SHIM_PID="$$"
         if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
           /usr/sbin/taskpolicy -b -c background -d throttle /usr/bin/nice -n 20 "$REAL_LAKE" "$@" &
         else
@@ -216,6 +218,7 @@ public enum HostBuildShims {
         child_pid=""
         cleanup() {
           if [ -n "$child_pid" ]; then
+            pkill -TERM -P "$child_pid" 2>/dev/null || true
             kill -TERM "$child_pid" 2>/dev/null || true
           fi
           if [ -n "$acquired" ]; then
@@ -226,7 +229,34 @@ public enum HostBuildShims {
         trap 'cleanup; exit 143' INT TERM HUP
         trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
 
+        ORIG_PPID="${PPID:-}"
+        if [ -z "$ORIG_PPID" ]; then
+          ORIG_PPID=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')
+        fi
+        case "$ORIG_PPID" in
+          ''|*[!0-9]*) ORIG_PPID="" ;;
+        esac
+        LAKE_SHIM_PID="${LEANLAWBAR_LAKE_SHIM_PID:-}"
+        case "$LAKE_SHIM_PID" in
+          ''|*[!0-9]*) LAKE_SHIM_PID="" ;;
+        esac
+        parent_gone() {
+          if [ -n "$ORIG_PPID" ] && [ "$ORIG_PPID" -gt 1 ] && ! kill -0 "$ORIG_PPID" 2>/dev/null; then
+            return 0
+          fi
+          if [ -n "$LAKE_SHIM_PID" ] && [ "$LAKE_SHIM_PID" -gt 1 ] && ! kill -0 "$LAKE_SHIM_PID" 2>/dev/null; then
+            return 0
+          fi
+          if [ -n "$LAKE_SHIM_PID" ] && [ "$ORIG_PPID" = "1" ]; then
+            return 0
+          fi
+          return 1
+        }
+
         while [ -z "$acquired" ]; do
+          if parent_gone; then
+            exit 143
+          fi
           i=0
           while [ "$i" -lt "$MAX_PROCS" ]; do
             slot="$LOCK_BASE/slot-$i"
@@ -253,10 +283,16 @@ public enum HostBuildShims {
           fi
         done
 
+        if parent_gone; then
+          cleanup
+          exit 143
+        fi
+
         if [ "$HAS_THREADS" -eq 0 ]; then
           set -- -j "$LEAN_THREADS" "$@"
         fi
 
+        export LEANLAWBAR_LAKE_SHIM_PID="$$"
         if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
           /usr/sbin/taskpolicy -b -c background -d throttle /usr/bin/nice -n 20 "$REAL_LEAN" "$@" &
         else

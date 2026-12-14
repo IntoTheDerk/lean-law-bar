@@ -18,10 +18,15 @@ final class HostBuildShimsTests: XCTestCase {
     }
 
     func testLakeShimContainsBackgroundQoSAndSysrootOverrideHooks() throws {
-        let script = HostBuildShims.lakeShimScript(shimsDirPath: "/tmp/shims")
-        XCTAssertTrue(script.contains("LAKE_OVERRIDE_LEAN=1"))
-        XCTAssertTrue(script.contains("LEAN_SYSROOT"))
-        XCTAssertTrue(script.contains("taskpolicy -b -c background -d throttle /usr/bin/nice -n 20"))
+        let lakeScript = HostBuildShims.lakeShimScript(shimsDirPath: "/tmp/shims")
+        XCTAssertTrue(lakeScript.contains("LAKE_OVERRIDE_LEAN=1"))
+        XCTAssertTrue(lakeScript.contains("LEAN_SYSROOT"))
+        XCTAssertTrue(lakeScript.contains("taskpolicy -b -c background -d throttle /usr/bin/nice -n 20"))
+        XCTAssertTrue(lakeScript.contains("pkill -TERM -P"))
+        XCTAssertTrue(lakeScript.contains("LEANLAWBAR_LAKE_SHIM_PID"))
+
+        let leanScript = HostBuildShims.leanShimScript(shimsDirPath: "/tmp/shims")
+        XCTAssertTrue(leanScript.contains("parent_gone"))
 
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("shim-syntax-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -201,5 +206,180 @@ final class HostBuildShimsTests: XCTestCase {
             headCommitDate: headDate,
             seedExists: true
         ))
+    }
+
+    func testLeanShimExitsWhenLakeShimDiesWhileQueued() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("lean-orphan-test-\(UUID().uuidString)", isDirectory: true)
+        let shimsDir = root.appendingPathComponent("shims", isDirectory: true)
+        let locksDir = root.appendingPathComponent("locks", isDirectory: true)
+        let lockedSlot = locksDir.appendingPathComponent("lean/slot-0", isDirectory: true)
+        let realSysroot = root.appendingPathComponent("real-sysroot", isDirectory: true)
+        let realBin = realSysroot.appendingPathComponent("bin", isDirectory: true)
+        let argsLog = root.appendingPathComponent("args.log")
+
+        try fm.createDirectory(at: shimsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: lockedSlot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: realBin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(
+            to: lockedSlot.appendingPathComponent("pid"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let fakeLean = realBin.appendingPathComponent("lean")
+        try """
+        #!/bin/sh
+        echo "ARGS=$*" >> "\(argsLog.path)"
+        """.write(to: fakeLean, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeLean.path)
+
+        let leanShim = shimsDir.appendingPathComponent("lean")
+        try HostBuildShims.leanShimScript(shimsDirPath: shimsDir.path).write(to: leanShim, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leanShim.path)
+
+        let dummyLake = Process()
+        dummyLake.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        dummyLake.arguments = ["0.35"]
+        try dummyLake.run()
+        defer {
+            if dummyLake.isRunning { dummyLake.terminate() }
+        }
+
+        let leanProc = Process()
+        leanProc.executableURL = leanShim
+        leanProc.arguments = ["Orphaned.lean", "--json"]
+        leanProc.environment = [
+            "PATH": "/usr/bin:/bin",
+            "HOME": root.path,
+            "LEANLAWBAR_REAL_LEAN": fakeLean.path,
+            "LEANLAWBAR_LAKE_LOCK_DIR": locksDir.path,
+            "LEANLAWBAR_MAX_LEAN_PROCS": "1",
+            "LEANLAWBAR_LEAN_THREADS": "1",
+            "LEANLAWBAR_REAL_SYSROOT": realSysroot.path,
+            "LEANLAWBAR_LAKE_SHIM_PID": "\(dummyLake.processIdentifier)"
+        ]
+        try leanProc.run()
+        defer {
+            if leanProc.isRunning { leanProc.terminate() }
+        }
+
+        dummyLake.waitUntilExit()
+        let deadline = Date().addingTimeInterval(3.0)
+        while leanProc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if leanProc.isRunning {
+            leanProc.terminate()
+            XCTFail("leanShim stayed running after LEANLAWBAR_LAKE_SHIM_PID exited")
+        }
+        leanProc.waitUntilExit()
+
+        XCTAssertEqual(leanProc.terminationStatus, 143)
+        XCTAssertFalse(fm.fileExists(atPath: argsLog.path))
+        XCTAssertTrue(fm.fileExists(atPath: lockedSlot.appendingPathComponent("pid").path))
+    }
+
+    func testLakeShimCleanupTerminatesQueuedLeanChildrenOnSigterm() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("lake-cleanup-test-\(UUID().uuidString)", isDirectory: true)
+        let shimsDir = root.appendingPathComponent("shims", isDirectory: true)
+        let locksDir = root.appendingPathComponent("locks", isDirectory: true)
+        let lockedLeanSlot = locksDir.appendingPathComponent("lean/slot-0", isDirectory: true)
+        let elanBin = root.appendingPathComponent(".elan/bin", isDirectory: true)
+        let realSysroot = root.appendingPathComponent("real-sysroot", isDirectory: true)
+        let realBin = realSysroot.appendingPathComponent("bin", isDirectory: true)
+        let childPidFile = root.appendingPathComponent("queued-lean.pid")
+        let argsLog = root.appendingPathComponent("args.log")
+
+        try fm.createDirectory(at: shimsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: lockedLeanSlot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: elanBin, withIntermediateDirectories: true)
+        try fm.createDirectory(at: realBin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(
+            to: lockedLeanSlot.appendingPathComponent("pid"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let fakeLean = realBin.appendingPathComponent("lean")
+        try """
+        #!/bin/sh
+        echo "ARGS=$*" >> "\(argsLog.path)"
+        """.write(to: fakeLean, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeLean.path)
+
+        let leanShim = shimsDir.appendingPathComponent("lean")
+        try HostBuildShims.leanShimScript(shimsDirPath: shimsDir.path).write(to: leanShim, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leanShim.path)
+
+        let fakeLake = elanBin.appendingPathComponent("lake")
+        try """
+        #!/bin/sh
+        if [ "${1:-}" = "env" ]; then
+          printf %s "\(realSysroot.path)"
+          exit 0
+        fi
+        "$LEANLAWBAR_LEAN_SHIM" QueuedChild.lean --json &
+        child=$!
+        echo "$child" > "\(childPidFile.path)"
+        wait "$child"
+        """.write(to: fakeLake, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeLake.path)
+
+        let lakeShim = shimsDir.appendingPathComponent("lake")
+        try HostBuildShims.lakeShimScript(shimsDirPath: shimsDir.path).write(to: lakeShim, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lakeShim.path)
+
+        let lakeProc = Process()
+        lakeProc.executableURL = lakeShim
+        lakeProc.arguments = ["build", "CaLaw"]
+        lakeProc.environment = [
+            "PATH": "/usr/bin:/bin",
+            "HOME": root.path,
+            "LEANLAWBAR_SHIMS_DIR": shimsDir.path,
+            "LEANLAWBAR_LEAN_SHIM": leanShim.path,
+            "LEANLAWBAR_LAKE_LOCK_DIR": locksDir.path,
+            "LEANLAWBAR_MAX_LAKE_BUILDS": "1",
+            "LEANLAWBAR_MAX_LEAN_PROCS": "1",
+            "LEANLAWBAR_LEAN_THREADS": "1"
+        ]
+        try lakeProc.run()
+        defer {
+            if lakeProc.isRunning { lakeProc.terminate() }
+        }
+
+        let waitPidDeadline = Date().addingTimeInterval(3.0)
+        var childPid: pid_t?
+        while Date() < waitPidDeadline {
+            if let raw = try? String(contentsOf: childPidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+               let parsed = Int32(raw), parsed > 1 {
+                childPid = parsed
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let targetChildPid = try XCTUnwrap(childPid, "Expected fakeLake to launch queued leanShim child")
+        Thread.sleep(forTimeInterval: 0.1)
+
+        lakeProc.terminate()
+        let exitDeadline = Date().addingTimeInterval(2.5)
+        while (lakeProc.isRunning || kill(targetChildPid, 0) == 0) && Date() < exitDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if lakeProc.isRunning {
+            lakeProc.terminate()
+            XCTFail("lakeShim stayed running after SIGTERM")
+        }
+        lakeProc.waitUntilExit()
+
+        XCTAssertEqual(lakeProc.terminationStatus, 143)
+        XCTAssertNotEqual(kill(targetChildPid, 0), 0, "Queued leanShim child was orphaned after lakeShim SIGTERM")
+        XCTAssertFalse(fm.fileExists(atPath: locksDir.appendingPathComponent("lake/slot-0").path))
+        XCTAssertFalse(fm.fileExists(atPath: argsLog.path))
     }
 }
