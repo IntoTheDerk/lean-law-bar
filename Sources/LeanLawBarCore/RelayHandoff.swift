@@ -435,6 +435,30 @@ public enum RelayHandoff {
         return toPrune
     }
 
+    /// Async wrapper that fetches active worktree paths at prune time so runs started during warm-up are never pruned.
+    public static func selectWorktreesToPrune(
+        candidates: [WorktreeCandidate],
+        activeWorktreePathsProvider: @Sendable () async -> Set<String>,
+        now: Date = Date(),
+        availableDiskBytes: Int64? = nil,
+        maxIdleAgeSeconds: TimeInterval = 2 * 3600,
+        maxIdleCount: Int = 16,
+        lowDiskThresholdBytes: Int64 = 15 * 1024 * 1024 * 1024,
+        lowDiskMinAgeSeconds: TimeInterval = 10 * 60
+    ) async -> [String] {
+        let activePaths = await activeWorktreePathsProvider()
+        return selectWorktreesToPrune(
+            candidates: candidates,
+            activeWorktreePaths: activePaths,
+            now: now,
+            availableDiskBytes: availableDiskBytes,
+            maxIdleAgeSeconds: maxIdleAgeSeconds,
+            maxIdleCount: maxIdleCount,
+            lowDiskThresholdBytes: lowDiskThresholdBytes,
+            lowDiskMinAgeSeconds: lowDiskMinAgeSeconds
+        )
+    }
+
     private static func normalizedFamily(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

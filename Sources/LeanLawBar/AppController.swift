@@ -442,17 +442,23 @@ final class AppController: ObservableObject {
            (lastRepoMaintenanceAt == nil || Date().timeIntervalSince(lastRepoMaintenanceAt!) >= maintInterval) {
             lastRepoMaintenanceAt = Date()
             let repoDir = currentConfig.repoDirectory
-            let activePaths = Set(activeRuns.values.compactMap(\.worktreePath)).union(activeWorktreePathsByRun.values)
             let allowMainSync = currentConfig.autoDragPolicy.autoMaintainRepo
             let shimsDir = configStore.shimsDirectory
             let locksDir = configStore.locksDirectory
             let maxLeanProcs = currentConfig.maxConcurrentLeanProcs
             let leanThreads = currentConfig.leanThreadsPerProcess
+            let activePathsProvider: @Sendable () async -> Set<String> = { [weak self] in
+                await MainActor.run { [weak self] in
+                    guard let controller = self else { return [] }
+                    return Set(controller.activeRuns.values.compactMap(\.worktreePath))
+                        .union(controller.activeWorktreePathsByRun.values)
+                }
+            }
             Task.detached(priority: .background) {
                 await AgentRunner.maintainRepository(
                     repoDirectory: repoDir,
                     worktreesDirectory: wtDir,
-                    activeWorktreePaths: activePaths,
+                    activeWorktreePathsProvider: activePathsProvider,
                     allowMainSync: allowMainSync,
                     shimsDirectory: shimsDir,
                     locksDirectory: locksDir,

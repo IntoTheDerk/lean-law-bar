@@ -298,4 +298,32 @@ final class RelayHandoffTests: XCTestCase {
         XCTAssertTrue(lowDiskPrune.contains(recentExcessC))
         XCTAssertTrue(lowDiskPrune.contains(oldD))
     }
+
+    func testSelectWorktreesToPruneQueriesLiveProviderAfterWarmup() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let startedDuringWarmup = "/tmp/wt/codex-started-during-warmup"
+        let trulyStale = "/tmp/wt/codex-stale"
+        let candidates = [
+            WorktreeCandidate(path: startedDuringWarmup, modifiedAt: now.addingTimeInterval(-3 * 3600)),
+            WorktreeCandidate(path: trulyStale, modifiedAt: now.addingTimeInterval(-4 * 3600))
+        ]
+
+        actor MutableActive {
+            var paths: Set<String> = []
+            func activate(_ path: String) { paths.insert(path) }
+            func snapshot() -> Set<String> { paths }
+        }
+        let state = MutableActive()
+        await state.activate(startedDuringWarmup)
+
+        let prune = Set(await RelayHandoff.selectWorktreesToPrune(
+            candidates: candidates,
+            activeWorktreePathsProvider: { await state.snapshot() },
+            now: now,
+            availableDiskBytes: 50 * 1024 * 1024 * 1024
+        ))
+
+        XCTAssertFalse(prune.contains(startedDuringWarmup))
+        XCTAssertTrue(prune.contains(trulyStale))
+    }
 }

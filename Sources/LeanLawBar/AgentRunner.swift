@@ -206,6 +206,7 @@ private actor RepoPreparationCoordinator {
     private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var lastUpstreamFetchByRepo: [String: Date] = [:]
     private var warmingMainRepos: Set<String> = []
+    private var protectedWorktrees: [String: Date] = [:]
 
     func acquire(repoKey: String) async {
         while activeRepos.contains(repoKey) {
@@ -250,9 +251,23 @@ private actor RepoPreparationCoordinator {
     func endMainWarm(repoKey: String) {
         warmingMainRepos.remove(repoKey)
     }
+
+    func markWorktreeProtected(path: String, durationSeconds: TimeInterval = 120) {
+        let normalized = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+        protectedWorktrees[normalized] = Date().addingTimeInterval(durationSeconds)
+    }
+
+    func activeProtectedWorktrees(now: Date = Date()) -> Set<String> {
+        protectedWorktrees = protectedWorktrees.filter { $0.value > now }
+        return Set(protectedWorktrees.keys)
+    }
 }
 
 enum AgentRunner {
+    private static func markPreparedWorktree(_ path: String) async {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path)
+        await RepoPreparationCoordinator.shared.markWorktreeProtected(path: path)
+    }
     static func prepareWorktree(
         repoDirectory: String,
         worktreesDirectory: URL,
@@ -409,6 +424,7 @@ enum AgentRunner {
                     }
                 }
             }
+            await markPreparedWorktree(reusablePath)
             return .success(reusablePath)
         }
 
@@ -474,6 +490,7 @@ enum AgentRunner {
                         }
                     }
                 }
+                await markPreparedWorktree(worktreeURL.path)
                 return .success(worktreeURL.path)
             }
             _ = await ShellHelper.run(
@@ -591,6 +608,7 @@ enum AgentRunner {
             )
         }
 
+        await markPreparedWorktree(worktreeURL.path)
         return .success(worktreeURL.path)
     }
 
@@ -1666,7 +1684,7 @@ enum AgentRunner {
     static func pruneStaleWorktrees(
         repoDirectory: String,
         worktreesDirectory: URL,
-        activeWorktreePaths: Set<String>
+        activeWorktreePathsProvider: @escaping @Sendable () async -> Set<String>
     ) async {
         let fm = FileManager.default
         guard fm.fileExists(atPath: repoDirectory), fm.fileExists(atPath: worktreesDirectory.path) else { return }
@@ -1694,9 +1712,13 @@ enum AgentRunner {
                 )
             }
             let availBytes = availableDiskBytes(at: worktreesDirectory)
-            let toRemove = RelayHandoff.selectWorktreesToPrune(
+            let toRemove = await RelayHandoff.selectWorktreesToPrune(
                 candidates: candidates,
-                activeWorktreePaths: activeWorktreePaths,
+                activeWorktreePathsProvider: {
+                    let live = await activeWorktreePathsProvider()
+                    let protected = await RepoPreparationCoordinator.shared.activeProtectedWorktrees()
+                    return live.union(protected)
+                },
                 availableDiskBytes: availBytes
             )
             let normalizedRoot = worktreesDirectory.standardizedFileURL.path
@@ -1835,7 +1857,7 @@ enum AgentRunner {
     static func maintainRepository(
         repoDirectory: String,
         worktreesDirectory: URL,
-        activeWorktreePaths: Set<String>,
+        activeWorktreePathsProvider: @escaping @Sendable () async -> Set<String>,
         allowMainSync: Bool = true,
         shimsDirectory: URL? = nil,
         locksDirectory: URL? = nil,
@@ -1928,7 +1950,7 @@ enum AgentRunner {
         await pruneStaleWorktrees(
             repoDirectory: repoDirectory,
             worktreesDirectory: worktreesDirectory,
-            activeWorktreePaths: activeWorktreePaths
+            activeWorktreePathsProvider: activeWorktreePathsProvider
         )
     }
 
