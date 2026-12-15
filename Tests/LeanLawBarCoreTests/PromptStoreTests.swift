@@ -245,6 +245,8 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertTrue(rendered.contains("GATE 4 FIX IMPLEMENTATION (NO EXISTING DRAFT PR YET)"))
         XCTAssertTrue(rendered.contains("gh api user --jq .login"))
         XCTAssertTrue(rendered.contains("do NOT re-run Gate 3 determination"))
+        XCTAssertTrue(rendered.contains("Closes #949"))
+        XCTAssertTrue(rendered.contains("Closes #<claim_number>"))
         XCTAssertFalse(rendered.contains("EXISTING DRAFT PR PROMOTION"))
     }
 }

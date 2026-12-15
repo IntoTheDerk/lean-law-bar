@@ -1429,6 +1429,7 @@ final class AppController: ObservableObject {
         }
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
         reserved.formUnion(BlockSelector.recentBlockAttemptCooldownKeys(from: runHistory, now: now))
+        reserved.formUnion(BlockSelector.recentActiveClaimCooldownKeys(from: runHistory, now: now))
         return reserved
     }
 
@@ -1442,7 +1443,8 @@ final class AppController: ObservableObject {
             reservedBlockIDs: currentReservedBlockIDs(),
             openFindings: openFindings,
             openIssueNumbers: openIssueNumbers,
-            openIssuesComplete: openIssuesComplete
+            openIssuesComplete: openIssuesComplete,
+            myMergedPRs: myMergedPRs
         )
     }
 
@@ -1687,6 +1689,7 @@ final class AppController: ObservableObject {
         }
         reserved.formUnion(BlockSelector.recentPRFeedbackCooldownKeys(from: runHistory, now: now))
         reserved.formUnion(BlockSelector.recentBlockAttemptCooldownKeys(from: runHistory, now: now))
+        reserved.formUnion(BlockSelector.recentActiveClaimCooldownKeys(from: runHistory, now: now))
         let hasClaimInFlight = activeRuns.values.contains(where: {
             $0.assignment.kind == .claimAndEncode || $0.assignment.kind == .activeClaim
         }) || !inFlightClaimRunIDs.isEmpty

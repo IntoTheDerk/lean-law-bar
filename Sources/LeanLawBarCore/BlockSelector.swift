@@ -292,6 +292,7 @@ public enum BlockSelector {
             if bid.hasPrefix("lean-") || bid.hasPrefix("fix-") { return false }
             if claim.isAwaitingSteward { return false }
             if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { return false }
+            if hasMergedPR(forClaim: claim, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) { return false }
             return true
         }
 
@@ -344,8 +345,9 @@ public enum BlockSelector {
 
             for claim in myOpenClaims {
                 guard let blockID = claim.blockID else { continue }
-                if reservedBlockIDs.contains(blockID) { continue }
+                if reservedBlockIDs.contains(blockID) || reservedBlockIDs.contains("claim-\(blockID)") { continue }
                 if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { continue }
+                if hasMergedPR(forClaim: claim, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) { continue }
                 if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
                 if blockID.hasPrefix("lean-"), let j = JurisdictionID.allCases.first(where: { "lean-\($0.siteSlug)-law" == blockID }) {
                     return WorkAssignment(
@@ -779,6 +781,22 @@ public enum BlockSelector {
         return keys
     }
 
+    public static func recentActiveClaimCooldownKeys(
+        from history: [RunLogEntry],
+        now: Date = Date(),
+        cooldownSeconds: TimeInterval = 15 * 60
+    ) -> Set<String> {
+        var keys = Set<String>()
+        for entry in history {
+            guard entry.assignmentKind == .activeClaim, entry.succeeded else { continue }
+            let completedAt = entry.timestamp.addingTimeInterval(max(0, entry.durationSeconds))
+            if now.timeIntervalSince(completedAt) < cooldownSeconds {
+                keys.insert("claim-\(entry.blockID)")
+            }
+        }
+        return keys
+    }
+
     public static func recentBlockAttemptCooldownKeys(
         from history: [RunLogEntry],
         now: Date = Date(),
@@ -864,7 +882,8 @@ public enum BlockSelector {
         reservedBlockIDs: Set<String> = [],
         openFindings: [SiteFindingItem] = [],
         openIssueNumbers: Set<Int> = [],
-        openIssuesComplete: Bool = false
+        openIssuesComplete: Bool = false,
+        myMergedPRs: [CompletedPRInfo] = []
     ) -> CloseOutSummary {
         guard let userLower = githubUser?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !userLower.isEmpty else {
@@ -875,6 +894,15 @@ public enum BlockSelector {
         let sortedBlockIDs = blocks.map(\.id).sorted { $0.count > $1.count }
         let openPRInferredBlockIDs = Dictionary(
             openPRs.compactMap { pr -> (Int, String)? in
+                guard let id = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, sortedBlockIDs: sortedBlockIDs) else {
+                    return nil
+                }
+                return (pr.number, id)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let mergedPRInferredBlockIDs = Dictionary(
+            myMergedPRs.compactMap { pr -> (Int, String)? in
                 guard let id = inferBlockID(fromTitle: pr.title, headRef: pr.headRefName, sortedBlockIDs: sortedBlockIDs) else {
                     return nil
                 }
@@ -927,6 +955,7 @@ public enum BlockSelector {
                 guard let blockID = claim.blockID else { continue }
                 if reservedBlockIDs.contains(blockID) { continue }
                 if hasOpenPR(forClaim: claim, openPRs: myOpenPRs, inferredBlockIDs: openPRInferredBlockIDs) { continue }
+                if hasMergedPR(forClaim: claim, myMergedPRs: myMergedPRs, inferredBlockIDs: mergedPRInferredBlockIDs) { continue }
                 if claim.isAwaitingSteward && (claim.hoursRemainingInLease() ?? 48.0) > 12.0 { continue }
                 claimCount += 1
             }
@@ -1370,6 +1399,34 @@ public enum BlockSelector {
             return inferredBlockIDs[pr.number] == blockID
                 || matchesBlockIDToken(blockID, in: pr.headRefName)
                 || matchesBlockIDToken(blockID, in: pr.title)
+        }
+    }
+
+    private static func hasMergedPR(
+        forClaim claim: GitHubClaimInfo,
+        myMergedPRs: [CompletedPRInfo],
+        inferredBlockIDs: [Int: String]
+    ) -> Bool {
+        myMergedPRs.contains { pr in
+            let refs = GitHubPRInfo.extractReferencedIssueNumbers(from: "\(pr.title)\n\(pr.body)")
+            if refs.contains(claim.number) {
+                return true
+            }
+            if let mergedAt = pr.mergedAt, let updatedAt = claim.updatedAt,
+               mergedAt < updatedAt.addingTimeInterval(-30 * 86400) {
+                return false
+            }
+            guard let blockID = claim.blockID, !blockID.isEmpty else {
+                return false
+            }
+            let refLower = pr.headRefName.lowercased()
+            if refLower.hasPrefix("judge/") || refLower.hasPrefix("adversarial/") {
+                return false
+            }
+            return inferredBlockIDs[pr.number] == blockID
+                || matchesBlockIDToken(blockID, in: pr.headRefName)
+                || matchesBlockIDToken(blockID, in: pr.title)
+                || matchesBlockIDToken(blockID, in: pr.body)
         }
     }
 

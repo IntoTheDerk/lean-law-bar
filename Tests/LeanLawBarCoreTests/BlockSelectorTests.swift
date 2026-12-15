@@ -3163,4 +3163,108 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertFalse(sQuoted.isConfirmed)
         XCTAssertNil(sQuoted.negativeVerdict)
     }
+
+    func testActiveClaimSkippedWhenFulfilledByMergedPRReconcileCommentOrShortCooldown() {
+        let now = Date(timeIntervalSince1970: 1_800_400_000)
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims]
+
+        let fixClaim1179 = GitHubClaimInfo(
+            number: 1179,
+            title: "Claim: fix-oaspay-8-2-bilingual",
+            authorLogin: "IntoTheDerk",
+            isAwaitingSteward: false,
+            updatedAt: now.addingTimeInterval(-3600)
+        )
+        let mergedPR1180 = CompletedPRInfo(
+            number: 1180,
+            title: "Fix OASPAY-8-2 French age-65 timing note",
+            headRefName: "fix/oaspay-8-2-gh-949-codex",
+            body: "Claim #1179 (`fix-oaspay-8-2-bilingual`). Fixes #949.",
+            mergedAt: now.addingTimeInterval(-1800),
+            url: "https://github.com/richardsondx/lean-canadian-law/pull/1180"
+        )
+
+        // 1. Merged PR citing Claim #1179 skips it in both selection and close-out summary.
+        let pickWithMerged = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [fixClaim1179],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            myMergedPRs: [mergedPR1180],
+            now: now
+        )
+        XCTAssertNil(pickWithMerged)
+
+        let closeOutWithMerged = BlockSelector.summarizeCloseOutItems(
+            config: cfg,
+            blocks: [],
+            openClaims: [fixClaim1179],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            myMergedPRs: [mergedPR1180]
+        )
+        XCTAssertEqual(closeOutWithMerged.activeClaims, 0)
+
+        // 2. Steward reconciliation requests mark claim awaiting Steward.
+        let reqSteward = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "requesting Steward to reconcile this now-complete claim.",
+            date: now
+        )
+        let pleaseReconcile = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "PR #1180 merged; please reconcile/close this completed claim.",
+            date: now
+        )
+        XCTAssertTrue(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [reqSteward]))
+        XCTAssertTrue(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [pleaseReconcile]))
+
+        // 3. Short 15-minute cooldown prevents back-to-back spin without suppressing closeOutSummary.
+        let recentClaimRun = RunLogEntry(
+            timestamp: now.addingTimeInterval(-300),
+            provider: .codex,
+            assignmentKind: .activeClaim,
+            blockID: "fix-oaspay-8-2-bilingual",
+            succeeded: true,
+            durationSeconds: 50,
+            summary: "Posted reconciliation comment",
+            logFilePath: "/tmp/claim-1179.log"
+        )
+        let cooldownKeys = BlockSelector.recentActiveClaimCooldownKeys(from: [recentClaimRun], now: now)
+        XCTAssertEqual(cooldownKeys, ["claim-fix-oaspay-8-2-bilingual"])
+
+        let pickDuringCooldown = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [fixClaim1179],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: cooldownKeys,
+            myMergedPRs: [],
+            now: now
+        )
+        XCTAssertNil(pickDuringCooldown)
+
+        let closeOutDuringCooldown = BlockSelector.summarizeCloseOutItems(
+            config: cfg,
+            blocks: [],
+            openClaims: [fixClaim1179],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: cooldownKeys,
+            myMergedPRs: []
+        )
+        XCTAssertEqual(closeOutDuringCooldown.activeClaims, 1)
+
+        let expiredKeys = BlockSelector.recentActiveClaimCooldownKeys(
+            from: [recentClaimRun],
+            now: now.addingTimeInterval(15 * 60 + 60)
+        )
+        XCTAssertTrue(expiredKeys.isEmpty)
+    }
 }
