@@ -2286,10 +2286,23 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
 
     public static func evaluateAwaitingSteward(
         authorLogin: String,
-        comments: [PRFeedbackEvent]
+        comments: [PRFeedbackEvent],
+        issueBody: String? = nil
     ) -> Bool {
         let sorted = comments.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
-        guard let latest = sorted.last else { return false }
+        guard let latest = sorted.last else {
+            guard let issueBody = issueBody?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !issueBody.isEmpty else {
+                return false
+            }
+            return issueBody.localizedCaseInsensitiveContains("pending steward split decision")
+                || issueBody.localizedCaseInsensitiveContains("awaiting steward split decision")
+                || issueBody.localizedCaseInsensitiveContains("waiting on steward")
+                || issueBody.range(
+                    of: #"(?im)steward\s+split\s+decision[^\n:]*:\s*(?:\*\*|__|`)?pending\b"#,
+                    options: .regularExpression
+                ) != nil
+        }
 
         let authorLower = authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let latestAuthorLower = latest.authorLogin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2305,11 +2318,16 @@ public struct GitHubClaimInfo: Codable, Equatable, Identifiable, Sendable {
             || body.localizedCaseInsensitiveContains("requesting steward")
             || body.localizedCaseInsensitiveContains("please reconcile")
             || body.localizedCaseInsensitiveContains("reconcile/close")
+            || body.localizedCaseInsensitiveContains("steward decision remains pending")
+            || body.localizedCaseInsensitiveContains("split decision remains pending")
+            || body.localizedCaseInsensitiveContains("remains pending steward")
             || (body.localizedCaseInsensitiveContains("already merged")
                 && body.localizedCaseInsensitiveContains("close this"))
             || ((body.localizedCaseInsensitiveContains("paused")
+                 || body.localizedCaseInsensitiveContains("holding")
                  || body.localizedCaseInsensitiveContains("no rules encoded"))
-                && body.localizedCaseInsensitiveContains("split decision"))
+                && (body.localizedCaseInsensitiveContains("split decision")
+                    || body.localizedCaseInsensitiveContains("until that decision")))
     }
 }
 

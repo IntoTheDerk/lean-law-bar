@@ -291,7 +291,8 @@ enum GitHubClient {
                     }
                     let awaitingSteward = GitHubClaimInfo.evaluateAwaitingSteward(
                         authorLogin: authorLogin,
-                        comments: commentEvents
+                        comments: commentEvents,
+                        issueBody: issue.body
                     )
                     return GitHubClaimInfo(
                         number: issue.number,

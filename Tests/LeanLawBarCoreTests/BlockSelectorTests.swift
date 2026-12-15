@@ -864,6 +864,69 @@ final class BlockSelectorTests: XCTestCase {
             date: t0
         )
         XCTAssertFalse(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [normalProgress]))
+
+        // Split-pending claim body before any comments exist (#1221 & #1218)
+        let splitPendingBody1221 = """
+        ## Size and split decision
+        - Will one pull request cover the whole registry scope? no
+        - Steward split decision (Steward fills this in; drafting does not start on a triggered claim until it is recorded here): pending
+        """
+        XCTAssertTrue(
+            GitHubClaimInfo.evaluateAwaitingSteward(
+                authorLogin: "IntoTheDerk",
+                comments: [],
+                issueBody: splitPendingBody1221
+            )
+        )
+
+        let splitPendingBody1218 = """
+        ## Size and split decision
+        - Will one pull request cover the whole registry scope? no, pending Steward split decision.
+        - Steward split decision: pending.
+        """
+        XCTAssertTrue(
+            GitHubClaimInfo.evaluateAwaitingSteward(
+                authorLogin: "IntoTheDerk",
+                comments: [],
+                issueBody: splitPendingBody1218
+            )
+        )
+
+        let normalBody = """
+        ## Size and split decision
+        - Will one pull request cover the whole registry scope? yes
+        - Steward split decision (Steward fills this in): n/a
+        """
+        XCTAssertFalse(
+            GitHubClaimInfo.evaluateAwaitingSteward(
+                authorLogin: "IntoTheDerk",
+                comments: [],
+                issueBody: normalBody
+            )
+        )
+
+        XCTAssertFalse(
+            GitHubClaimInfo.evaluateAwaitingSteward(
+                authorLogin: "IntoTheDerk",
+                comments: [stewardReply],
+                issueBody: splitPendingBody1218
+            )
+        )
+
+        // Hold comment variants observed on #1218 and #1221
+        let holdComment1218 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "its Steward decision remains pending. I am holding before definition closure and drafting until that decision is recorded.",
+            date: t0
+        )
+        XCTAssertTrue(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [holdComment1218]))
+
+        let holdComment1221 = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "the proposed ten-way split remains pending Steward’s decision. Under docs/block-sizing.md, I am holding drafting at the gate until that decision is recorded.",
+            date: t0
+        )
+        XCTAssertTrue(GitHubClaimInfo.evaluateAwaitingSteward(authorLogin: "IntoTheDerk", comments: [holdComment1221]))
     }
 
     func testSelectNextAssignmentSkipsAwaitingStewardClaimUntilLeaseLowWhileKeepingClaimLimit() {
