@@ -213,21 +213,25 @@ final class HostBuildShimsTests: XCTestCase {
         let root = fm.temporaryDirectory.appendingPathComponent("lean-orphan-test-\(UUID().uuidString)", isDirectory: true)
         let shimsDir = root.appendingPathComponent("shims", isDirectory: true)
         let locksDir = root.appendingPathComponent("locks", isDirectory: true)
-        let lockedSlot = locksDir.appendingPathComponent("lean/slot-0", isDirectory: true)
+        let leanLocksDir = locksDir.appendingPathComponent("lean", isDirectory: true)
+        let lockFile = leanLocksDir.appendingPathComponent("slot-0.lock")
         let realSysroot = root.appendingPathComponent("real-sysroot", isDirectory: true)
         let realBin = realSysroot.appendingPathComponent("bin", isDirectory: true)
         let argsLog = root.appendingPathComponent("args.log")
 
         try fm.createDirectory(at: shimsDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: lockedSlot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: leanLocksDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: realBin, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
 
-        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(
-            to: lockedSlot.appendingPathComponent("pid"),
-            atomically: true,
-            encoding: .utf8
-        )
+        let lockHolder = Process()
+        lockHolder.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        lockHolder.arguments = ["-k", "-s", lockFile.path, "/bin/sleep", "5"]
+        try lockHolder.run()
+        defer {
+            if lockHolder.isRunning { lockHolder.terminate() }
+        }
+        Thread.sleep(forTimeInterval: 0.15)
 
         let fakeLean = realBin.appendingPathComponent("lean")
         try """
@@ -279,7 +283,7 @@ final class HostBuildShimsTests: XCTestCase {
 
         XCTAssertEqual(leanProc.terminationStatus, 143)
         XCTAssertFalse(fm.fileExists(atPath: argsLog.path))
-        XCTAssertTrue(fm.fileExists(atPath: lockedSlot.appendingPathComponent("pid").path))
+        XCTAssertTrue(lockHolder.isRunning)
     }
 
     func testLakeShimCleanupTerminatesQueuedLeanChildrenOnSigterm() throws {
@@ -287,7 +291,8 @@ final class HostBuildShimsTests: XCTestCase {
         let root = fm.temporaryDirectory.appendingPathComponent("lake-cleanup-test-\(UUID().uuidString)", isDirectory: true)
         let shimsDir = root.appendingPathComponent("shims", isDirectory: true)
         let locksDir = root.appendingPathComponent("locks", isDirectory: true)
-        let lockedLeanSlot = locksDir.appendingPathComponent("lean/slot-0", isDirectory: true)
+        let leanLocksDir = locksDir.appendingPathComponent("lean", isDirectory: true)
+        let lockFile = leanLocksDir.appendingPathComponent("slot-0.lock")
         let elanBin = root.appendingPathComponent(".elan/bin", isDirectory: true)
         let realSysroot = root.appendingPathComponent("real-sysroot", isDirectory: true)
         let realBin = realSysroot.appendingPathComponent("bin", isDirectory: true)
@@ -295,16 +300,19 @@ final class HostBuildShimsTests: XCTestCase {
         let argsLog = root.appendingPathComponent("args.log")
 
         try fm.createDirectory(at: shimsDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: lockedLeanSlot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: leanLocksDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: elanBin, withIntermediateDirectories: true)
         try fm.createDirectory(at: realBin, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
 
-        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(
-            to: lockedLeanSlot.appendingPathComponent("pid"),
-            atomically: true,
-            encoding: .utf8
-        )
+        let lockHolder = Process()
+        lockHolder.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        lockHolder.arguments = ["-k", "-s", lockFile.path, "/bin/sleep", "5"]
+        try lockHolder.run()
+        defer {
+            if lockHolder.isRunning { lockHolder.terminate() }
+        }
+        Thread.sleep(forTimeInterval: 0.15)
 
         let fakeLean = realBin.appendingPathComponent("lean")
         try """
@@ -379,7 +387,98 @@ final class HostBuildShimsTests: XCTestCase {
 
         XCTAssertEqual(lakeProc.terminationStatus, 143)
         XCTAssertNotEqual(kill(targetChildPid, 0), 0, "Queued leanShim child was orphaned after lakeShim SIGTERM")
-        XCTAssertFalse(fm.fileExists(atPath: locksDir.appendingPathComponent("lake/slot-0").path))
+
+        let probeLock = Process()
+        probeLock.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        probeLock.arguments = ["-k", "-s", "-t", "0", locksDir.appendingPathComponent("lake/slot-0.lock").path, "/usr/bin/true"]
+        try probeLock.run()
+        probeLock.waitUntilExit()
+        XCTAssertEqual(probeLock.terminationStatus, 0, "Expected lake slot lock to be released immediately after SIGTERM")
         XCTAssertFalse(fm.fileExists(atPath: argsLog.path))
+    }
+
+    func testLeanShimConcurrentContentionEmitsZeroStderrAndRecoversFromSigkill() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("lean-contention-test-\(UUID().uuidString)", isDirectory: true)
+        let shimsDir = root.appendingPathComponent("shims", isDirectory: true)
+        let locksDir = root.appendingPathComponent("locks", isDirectory: true)
+        let leanLocksDir = locksDir.appendingPathComponent("lean", isDirectory: true)
+        let lockFile = leanLocksDir.appendingPathComponent("slot-0.lock")
+        let realSysroot = root.appendingPathComponent("real-sysroot", isDirectory: true)
+        let realBin = realSysroot.appendingPathComponent("bin", isDirectory: true)
+        let maxActiveFile = root.appendingPathComponent("max-active.txt")
+        let curActiveFile = root.appendingPathComponent("cur-active.txt")
+        let activeLockDir = root.appendingPathComponent("fake-count.lock")
+
+        try fm.createDirectory(at: shimsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: leanLocksDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: realBin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        // Simulate a prior lean slot holder dying via SIGKILL without cleanup
+        let killedHolder = Process()
+        killedHolder.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        killedHolder.arguments = ["-k", "-s", lockFile.path, "/bin/sleep", "5"]
+        try killedHolder.run()
+        Thread.sleep(forTimeInterval: 0.15)
+        kill(killedHolder.processIdentifier, SIGKILL)
+        killedHolder.waitUntilExit()
+
+        let fakeLean = realBin.appendingPathComponent("lean")
+        try """
+        #!/bin/sh
+        while ! mkdir "\(activeLockDir.path)" 2>/dev/null; do /bin/sleep 0.01; done
+        cur=$(cat "\(curActiveFile.path)" 2>/dev/null || echo 0)
+        cur=$((cur + 1))
+        echo "$cur" > "\(curActiveFile.path)"
+        prev_max=$(cat "\(maxActiveFile.path)" 2>/dev/null || echo 0)
+        if [ "$cur" -gt "$prev_max" ]; then
+          echo "$cur" > "\(maxActiveFile.path)"
+        fi
+        rmdir "\(activeLockDir.path)" 2>/dev/null || true
+
+        /bin/sleep 0.08
+
+        while ! mkdir "\(activeLockDir.path)" 2>/dev/null; do /bin/sleep 0.01; done
+        cur=$(cat "\(curActiveFile.path)" 2>/dev/null || echo 1)
+        cur=$((cur - 1))
+        echo "$cur" > "\(curActiveFile.path)"
+        rmdir "\(activeLockDir.path)" 2>/dev/null || true
+        """.write(to: fakeLean, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeLean.path)
+
+        let leanShim = shimsDir.appendingPathComponent("lean")
+        try HostBuildShims.leanShimScript(shimsDirPath: shimsDir.path).write(to: leanShim, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leanShim.path)
+
+        var procs: [(Process, Pipe)] = []
+        for idx in 0..<8 {
+            let p = Process()
+            p.executableURL = leanShim
+            p.arguments = ["Mod\(idx).lean", "--json"]
+            p.environment = [
+                "PATH": "/usr/bin:/bin",
+                "HOME": root.path,
+                "LEANLAWBAR_REAL_LEAN": fakeLean.path,
+                "LEANLAWBAR_LAKE_LOCK_DIR": locksDir.path,
+                "LEANLAWBAR_MAX_LEAN_PROCS": "1",
+                "LEANLAWBAR_LEAN_THREADS": "1",
+                "LEANLAWBAR_REAL_SYSROOT": realSysroot.path
+            ]
+            let errPipe = Pipe()
+            p.standardError = errPipe
+            try p.run()
+            procs.append((p, errPipe))
+        }
+
+        for (idx, item) in procs.enumerated() {
+            item.0.waitUntilExit()
+            XCTAssertEqual(item.0.terminationStatus, 0, "Worker \(idx) failed")
+            let errText = String(data: item.1.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTAssertEqual(errText, "", "Worker \(idx) emitted unexpected stderr: \(errText)")
+        }
+
+        let maxActive = Int((try? String(contentsOf: maxActiveFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? "0") ?? 0
+        XCTAssertEqual(maxActive, 1, "Expected lockf serialization under 8-way contention")
     }
 }

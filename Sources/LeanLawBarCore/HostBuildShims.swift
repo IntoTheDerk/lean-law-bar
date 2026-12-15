@@ -1,6 +1,89 @@
 import Foundation
 
 public enum HostBuildShims {
+    private static let lockedExecInnerScript = """
+          marker="$1"
+          pidfile="$2"
+          real_cmd="$3"
+          announced="${4:-0}"
+          shift 4
+          : > "$marker" 2>/dev/null || true
+          echo "$$" > "$pidfile" 2>/dev/null || true
+          inner_child=""
+          inner_cleanup() {
+            if [ -n "$inner_child" ]; then
+              pkill -TERM -P "$inner_child" 2>/dev/null || true
+              kill -TERM "$inner_child" 2>/dev/null || true
+              wait "$inner_child" 2>/dev/null || true
+              inner_child=""
+            fi
+            rm -f "$pidfile" 2>/dev/null || true
+          }
+          on_sig() {
+            inner_cleanup
+            exit 143
+          }
+          on_exit() {
+            rm -f "$pidfile" 2>/dev/null || true
+          }
+          trap on_sig INT TERM HUP
+          trap on_exit EXIT
+          if [ -n "${LEANLAWBAR_CHECK_LAKE_PID:-}" ] && [ "$LEANLAWBAR_CHECK_LAKE_PID" -gt 1 ] && ! kill -0 "$LEANLAWBAR_CHECK_LAKE_PID" 2>/dev/null; then
+            exit 143
+          fi
+          if [ "$announced" = "1" ]; then
+            echo "[LeanLawBar] Acquired lake build slot" >&2
+          fi
+          if [ -n "${LEANLAWBAR_OVERLAY_SETUP:-}" ]; then
+            REAL_SYSROOT=$(env -u LAKE_OVERRIDE_LEAN -u LEAN_SYSROOT "$real_cmd" env /usr/bin/printenv LEAN_SYSROOT 2>/dev/null || true)
+            if [ -n "$REAL_SYSROOT" ] && [ -x "$REAL_SYSROOT/bin/lean" ]; then
+              SYSROOT_KEY=$(printf "%s" "$REAL_SYSROOT" | tr "/: " "___")
+              OVERLAY_DIR="$LEANLAWBAR_OVERLAY_DIR/sysroots/$SYSROOT_KEY"
+              CUR_LINK=$(readlink "$OVERLAY_DIR/bin/lean" 2>/dev/null || true)
+              if [ "$CUR_LINK" != "$LEANLAWBAR_OVERLAY_DIR/lean" ]; then
+                mkdir -p "$LEANLAWBAR_OVERLAY_DIR/sysroots" 2>/dev/null || true
+                TMP_OV="$LEANLAWBAR_OVERLAY_DIR/sysroots/.tmp.$$"
+                rm -rf "$TMP_OV" 2>/dev/null || true
+                mkdir -p "$TMP_OV/bin" 2>/dev/null || true
+                for item in lib include share src; do
+                  if [ -e "$REAL_SYSROOT/$item" ]; then
+                    ln -s "$REAL_SYSROOT/$item" "$TMP_OV/$item" 2>/dev/null || true
+                  fi
+                done
+                for binitem in "$REAL_SYSROOT/bin/"*; do
+                  [ -e "$binitem" ] || continue
+                  bname=${binitem##*/}
+                  [ "$bname" = "lean" ] && continue
+                  ln -s "$binitem" "$TMP_OV/bin/$bname" 2>/dev/null || true
+                done
+                ln -s "$LEANLAWBAR_OVERLAY_DIR/lean" "$TMP_OV/bin/lean" 2>/dev/null || true
+                rm -rf "$OVERLAY_DIR" 2>/dev/null || true
+                mv "$TMP_OV" "$OVERLAY_DIR" 2>/dev/null || rm -rf "$TMP_OV"
+              fi
+              if [ -x "$OVERLAY_DIR/bin/lean" ]; then
+                export LAKE_OVERRIDE_LEAN=1
+                export LEAN_SYSROOT="$OVERLAY_DIR"
+                export LEANLAWBAR_REAL_SYSROOT="$REAL_SYSROOT"
+                export LEANLAWBAR_REAL_LEAN="$REAL_SYSROOT/bin/lean"
+              fi
+            fi
+          fi
+          if [ "${LEANLAWBAR_EXPORT_SELF_PID:-0}" = "1" ]; then
+            export LEANLAWBAR_LAKE_SHIM_PID="$$"
+          fi
+          unset LEANLAWBAR_CHECK_LAKE_PID LEANLAWBAR_EXPORT_SELF_PID LEANLAWBAR_OVERLAY_SETUP LEANLAWBAR_OVERLAY_DIR
+          if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
+            /usr/sbin/taskpolicy -b -c background -d throttle /usr/bin/nice -n 20 "$real_cmd" "$@" &
+          else
+            "$real_cmd" "$@" &
+          fi
+          inner_child=$!
+          wait "$inner_child"
+          rc=$?
+          inner_child=""
+          exit "$rc"
+        """
+
     public static func lakeShimScript(shimsDirPath: String) -> String {
         """
         #!/bin/sh
@@ -44,102 +127,51 @@ public enum HostBuildShims {
         [ "$MAX_SLOTS" -lt 1 ] && MAX_SLOTS=1
         [ "$MAX_SLOTS" -gt 4 ] && MAX_SLOTS=4
 
-        acquired=""
         child_pid=""
+        acquire_marker="$LOCK_BASE/.acq.$$"
+        rm -f "$acquire_marker" 2>/dev/null || true
         cleanup() {
           if [ -n "$child_pid" ]; then
             pkill -TERM -P "$child_pid" 2>/dev/null || true
             kill -TERM "$child_pid" 2>/dev/null || true
+            wait "$child_pid" 2>/dev/null || true
+            child_pid=""
           fi
-          if [ -n "$acquired" ]; then
-            rm -rf "$acquired" 2>/dev/null || true
-            acquired=""
-          fi
+          rm -f "$acquire_marker" 2>/dev/null || true
         }
         trap 'cleanup; exit 143' INT TERM HUP
-        trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
+        trap 'rm -f "$acquire_marker" 2>/dev/null || true' EXIT
 
+        unset LEANLAWBAR_CHECK_LAKE_PID LEANLAWBAR_EXPORT_SELF_PID LEANLAWBAR_OVERLAY_SETUP LEANLAWBAR_OVERLAY_DIR
+        export LEANLAWBAR_LAKE_SHIM_PID="$$"
+        if [ -x "$SHIM_DIR/lean" ]; then
+          export LEANLAWBAR_OVERLAY_SETUP=1
+          export LEANLAWBAR_OVERLAY_DIR="$SHIM_DIR"
+        fi
         announced_wait=0
-        while [ -z "$acquired" ]; do
+        while true; do
           i=0
           while [ "$i" -lt "$MAX_SLOTS" ]; do
-            slot="$LOCK_BASE/slot-$i"
-            if mkdir "$slot" 2>/dev/null; then
-              echo "$$" > "$slot/pid"
-              acquired="$slot"
-              break
-            fi
-            if [ -f "$slot/pid" ]; then
-              owner_pid=$(cat "$slot/pid" 2>/dev/null)
-              if [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
-                rm -rf "$slot" 2>/dev/null || true
-                if mkdir "$slot" 2>/dev/null; then
-                  echo "$$" > "$slot/pid"
-                  acquired="$slot"
-                  break
-                fi
-              fi
+            slot_file="$LOCK_BASE/slot-$i.lock"
+            /usr/bin/lockf -k -s -t 0 "$slot_file" /bin/sh -c '
+        \(lockedExecInnerScript)
+            ' sh "$acquire_marker" "$slot_file.pid" "$REAL_LAKE" "$announced_wait" "$@" &
+            child_pid=$!
+            wait "$child_pid"
+            rc=$?
+            child_pid=""
+            if [ -e "$acquire_marker" ]; then
+              rm -f "$acquire_marker" 2>/dev/null || true
+              exit "$rc"
             fi
             i=$((i + 1))
           done
-          if [ -z "$acquired" ]; then
-            if [ "$announced_wait" -eq 0 ]; then
-              echo "[LeanLawBar] Waiting for lake build slot ($MAX_SLOTS max)..." >&2
-              announced_wait=1
-            fi
-            sleep 1
+          if [ "$announced_wait" -eq 0 ]; then
+            echo "[LeanLawBar] Waiting for lake build slot ($MAX_SLOTS max)..." >&2
+            announced_wait=1
           fi
+          sleep 1
         done
-        if [ "$announced_wait" -eq 1 ]; then
-          echo "[LeanLawBar] Acquired lake build slot" >&2
-        fi
-
-        if [ -x "$SHIM_DIR/lean" ]; then
-          REAL_SYSROOT=$(env -u LAKE_OVERRIDE_LEAN -u LEAN_SYSROOT "$REAL_LAKE" env /bin/sh -c 'printf %s "$LEAN_SYSROOT"' 2>/dev/null || true)
-          if [ -n "$REAL_SYSROOT" ] && [ -x "$REAL_SYSROOT/bin/lean" ]; then
-            SYSROOT_KEY=$(printf '%s' "$REAL_SYSROOT" | tr '/: ' '___')
-            OVERLAY_DIR="$SHIM_DIR/sysroots/$SYSROOT_KEY"
-            CUR_LINK=$(readlink "$OVERLAY_DIR/bin/lean" 2>/dev/null || true)
-            if [ "$CUR_LINK" != "$SHIM_DIR/lean" ]; then
-              mkdir -p "$SHIM_DIR/sysroots" 2>/dev/null || true
-              TMP_OV="$SHIM_DIR/sysroots/.tmp.$$"
-              rm -rf "$TMP_OV" 2>/dev/null || true
-              mkdir -p "$TMP_OV/bin" 2>/dev/null || true
-              for item in lib include share src; do
-                if [ -e "$REAL_SYSROOT/$item" ]; then
-                  ln -s "$REAL_SYSROOT/$item" "$TMP_OV/$item" 2>/dev/null || true
-                fi
-              done
-              for binitem in "$REAL_SYSROOT/bin/"*; do
-                [ -e "$binitem" ] || continue
-                bname=${binitem##*/}
-                [ "$bname" = "lean" ] && continue
-                ln -s "$binitem" "$TMP_OV/bin/$bname" 2>/dev/null || true
-              done
-              ln -s "$SHIM_DIR/lean" "$TMP_OV/bin/lean" 2>/dev/null || true
-              rm -rf "$OVERLAY_DIR" 2>/dev/null || true
-              mv "$TMP_OV" "$OVERLAY_DIR" 2>/dev/null || rm -rf "$TMP_OV"
-            fi
-            if [ -x "$OVERLAY_DIR/bin/lean" ]; then
-              export LAKE_OVERRIDE_LEAN=1
-              export LEAN_SYSROOT="$OVERLAY_DIR"
-              export LEANLAWBAR_REAL_SYSROOT="$REAL_SYSROOT"
-              export LEANLAWBAR_REAL_LEAN="$REAL_SYSROOT/bin/lean"
-            fi
-          fi
-        fi
-
-        export LEANLAWBAR_LAKE_SHIM_PID="$$"
-        if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
-          /usr/sbin/taskpolicy -b -c background -d throttle /usr/bin/nice -n 20 "$REAL_LAKE" "$@" &
-        else
-          "$REAL_LAKE" "$@" &
-        fi
-        child_pid=$!
-        wait "$child_pid"
-        rc=$?
-        child_pid=""
-        exit "$rc"
         """
     }
 
@@ -214,20 +246,24 @@ public enum HostBuildShims {
         [ "$LEAN_THREADS" -lt 1 ] && LEAN_THREADS=1
         [ "$LEAN_THREADS" -gt 4 ] && LEAN_THREADS=4
 
-        acquired=""
+        if [ "$HAS_THREADS" -eq 0 ]; then
+          set -- -j "$LEAN_THREADS" "$@"
+        fi
+
         child_pid=""
+        acquire_marker="$LOCK_BASE/.acq.$$"
+        rm -f "$acquire_marker" 2>/dev/null || true
         cleanup() {
           if [ -n "$child_pid" ]; then
             pkill -TERM -P "$child_pid" 2>/dev/null || true
             kill -TERM "$child_pid" 2>/dev/null || true
+            wait "$child_pid" 2>/dev/null || true
+            child_pid=""
           fi
-          if [ -n "$acquired" ]; then
-            rm -rf "$acquired" 2>/dev/null || true
-            acquired=""
-          fi
+          rm -f "$acquire_marker" 2>/dev/null || true
         }
         trap 'cleanup; exit 143' INT TERM HUP
-        trap '[ -n "$acquired" ] && rm -rf "$acquired" 2>/dev/null || true' EXIT
+        trap 'rm -f "$acquire_marker" 2>/dev/null || true' EXIT
 
         ORIG_PPID="${PPID:-}"
         if [ -z "$ORIG_PPID" ]; then
@@ -253,56 +289,39 @@ public enum HostBuildShims {
           return 1
         }
 
-        while [ -z "$acquired" ]; do
+        unset LEANLAWBAR_CHECK_LAKE_PID LEANLAWBAR_OVERLAY_SETUP LEANLAWBAR_OVERLAY_DIR
+        if [ -n "$LAKE_SHIM_PID" ]; then
+          export LEANLAWBAR_CHECK_LAKE_PID="$LAKE_SHIM_PID"
+        fi
+        export LEANLAWBAR_EXPORT_SELF_PID=1
+
+        while true; do
           if parent_gone; then
+            cleanup
             exit 143
           fi
           i=0
           while [ "$i" -lt "$MAX_PROCS" ]; do
-            slot="$LOCK_BASE/slot-$i"
-            if mkdir "$slot" 2>/dev/null; then
-              echo "$$" > "$slot/pid"
-              acquired="$slot"
-              break
-            fi
-            if [ -f "$slot/pid" ]; then
-              owner_pid=$(cat "$slot/pid" 2>/dev/null)
-              if [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
-                rm -rf "$slot" 2>/dev/null || true
-                if mkdir "$slot" 2>/dev/null; then
-                  echo "$$" > "$slot/pid"
-                  acquired="$slot"
-                  break
-                fi
-              fi
+            slot_file="$LOCK_BASE/slot-$i.lock"
+            /usr/bin/lockf -k -s -t 0 "$slot_file" /bin/sh -c '
+        \(lockedExecInnerScript)
+            ' sh "$acquire_marker" "$slot_file.pid" "$REAL_LEAN" "0" "$@" &
+            child_pid=$!
+            wait "$child_pid"
+            rc=$?
+            child_pid=""
+            if [ -e "$acquire_marker" ]; then
+              rm -f "$acquire_marker" 2>/dev/null || true
+              exit "$rc"
             fi
             i=$((i + 1))
           done
-          if [ -z "$acquired" ]; then
-            /bin/sleep 0.25 2>/dev/null || sleep 1
+          if parent_gone; then
+            cleanup
+            exit 143
           fi
+          /bin/sleep 0.25 2>/dev/null || sleep 1
         done
-
-        if parent_gone; then
-          cleanup
-          exit 143
-        fi
-
-        if [ "$HAS_THREADS" -eq 0 ]; then
-          set -- -j "$LEAN_THREADS" "$@"
-        fi
-
-        export LEANLAWBAR_LAKE_SHIM_PID="$$"
-        if [ -x /usr/sbin/taskpolicy ] && [ -x /usr/bin/nice ]; then
-          /usr/sbin/taskpolicy -b -c background -d throttle /usr/bin/nice -n 20 "$REAL_LEAN" "$@" &
-        else
-          "$REAL_LEAN" "$@" &
-        fi
-        child_pid=$!
-        wait "$child_pid"
-        rc=$?
-        child_pid=""
-        exit "$rc"
         """
     }
 
