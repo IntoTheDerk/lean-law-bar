@@ -227,4 +227,24 @@ final class PromptStoreTests: XCTestCase {
         XCTAssertTrue(rendered.contains("NEVER edit `.github/workflows/`"))
         XCTAssertTrue(rendered.contains("do NOT edit files or post a duplicate no-op maintenance comment"))
     }
+
+    func testFindingFixPromptWithoutDraftPRClarifiesReporterClaimWindowAndSkipsGate3() {
+        let cfg = AppConfig.default()
+        let assignment = WorkAssignment(
+            kind: .findingFix,
+            blockID: "oaspay-8-2",
+            blockTitle: "Fix OASPAY-8-2: OASPAY-8-2 omits the French same-day age-65 trigger",
+            reason: "Gate 4 confirmed finding — claim & prepare fix PR",
+            branchName: "fix/oaspay-8-2-gh-949-codex",
+            prNumber: nil,
+            findingIssueNumber: 949,
+            findingIssueURL: "https://github.com/richardsondx/lean-canadian-law/issues/949"
+        )
+
+        let rendered = PromptBuilder.buildPrompt(for: assignment, provider: .codex, config: cfg)
+        XCTAssertTrue(rendered.contains("GATE 4 FIX IMPLEMENTATION (NO EXISTING DRAFT PR YET)"))
+        XCTAssertTrue(rendered.contains("gh api user --jq .login"))
+        XCTAssertTrue(rendered.contains("do NOT re-run Gate 3 determination"))
+        XCTAssertFalse(rendered.contains("EXISTING DRAFT PR PROMOTION"))
+    }
 }

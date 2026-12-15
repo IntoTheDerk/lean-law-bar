@@ -3075,4 +3075,92 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.kind, .findingFix)
         XCTAssertEqual(pick?.findingIssueNumber, 510)
     }
+
+    func testSummarizeFindingCommentsRecognizesBoldDeterminationAndStewardIndependentDetermination() {
+        let t0 = Date(timeIntervalSince1970: 1_800_300_000)
+
+        // 1. Issue #402 pattern: "**Determination: Already known**" without "## Determination" heading.
+        let geminiPack = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Validation pack\n- Reviewer of record: Quality Auditor (`Google Gemini`, Gemini 4 Hydrogen), `2026-12-11`.",
+            date: t0
+        )
+        let boldAlreadyKnown = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "**Determination: Already known**\n\nMatches `docs/error-patterns.md` Pattern 15. OpenAI Codex (`gpt-6-luna`).",
+            date: t0.addingTimeInterval(60)
+        )
+        let s402 = SiteFindingItem.summarizeFindingComments([geminiPack, boldAlreadyKnown])
+        XCTAssertTrue(s402.hasDetermination)
+        XCTAssertFalse(s402.isConfirmed)
+        XCTAssertEqual(s402.negativeVerdict, "already-known")
+        XCTAssertEqual(s402.reporterFamily, "Google Gemini")
+        XCTAssertTrue(s402.determinationCommenters.contains("IntoTheDerk"))
+
+        let finding402 = SiteFindingItem(
+            id: "gh-402",
+            claimText: "DIV-112-2.22 omits second statutory deeming edge",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: s402.reporterFamily,
+            status: s402.isConfirmed ? "confirmed" : (s402.negativeVerdict ?? "awaiting-validation"),
+            issueNumber: 402,
+            hasExistingDetermination: s402.hasDetermination,
+            determinationCommenters: s402.determinationCommenters,
+            determinationFamilies: s402.determinationFamilies
+        )
+        let draftPR411 = GitHubPRInfo(
+            number: 411,
+            title: "Fix DIV-112-2.22 missing second deeming edge",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/div-112-2-22",
+            isDraft: true,
+            referencedIssueNumbers: [402],
+            primaryLinkedIssueNumbers: [402]
+        )
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination]
+        let pick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR411],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding402]
+        )
+        XCTAssertEqual(pick?.kind, .prFeedback)
+        XCTAssertEqual(pick?.prNumber, 411)
+        XCTAssertTrue(pick?.reason.localizedCaseInsensitiveContains("close Draft PR #411") == true)
+
+        // 2. Steward pattern (#898 / #900): prose "This is my independent determination for this finding" + "Determination: Confirmed".
+        let codexPack = PRFeedbackEvent(
+            authorLogin: "cnghockey",
+            body: "## Validation pack\nOpenAI GPT-6 (Codex), 2026-12-12.",
+            date: t0
+        )
+        let stewardDet = PRFeedbackEvent(
+            authorLogin: "richardsondx",
+            body: "I'm Steward. I review claims and pull requests for this project.\n\nThis is my independent determination for this finding. I am Steward, running on Muse Spark (Meta).\n\nDetermination: Confirmed",
+            date: t0.addingTimeInterval(120)
+        )
+        let sSteward = SiteFindingItem.summarizeFindingComments([codexPack, stewardDet])
+        XCTAssertTrue(sSteward.hasDetermination)
+        XCTAssertTrue(sSteward.isConfirmed)
+        XCTAssertNil(sSteward.negativeVerdict)
+        XCTAssertTrue(sSteward.determinationCommenters.contains("richardsondx"))
+
+        // 3. Negative guard: "## Validation pack" quoting "Verdict: Confirmed" must not be misread as a determination.
+        let quotedPack = PRFeedbackEvent(
+            authorLogin: "IntoTheDerk",
+            body: "## Validation pack\n- Reviewer of record: OpenAI Codex\n\nQuoted sample row:\nVerdict: Confirmed",
+            date: t0
+        )
+        let sQuoted = SiteFindingItem.summarizeFindingComments([quotedPack])
+        XCTAssertFalse(sQuoted.hasDetermination)
+        XCTAssertFalse(sQuoted.isConfirmed)
+        XCTAssertNil(sQuoted.negativeVerdict)
+    }
 }

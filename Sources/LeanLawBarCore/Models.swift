@@ -870,17 +870,27 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
             ) != nil
     }
 
+    private static func isValidationPackComment(_ body: String) -> Bool {
+        body.range(of: #"(?i)##[^\n]*validation\s+pack"#, options: .regularExpression) != nil
+            || body.localizedCaseInsensitiveContains("## validation pack")
+    }
+
     private static func isDeterminationComment(_ body: String) -> Bool {
         let lower = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.hasPrefix("linked draft fix pr") {
+        if lower.hasPrefix("linked draft fix pr") || isValidationPackComment(body) {
             return false
         }
         return body.range(of: #"(?i)##[^\n]*determination"#, options: .regularExpression) != nil
             || body.range(of: #"(?i)##[^\n]*gate\s*3"#, options: .regularExpression) != nil
             || lower.contains("## gate 3")
             || body.range(of: #"(?i)\bindependent\s+(?:gate\s*3\s+)?(?:reproducer|determiner|reviewer)\b"#, options: .regularExpression) != nil
+            || body.range(of: #"(?i)\bindependent\s+determination\s+for\s+this\s+finding\b"#, options: .regularExpression) != nil
             || body.range(of: #"(?i)(?<!awaiting\s)gate\s*3\s+independent\s+determin"#, options: .regularExpression) != nil
             || body.range(of: #"(?i)\bgate\s*3\s+(?:independent\s+)?determination(?:\s+posted)?\s*:"#, options: .regularExpression) != nil
+            || body.range(
+                of: #"(?im)^\s*(?:#{1,4}\s+|[-*]\s+)?(?:\*\*|__|`)?(?:(?:gate\s*3\s+)?(?:independent\s+)?determination(?:\s*\(gate\s*3\))?(?:\s+posted)?|verdict)(?:\s|\*\*|__|`)?[:—–\-]+(?:\s|\*\*|__|`)*(partially\s+confirmed|confirmed|not\s+reproduced|already\s+known|out\s+of\s+scope)\b"#,
+                options: .regularExpression
+            ) != nil
     }
 
     private static func firstCaptureGroup(pattern: String, in text: String) -> String? {
@@ -947,9 +957,7 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
 
         for comment in comments {
             let body = comment.body
-            let isValidationPack = body.range(of: #"(?i)##[^\n]*validation\s+pack"#, options: .regularExpression) != nil
-                || body.localizedCaseInsensitiveContains("## validation pack")
-            if isValidationPack, reporterFamily == nil {
+            if isValidationPackComment(body), reporterFamily == nil {
                 reporterFamily = detectReporterFamily(in: body)
             }
 

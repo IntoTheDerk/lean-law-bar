@@ -38,6 +38,19 @@ public enum PromptBuilder {
             5. Push any updates to `origin \(assignment.branchName)`, update PR #\(prNum)'s body (`gh pr edit \(prNum) -R \(assignment.targetRepoSlug)`) to remove "awaiting independent determination" and cite the Gate 3 confirmation, and **mark the PR ready for review with `gh pr ready \(prNum) -R \(assignment.targetRepoSlug)`**.
             6. Do NOT open a duplicate PR or a separate `Claim:` issue when Draft PR #\(prNum) already implements the fix cleanly.
             """
+        } else if assignment.kind == .findingFix {
+            let findingRef = assignment.findingIssueNumber.map { "#\($0)" } ?? "the linked finding"
+            let issueTarget = assignment.findingIssueNumber.map(String.init) ?? "<finding_number>"
+            rendered += """
+
+
+            GATE 4 FIX IMPLEMENTATION (NO EXISTING DRAFT PR YET):
+            1. Finding \(findingRef) is already **Gate 3 Confirmed** — do NOT re-run Gate 3 determination or abort because your model family matches the reporter's family (the reporter is permitted and prioritized to implement the Gate 4 fix).
+            2. Inspect Finding \(findingRef) (`gh issue view \(issueTarget) -R \(assignment.targetRepoSlug) --json author,comments,state`) and compare your authenticated GitHub login (`gh api user --jq .login`) with `issue.author.login`:
+               - If they match, YOU are the reporter and own the 7-day first-claim window — proceed with implementing the fix.
+               - Only defer for the 7-day window if a DIFFERENT GitHub user authored Finding \(findingRef) and fewer than 7 days have passed since confirmation.
+            3. Check open issues/PRs first to confirm no open fix PR or active `Claim:` already covers \(findingRef). If cleared, follow `docs/finding-protocol.md` Gate 4: open `Claim: <fix-id>` if required, add a concise non-duplicate entry in `docs/error-patterns.md` if the pattern is not already recorded, implement the fix + regenerate outputs, run an isolated blind second reading on the fix diff + all required checks (`python3 tools/check_design_rules.py`, `python3 tools/check_counts.py`, `python3 tools/check_golden.py --committed-only`, block script, and `lake build` on touched Lean modules), and open the fix PR cleanly (never mixing fixes into a verdict PR).
+            """
         } else if assignment.kind == .prFeedback,
                   let prNum = assignment.prNumber, prNum > 0,
                   assignment.reason.localizedCaseInsensitiveContains("close Draft PR") {
