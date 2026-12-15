@@ -2978,4 +2978,101 @@ final class BlockSelectorTests: XCTestCase {
         XCTAssertEqual(pick?.kind, .findingFix)
         XCTAssertEqual(pick?.findingIssueNumber, 510)
     }
+
+    func testConfirmedFindingSkippedWhenMergedFixPRLinksIssueViaBodyMarkdownLink() {
+        let body198 = "## Finding\n\nRelated to [#190](https://github.com/richardsondx/lean-canadian-law/issues/190), orthogonal to #999."
+        XCTAssertEqual(
+            GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                title: "Classify negated exceed phrases as caps in tools/comparators.py",
+                headRefName: "fix/comparators-negated-exceed-caps",
+                body: body198
+            ),
+            [190]
+        )
+
+        let body203 = "## Finding\n\nFix for [Finding #202](https://github.com/richardsondx/lean-canadian-law/issues/202)."
+        XCTAssertEqual(
+            GitHubPRInfo.extractPrimaryLinkedIssueNumbers(
+                title: "Fix DIV-112-2.4 actor, conditions, and s. 138(6) override edge",
+                headRefName: "fix/div-ita-112-2-4",
+                body: body203
+            ),
+            [202]
+        )
+
+        var cfg = AppConfig.default()
+        cfg.masterEnabled = false
+        cfg.enabledWorkModes = [.findingDetermination]
+
+        let finding190 = SiteFindingItem(
+            id: "tools-comparators.py",
+            claimText: "Negated exceed phrases misclassified",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "anthropic",
+            status: "confirmed",
+            issueNumber: 190,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["openai"]
+        )
+        let finding202 = SiteFindingItem(
+            id: "DIV-112-2",
+            claimText: "s. 112(2.4) actor/edge mismatch",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "anthropic",
+            status: "confirmed",
+            issueNumber: 202,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["openai"]
+        )
+        let finding510 = SiteFindingItem(
+            id: "ITA-37-1-a",
+            claimText: "Paragraph 37(1)(a) condition mismatch",
+            repoFullName: "richardsondx/lean-canadian-law",
+            jurisdiction: "Federal",
+            reporterGithub: "IntoTheDerk",
+            reporterFamily: "anthropic",
+            status: "confirmed",
+            issueNumber: 510,
+            hasExistingDetermination: true,
+            determinationCommenters: ["IntoTheDerk"],
+            determinationFamilies: ["openai"]
+        )
+
+        let merged198 = CompletedPRInfo(
+            number: 198,
+            title: "Classify negated exceed phrases as caps in tools/comparators.py",
+            headRefName: "fix/comparators-negated-exceed-caps",
+            body: body198,
+            mergedAt: Date(),
+            url: "https://github.com/richardsondx/lean-canadian-law/pull/198"
+        )
+        let merged203 = CompletedPRInfo(
+            number: 203,
+            title: "Fix DIV-112-2.4 actor, conditions, and s. 138(6) override edge",
+            headRefName: "fix/div-ita-112-2-4",
+            body: body203,
+            mergedAt: Date(),
+            url: "https://github.com/richardsondx/lean-canadian-law/pull/203"
+        )
+
+        let pick = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: [finding190, finding202, finding510],
+            myMergedPRs: [merged198, merged203]
+        )
+        XCTAssertEqual(pick?.kind, .findingFix)
+        XCTAssertEqual(pick?.findingIssueNumber, 510)
+    }
 }

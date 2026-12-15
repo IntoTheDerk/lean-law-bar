@@ -2413,13 +2413,13 @@ public struct GitHubPRInfo: Codable, Equatable, Identifiable, Sendable {
         }
 
         let leadText = "\(title)\n\(leadBody)"
-        let leadPattern = #"(?i)\b(?:closes?|fixes?|resolves?|related\s+to|for\s+finding|finding)\s*#(\d+)"#
+        let leadPattern = #"(?i)\b(?:closes?|fixes?|resolves?|related\s+to|fix\s+for|for\s+finding|finding)\s*(?:\[\s*)?(?:finding\s+|issue\s+)?#(\d+)"#
         var result = captureNumbers(matching: leadPattern, in: leadText)
         if result.isEmpty {
             result = captureNumbers(matching: #"(?i)\bfinding-(\d+)"#, in: headRefName)
         }
         if result.isEmpty {
-            result = captureNumbers(matching: #"(?i)\b(?:closes?|fixes?|resolves?)\s*#(\d+)"#, in: body)
+            result = captureNumbers(matching: #"(?i)\b(?:closes?|fixes?|resolves?)\s*(?:\[\s*)?(?:finding\s+|issue\s+)?#(\d+)"#, in: body)
         }
         return result.sorted()
     }
@@ -2723,10 +2723,15 @@ public struct CompletedPRInfo: Codable, Equatable, Identifiable, Sendable {
     public var number: Int
     public var title: String
     public var headRefName: String
+    public var body: String
     public var mergedAt: Date?
     public var url: String
 
     public var id: Int { number }
+
+    private enum CodingKeys: String, CodingKey {
+        case number, title, headRefName, body, mergedAt, url
+    }
 
     public var kindLabel: String {
         let combined = "\(title) \(headRefName)".lowercased()
@@ -2746,14 +2751,26 @@ public struct CompletedPRInfo: Codable, Equatable, Identifiable, Sendable {
         number: Int,
         title: String,
         headRefName: String = "",
+        body: String = "",
         mergedAt: Date? = nil,
         url: String = ""
     ) {
         self.number = number
         self.title = title
         self.headRefName = headRefName
+        self.body = body
         self.mergedAt = mergedAt
         self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        number = try c.decode(Int.self, forKey: .number)
+        title = try c.decode(String.self, forKey: .title)
+        headRefName = try c.decodeIfPresent(String.self, forKey: .headRefName) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        mergedAt = try c.decodeIfPresent(Date.self, forKey: .mergedAt)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
     }
 }
 

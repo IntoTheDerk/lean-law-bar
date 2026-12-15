@@ -50,6 +50,7 @@ enum GitHubClient {
         let number: Int
         let title: String
         let headRefName: String?
+        let body: String?
         let mergedAt: String?
         let url: String?
     }
@@ -210,10 +211,10 @@ enum GitHubClient {
             let res = await ShellHelper.run(
                 executable: "gh",
                 arguments: [
-                    "pr", "list", "-R", repoSlug, "--author", login, "--state", "merged", "--limit", "100",
-                    "--json", "number,title,headRefName,mergedAt,url"
+                    "pr", "list", "-R", repoSlug, "--author", login, "--state", "merged", "--limit", "500",
+                    "--json", "number,title,headRefName,body,mergedAt,url"
                 ],
-                timeoutSeconds: 15
+                timeoutSeconds: 25
             )
             guard res.succeeded,
                   let data = res.stdout.data(using: .utf8),
@@ -225,6 +226,7 @@ enum GitHubClient {
                     number: item.number,
                     title: item.title,
                     headRefName: item.headRefName ?? "",
+                    body: item.body ?? "",
                     mergedAt: UsageTelemetry.parseISO8601(item.mergedAt),
                     url: item.url ?? ""
                 )

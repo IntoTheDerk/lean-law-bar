@@ -982,7 +982,7 @@ public enum BlockSelector {
                 || titleLower.hasPrefix("fix ")
                 || titleLower.hasPrefix("fix:")
             guard isFix else { return false }
-            if GitHubPRInfo.extractPrimaryLinkedIssueNumbers(title: pr.title, headRefName: pr.headRefName, body: "").contains(issueNum) {
+            if GitHubPRInfo.extractPrimaryLinkedIssueNumbers(title: pr.title, headRefName: pr.headRefName, body: pr.body).contains(issueNum) {
                 return true
             }
             return headLower.range(of: refPattern, options: .regularExpression) != nil
