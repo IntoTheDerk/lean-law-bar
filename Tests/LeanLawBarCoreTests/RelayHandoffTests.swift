@@ -326,4 +326,32 @@ final class RelayHandoffTests: XCTestCase {
         XCTAssertFalse(prune.contains(startedDuringWarmup))
         XCTAssertTrue(prune.contains(trulyStale))
     }
+
+    func testShouldFastForwardBranchToBaseOnlyWhenCleanBehindAndZeroAhead() {
+        XCTAssertTrue(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "535\t0", isWorktreeClean: true))
+        XCTAssertTrue(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "1 0\n", isWorktreeClean: true))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "0\t0", isWorktreeClean: true))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "12\t1", isWorktreeClean: true))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "0\t3", isWorktreeClean: true))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "535\t0", isWorktreeClean: false))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "", isWorktreeClean: true))
+        XCTAssertFalse(RelayHandoff.shouldFastForwardBranchToBase(leftRightCountOutput: "bad", isWorktreeClean: true))
+    }
+
+    func testRequiredSourceCommitSyncDetectsPinDriftAndDirtyTree() {
+        let pin = "855cdfc65207a6906c414e09a77d7f93267c5356"
+        let old = "37bd482b1bbcff2da542853f6b14c7cf5b6f836f"
+        XCTAssertNil(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: pin, currentHead: pin, isDirty: false))
+        XCTAssertNil(RelayHandoff.requiredSourceCommitSync(
+            pinnedCommitText: "  \(pin.uppercased())\n",
+            currentHead: pin,
+            isDirty: false
+        ))
+        XCTAssertEqual(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: pin, currentHead: old, isDirty: false), pin)
+        XCTAssertEqual(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: pin, currentHead: pin, isDirty: true), pin)
+        XCTAssertEqual(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: pin, currentHead: nil, isDirty: false), pin)
+        XCTAssertNil(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: "", currentHead: old, isDirty: false))
+        XCTAssertNil(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: "not-a-sha", currentHead: old, isDirty: false))
+        XCTAssertNil(RelayHandoff.requiredSourceCommitSync(pinnedCommitText: "855cdfc6", currentHead: old, isDirty: false))
+    }
 }

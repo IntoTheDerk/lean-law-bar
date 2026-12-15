@@ -366,6 +366,32 @@ enum AgentRunner {
             URL(fileURLWithPath: effectiveRepoDir, isDirectory: true).appendingPathComponent("docs/drafts", isDirectory: true)
         ]
 
+        let mainAnchor = await resolveMainBaseRef(inRepoDirectory: effectiveRepoDir)
+        let baseRef: String
+        if (assignment.kind == .prFeedback || assignment.kind == .findingFix),
+           let headRef = assignment.existingHeadRef,
+           !headRef.isEmpty {
+            let originRef = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "origin/\(headRef)"],
+                timeoutSeconds: 5
+            )
+            if originRef.succeeded {
+                baseRef = "origin/\(headRef)"
+            } else {
+                let upstreamRef = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "upstream/\(headRef)"],
+                    timeoutSeconds: 5
+                )
+                baseRef = upstreamRef.succeeded ? "upstream/\(headRef)" : mainAnchor
+            }
+        } else if let adopted = adoptedCandidate {
+            baseRef = adopted.refName
+        } else {
+            baseRef = mainAnchor
+        }
+
         let safeBranch = assignment.branchName.replacingOccurrences(of: "/", with: "-")
 
         // If another idle worktree already owns this exact branch (e.g., interrupted run for pickup), reuse it
@@ -394,6 +420,9 @@ enum AgentRunner {
                     ? worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
                     : nil
             )
+            if adoptedCandidate == nil {
+                await fastForwardCleanWorktreeIfNeeded(worktreePath: reusablePath, toBaseRef: baseRef)
+            }
             let copiedDrafts = syncMatchingDrafts(
                 forBlockID: assignment.blockID,
                 fromDirectories: draftSourceDirs,
@@ -460,6 +489,9 @@ enum AgentRunner {
                         ? worktreesDirectory.appendingPathComponent(".lake-seed", isDirectory: true)
                         : nil
                 )
+                if adoptedCandidate == nil {
+                    await fastForwardCleanWorktreeIfNeeded(worktreePath: worktreeURL.path, toBaseRef: baseRef)
+                }
                 let copiedDrafts = syncMatchingDrafts(
                     forBlockID: assignment.blockID,
                     fromDirectories: draftSourceDirs,
@@ -500,32 +532,6 @@ enum AgentRunner {
             )
         }
 
-        let mainAnchor = await resolveMainBaseRef(inRepoDirectory: effectiveRepoDir)
-        let baseRef: String
-        if (assignment.kind == .prFeedback || assignment.kind == .findingFix),
-           let headRef = assignment.existingHeadRef,
-           !headRef.isEmpty {
-            let originRef = await ShellHelper.run(
-                executable: "git",
-                arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "origin/\(headRef)"],
-                timeoutSeconds: 5
-            )
-            if originRef.succeeded {
-                baseRef = "origin/\(headRef)"
-            } else {
-                let upstreamRef = await ShellHelper.run(
-                    executable: "git",
-                    arguments: ["-C", effectiveRepoDir, "rev-parse", "--verify", "upstream/\(headRef)"],
-                    timeoutSeconds: 5
-                )
-                baseRef = upstreamRef.succeeded ? "upstream/\(headRef)" : "HEAD"
-            }
-        } else if let adopted = adoptedCandidate {
-            baseRef = adopted.refName
-        } else {
-            baseRef = mainAnchor
-        }
-
         let branchExists = await ShellHelper.run(
             executable: "git",
             arguments: ["-C", effectiveRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/\(effectiveBranchName)"],
@@ -549,6 +555,23 @@ enum AgentRunner {
                 if moveRes.succeeded {
                     resumedFromAdopted = true
                 }
+            }
+        } else if branchExists.succeeded {
+            let revRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", effectiveRepoDir, "rev-list", "--left-right", "--count", "\(baseRef)...refs/heads/\(effectiveBranchName)"],
+                timeoutSeconds: 10
+            )
+            if revRes.succeeded,
+               RelayHandoff.shouldFastForwardBranchToBase(
+                   leftRightCountOutput: revRes.stdout,
+                   isWorktreeClean: true
+               ) {
+                _ = await ShellHelper.run(
+                    executable: "git",
+                    arguments: ["-C", effectiveRepoDir, "branch", "-f", effectiveBranchName, baseRef],
+                    timeoutSeconds: 10
+                )
             }
         }
 
@@ -831,6 +854,147 @@ enum AgentRunner {
             return "origin/main"
         }
         return "HEAD"
+    }
+
+    private static func fastForwardCleanWorktreeIfNeeded(
+        worktreePath: String,
+        toBaseRef baseRef: String
+    ) async {
+        let statusRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "status", "--porcelain"],
+            timeoutSeconds: 10
+        )
+        let isClean = statusRes.succeeded
+            && statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard isClean else { return }
+        let revRes = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "rev-list", "--left-right", "--count", "\(baseRef)...HEAD"],
+            timeoutSeconds: 10
+        )
+        guard revRes.succeeded,
+              RelayHandoff.shouldFastForwardBranchToBase(
+                  leftRightCountOutput: revRes.stdout,
+                  isWorktreeClean: true
+              ) else {
+            return
+        }
+        _ = await ShellHelper.run(
+            executable: "git",
+            arguments: ["-C", worktreePath, "merge", "--ff-only", baseRef],
+            timeoutSeconds: 20
+        )
+    }
+
+    private static func syncPinnedSourceDataIfNeeded(
+        repoDirectory: String,
+        repoLockKey: String,
+        activeWorktreePathsProvider: @escaping @Sendable () async -> Set<String>
+    ) async {
+        let fm = FileManager.default
+        let pinURL = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+            .appendingPathComponent("docs/source-commit.txt", isDirectory: false)
+        guard let pinText = try? String(contentsOf: pinURL, encoding: .utf8) else { return }
+
+        let destURL = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+            .appendingPathComponent("src-data/laws-lois-xml", isDirectory: true)
+        var currentHead: String?
+        var isDirty = false
+        if fm.fileExists(atPath: destURL.appendingPathComponent(".git").path) {
+            let headRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", destURL.path, "rev-parse", "HEAD"],
+                timeoutSeconds: 10
+            )
+            currentHead = headRes.succeeded ? headRes.stdout : nil
+            let statusRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", destURL.path, "status", "--porcelain"],
+                timeoutSeconds: 10
+            )
+            isDirty = !statusRes.succeeded
+                || !statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        guard let targetPin = RelayHandoff.requiredSourceCommitSync(
+            pinnedCommitText: pinText,
+            currentHead: currentHead,
+            isDirty: isDirty
+        ) else {
+            return
+        }
+
+        guard await activeWorktreePathsProvider().isEmpty else { return }
+
+        await RepoPreparationCoordinator.shared.acquire(repoKey: repoLockKey)
+        defer {
+            Task { await RepoPreparationCoordinator.shared.release(repoKey: repoLockKey) }
+        }
+
+        let liveActive = await activeWorktreePathsProvider()
+        let protected = await RepoPreparationCoordinator.shared.activeProtectedWorktrees()
+        guard liveActive.isEmpty && protected.isEmpty else { return }
+
+        var synced = false
+        if fm.fileExists(atPath: destURL.appendingPathComponent(".git").path) {
+            let normalizedHead = currentHead?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalizedHead != targetPin {
+                let fetchRes = await ShellHelper.run(
+                    executable: "git",
+                    arguments: [
+                        "-C", destURL.path,
+                        "fetch", "--depth", "1",
+                        "https://github.com/justicecanada/laws-lois-xml.git",
+                        targetPin
+                    ],
+                    timeoutSeconds: 300
+                )
+                guard fetchRes.succeeded else { return }
+            }
+            let checkoutRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", destURL.path, "checkout", "--force", "--detach", targetPin],
+                timeoutSeconds: 60
+            )
+            guard checkoutRes.succeeded else { return }
+            _ = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", destURL.path, "clean", "-fd"],
+                timeoutSeconds: 30
+            )
+            let verifyRes = await ShellHelper.run(
+                executable: "git",
+                arguments: ["-C", destURL.path, "rev-parse", "HEAD"],
+                timeoutSeconds: 10
+            )
+            synced = verifyRes.succeeded
+                && verifyRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetPin
+        } else if !fm.fileExists(atPath: destURL.path) {
+            let fetchScript = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+                .appendingPathComponent("tools/fetch-source.sh", isDirectory: false)
+            if fm.fileExists(atPath: fetchScript.path) {
+                let scriptRes = await ShellHelper.run(
+                    executable: "/bin/sh",
+                    arguments: ["tools/fetch-source.sh"],
+                    workingDirectory: repoDirectory,
+                    timeoutSeconds: 300
+                )
+                synced = scriptRes.succeeded
+            }
+        }
+
+        guard synced else { return }
+        let generateScript = URL(fileURLWithPath: repoDirectory, isDirectory: true)
+            .appendingPathComponent("tools/generate.py", isDirectory: false)
+        if fm.fileExists(atPath: generateScript.path) {
+            _ = await ShellHelper.run(
+                executable: "python3",
+                arguments: ["tools/generate.py", "parse"],
+                workingDirectory: repoDirectory,
+                timeoutSeconds: 300
+            )
+        }
     }
 
     private static func findMatchingBurnImport(
@@ -1893,6 +2057,11 @@ enum AgentRunner {
             let syncState = await syncMainAndReadCommitDate(
                 repoDirectory: repoDirectory,
                 repoLockKey: repoLockKey
+            )
+            await syncPinnedSourceDataIfNeeded(
+                repoDirectory: repoDirectory,
+                repoLockKey: repoLockKey,
+                activeWorktreePathsProvider: activeWorktreePathsProvider
             )
 
             // Keep main repo .lake cache + atomic .lake-seed warm so fresh worktrees skip cold rebuilds

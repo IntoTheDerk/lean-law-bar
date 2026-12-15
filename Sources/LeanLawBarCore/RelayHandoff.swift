@@ -459,6 +459,41 @@ public enum RelayHandoff {
         )
     }
 
+    /// Returns true only when a clean local branch has zero commits ahead of the base ref and at least one commit behind.
+    public static func shouldFastForwardBranchToBase(
+        leftRightCountOutput: String,
+        isWorktreeClean: Bool = true
+    ) -> Bool {
+        guard isWorktreeClean else { return false }
+        let parts = leftRightCountOutput
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+        guard parts.count == 2,
+              let behind = Int(parts[0]),
+              let ahead = Int(parts[1]) else {
+            return false
+        }
+        return behind > 0 && ahead == 0
+    }
+
+    /// Returns the target 40-char commit SHA when `src-data/laws-lois-xml` needs to be synced or cleaned against `docs/source-commit.txt`.
+    public static func requiredSourceCommitSync(
+        pinnedCommitText: String?,
+        currentHead: String?,
+        isDirty: Bool
+    ) -> String? {
+        guard let raw = pinnedCommitText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              raw.count == 40,
+              raw.allSatisfy(\.isHexDigit) else {
+            return nil
+        }
+        let head = currentHead?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if head == raw && !isDirty {
+            return nil
+        }
+        return raw
+    }
+
     private static func normalizedFamily(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
