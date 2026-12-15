@@ -481,4 +481,62 @@ final class HostBuildShimsTests: XCTestCase {
         let maxActive = Int((try? String(contentsOf: maxActiveFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? "0") ?? 0
         XCTAssertEqual(maxActive, 1, "Expected lockf serialization under 8-way contention")
     }
+
+    func testZshLoginShellShimKeepsShimsDirFirstEvenWhenUserZprofilePrependsElan() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("zsh-shim-test-\(UUID().uuidString)", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let elanBin = fakeHome.appendingPathComponent(".elan/bin", isDirectory: true)
+        let shimsDir = root.appendingPathComponent("Application Support/LeanLawBar/bin", isDirectory: true)
+        let zdotdir = shimsDir.appendingPathComponent("zdotdir", isDirectory: true)
+
+        try fm.createDirectory(at: elanBin, withIntermediateDirectories: true)
+        try fm.createDirectory(at: zdotdir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let elanLake = elanBin.appendingPathComponent("lake")
+        try "#!/bin/sh\necho elan-lake\n".write(to: elanLake, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: elanLake.path)
+
+        let shimLake = shimsDir.appendingPathComponent("lake")
+        try "#!/bin/sh\necho shim-lake\n".write(to: shimLake, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shimLake.path)
+
+        let userZprofile = """
+        export PATH="$HOME/.elan/bin:$PATH"
+        export LLB_TEST_USER_PROFILE_VAR="preserved"
+        """
+        try userZprofile.write(to: fakeHome.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+
+        for dotfile in HostBuildShims.zshStartupShimFiles {
+            let url = zdotdir.appendingPathComponent(dotfile, isDirectory: false)
+            let script = HostBuildShims.zshStartupShimScript(dotfileName: dotfile, shimsDirPath: shimsDir.path)
+            try script.write(to: url, atomically: true, encoding: .utf8)
+
+            let syntax = Process()
+            syntax.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            syntax.arguments = ["-n", url.path]
+            try syntax.run()
+            syntax.waitUntilExit()
+            XCTAssertEqual(syntax.terminationStatus, 0, "zsh syntax check failed for \(dotfile)")
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", #"printf "%s|%s" "$(command -v lake)" "${LLB_TEST_USER_PROFILE_VAR:-}""#]
+        proc.environment = [
+            "HOME": fakeHome.path,
+            "ZDOTDIR": zdotdir.path,
+            "LEANLAWBAR_ORIG_ZDOTDIR": fakeHome.path,
+            "PATH": "\(shimsDir.path):/usr/bin:/bin"
+        ]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        try proc.run()
+        proc.waitUntilExit()
+
+        let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(stdout, "\(shimsDir.path)/lake|preserved")
+    }
 }

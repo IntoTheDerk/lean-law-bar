@@ -325,6 +325,23 @@ public enum HostBuildShims {
         """
     }
 
+    public static let zshStartupShimFiles: [String] = [".zshenv", ".zprofile", ".zshrc", ".zlogin"]
+
+    public static func zshStartupShimScript(dotfileName: String, shimsDirPath: String) -> String {
+        """
+        # LeanLawBar login-shell shim: preserves user profile while keeping throttled lake/lean shims first in PATH
+        _llb_orig="${LEANLAWBAR_ORIG_ZDOTDIR:-$HOME}"
+        if [ -n "$_llb_orig" ] && [ "$_llb_orig" != "${ZDOTDIR:-}" ] && [ -r "$_llb_orig/\(dotfileName)" ]; then
+          . "$_llb_orig/\(dotfileName)"
+        fi
+        unset _llb_orig
+        case "${PATH:-}:" in
+          "\(shimsDirPath):"*) ;;
+          *) export PATH="\(shimsDirPath)${PATH:+:$PATH}" ;;
+        esac
+        """
+    }
+
     public static func shouldWarmSharedLakeCache(
         updatedHead: Bool,
         oleanModifiedAt: Date?,

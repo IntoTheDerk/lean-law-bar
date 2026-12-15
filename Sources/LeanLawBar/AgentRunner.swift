@@ -1145,6 +1145,17 @@ enum AgentRunner {
                 try desiredLean.write(to: leanURL, atomically: true, encoding: .utf8)
             }
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leanURL.path)
+
+            let zdotdir = shimsDirectory.appendingPathComponent("zdotdir", isDirectory: true)
+            try fm.createDirectory(at: zdotdir, withIntermediateDirectories: true)
+            for dotfile in HostBuildShims.zshStartupShimFiles {
+                let dotfileURL = zdotdir.appendingPathComponent(dotfile, isDirectory: false)
+                let desired = HostBuildShims.zshStartupShimScript(dotfileName: dotfile, shimsDirPath: shimsDirectory.path)
+                if (try? String(contentsOf: dotfileURL, encoding: .utf8)) != desired {
+                    try desired.write(to: dotfileURL, atomically: true, encoding: .utf8)
+                }
+                try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dotfileURL.path)
+            }
             return true
         } catch {
             return false
@@ -1209,6 +1220,13 @@ enum AgentRunner {
                 workerEnv["LEANLAWBAR_MAX_LAKE_BUILDS"] = String(min(4, max(1, maxConcurrentLakeBuilds)))
                 workerEnv["LEANLAWBAR_MAX_LEAN_PROCS"] = String(min(4, max(1, maxConcurrentLeanProcs)))
                 workerEnv["LEANLAWBAR_LEAN_THREADS"] = String(min(4, max(1, leanThreadsPerProcess)))
+                let zdotdir = shimsDirectory.appendingPathComponent("zdotdir", isDirectory: true)
+                if let origZdotdir = workerEnv["ZDOTDIR"], !origZdotdir.isEmpty, origZdotdir != zdotdir.path {
+                    workerEnv["LEANLAWBAR_ORIG_ZDOTDIR"] = origZdotdir
+                } else {
+                    workerEnv["LEANLAWBAR_ORIG_ZDOTDIR"] = NSHomeDirectory()
+                }
+                workerEnv["ZDOTDIR"] = zdotdir.path
             }
         }
         let capturedEnv = workerEnv
