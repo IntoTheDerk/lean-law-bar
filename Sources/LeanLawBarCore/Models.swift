@@ -1041,6 +1041,92 @@ public struct SiteFindingItem: Codable, Equatable, Identifiable, Sendable {
             confirmedAt: isConfirmed ? confirmedAt : nil
         )
     }
+
+    private struct ClosedFindingsGraphQLResponse: Decodable {
+        struct DataContainer: Decodable {
+            let repository: [String: ClosedIssueNode?]?
+        }
+        struct ClosedIssueNode: Decodable {
+            struct Author: Decodable { let login: String? }
+            struct CommentNode: Decodable {
+                let author: Author?
+                let body: String?
+                let createdAt: String?
+            }
+            struct CommentsConnection: Decodable {
+                let nodes: [CommentNode?]?
+            }
+            let number: Int?
+            let title: String?
+            let body: String?
+            let state: String?
+            let url: String?
+            let author: Author?
+            let comments: CommentsConnection?
+        }
+        let data: DataContainer?
+    }
+
+    public static func parseClosedConfirmedFindingsGraphQL(
+        _ data: Data,
+        repoSlug: String = "richardsondx/lean-canadian-law"
+    ) -> [SiteFindingItem] {
+        guard let decoded = try? JSONDecoder().decode(ClosedFindingsGraphQLResponse.self, from: data),
+              let repoDict = decoded.data?.repository else {
+            return []
+        }
+
+        let repoName = repoSlug.split(separator: "/").last.map(String.init) ?? "lean-canadian-law"
+        var parsed: [SiteFindingItem] = []
+        var seenNumbers = Set<Int>()
+
+        for maybeNode in repoDict.values {
+            guard let node = maybeNode,
+                  let number = node.number,
+                  let title = node.title,
+                  title.hasPrefix("Finding:"),
+                  seenNumbers.insert(number).inserted else {
+                continue
+            }
+
+            let commentEvents = (node.comments?.nodes ?? []).compactMap { $0 }.map { comment in
+                PRFeedbackEvent(
+                    authorLogin: comment.author?.login ?? "",
+                    body: comment.body ?? "",
+                    date: UsageTelemetry.parseISO8601(comment.createdAt)
+                )
+            }
+            let summary = summarizeFindingComments(
+                commentEvents,
+                issueBody: node.body,
+                reporterLogin: node.author?.login
+            )
+            guard summary.isConfirmed else { continue }
+
+            let claimBody = String(title.dropFirst("Finding:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            parsed.append(
+                SiteFindingItem(
+                    id: "gh-\(number)",
+                    claimText: claimBody,
+                    repo: repoName,
+                    repoFullName: repoSlug,
+                    jurisdiction: "Federal",
+                    reporterGithub: node.author?.login,
+                    reporterFamily: summary.reporterFamily,
+                    status: "confirmed",
+                    issueNumber: number,
+                    issueUrl: node.url,
+                    briefUrl: "https://law.nshipyard.com/report.txt",
+                    hasExistingDetermination: summary.hasDetermination,
+                    determinationCommenters: summary.determinationCommenters,
+                    determinationFamilies: summary.determinationFamilies,
+                    confirmedAt: summary.confirmedAt
+                )
+            )
+        }
+
+        return parsed.sorted { ($0.issueNumber ?? 0) < ($1.issueNumber ?? 0) }
+    }
 }
 
 public struct SiteJurisdictionInfo: Codable, Equatable, Identifiable, Sendable {

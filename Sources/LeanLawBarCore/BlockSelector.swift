@@ -724,13 +724,18 @@ public enum BlockSelector {
     ) -> String? {
         guard pr.isDraft, isFixPR(pr), !pr.primaryLinkedIssueNumbers.isEmpty else { return nil }
 
+        let linkedKnown = pr.primaryLinkedIssueNumbers.compactMap { num in
+            openFindings.first(where: { $0.issueNumber == num })
+        }
+        if linkedKnown.contains(where: { $0.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "confirmed" }) {
+            return nil
+        }
+
         if openIssuesComplete && pr.primaryLinkedIssueNumbers.allSatisfy({ !openIssueNumbers.contains($0) }) {
             return "linked finding issue closed"
         }
 
-        let linkedOpen = pr.primaryLinkedIssueNumbers.compactMap { num in
-            openFindings.first(where: { $0.issueNumber == num })
-        }
+        let linkedOpen = linkedKnown
         guard !linkedOpen.isEmpty else { return nil }
         let allTerminal = linkedOpen.allSatisfy { item in
             let st = item.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

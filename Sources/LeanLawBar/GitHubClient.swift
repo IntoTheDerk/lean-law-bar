@@ -409,6 +409,24 @@ enum GitHubClient {
             }
         }
 
+        if openClaimsLoaded, openPRsLoaded, let login, !login.isEmpty {
+            let missingClosedNums = Array(Set(
+                prs.filter { $0.isDraft && BlockSelector.isFixPR($0) && $0.authorLogin.caseInsensitiveCompare(login) == .orderedSame }
+                    .flatMap(\.primaryLinkedIssueNumbers)
+                    .filter { $0 > 0 && !openIssueNumbers.contains($0) }
+            )).sorted()
+            if !missingClosedNums.isEmpty {
+                let closedConfirmed = await fetchClosedConfirmedFindings(numbers: missingClosedNums, repoSlug: repoSlug)
+                var seenFindingNums = Set(findings.compactMap(\.issueNumber))
+                for item in closedConfirmed {
+                    if let num = item.issueNumber, !seenFindingNums.insert(num).inserted {
+                        continue
+                    }
+                    findings.append(item)
+                }
+            }
+        }
+
         let err: String?
         if login == nil {
             err = "Run `gh auth login` to authenticate GitHub CLI"
@@ -451,5 +469,45 @@ enum GitHubClient {
             return nil
         }
         return SiteDataParser.parseSiteData(data)
+    }
+
+    private static func fetchClosedConfirmedFindings(numbers: [Int], repoSlug: String) async -> [SiteFindingItem] {
+        let parts = repoSlug.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return [] }
+        let owner = parts[0]
+        let name = parts[1]
+
+        let unique = Array(Set(numbers.filter { $0 > 0 })).sorted()
+        guard !unique.isEmpty else { return [] }
+
+        var results: [SiteFindingItem] = []
+        for start in stride(from: 0, to: unique.count, by: 25) {
+            let end = min(start + 25, unique.count)
+            let batch = unique[start..<end]
+            let fields = batch.enumerated().map { idx, num in
+                "i\(idx): issueOrPullRequest(number: \(num)) { ... on Issue { number title body state url author { login } comments(first: 100) { nodes { author { login } body createdAt } } } }"
+            }.joined(separator: "\n")
+            let query = """
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                \(fields)
+              }
+            }
+            """
+            let res = await ShellHelper.run(
+                executable: "gh",
+                arguments: [
+                    "api", "graphql",
+                    "-f", "query=\(query)",
+                    "-f", "owner=\(owner)",
+                    "-f", "name=\(name)"
+                ],
+                timeoutSeconds: 15
+            )
+            if res.succeeded, let data = res.stdout.data(using: .utf8) {
+                results.append(contentsOf: SiteFindingItem.parseClosedConfirmedFindingsGraphQL(data, repoSlug: repoSlug))
+            }
+        }
+        return results
     }
 }

@@ -3267,4 +3267,150 @@ final class BlockSelectorTests: XCTestCase {
         )
         XCTAssertTrue(expiredKeys.isEmpty)
     }
+
+    func testClosedConfirmedFindingPromotesDraftPRInsteadOfOrphanCleanupAndParsesGraphQL() throws {
+        let payload = """
+        {
+          "data": {
+            "repository": {
+              "i210": {
+                "number": 210,
+                "title": "Finding: BIA-85-3 omits the bankrupt partner's application precondition",
+                "body": "Initial report body",
+                "state": "CLOSED",
+                "url": "https://github.com/richardsondx/lean-canadian-law/issues/210",
+                "author": { "login": "IntoTheDerk" },
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": { "login": "IntoTheDerk" },
+                      "body": "## Validation pack\\n- Reviewer of record: Google Gemini 4",
+                      "createdAt": "2026-12-11T03:44:49Z"
+                    },
+                    {
+                      "author": { "login": "IntoTheDerk" },
+                      "body": "## Confirmed\\n\\n**Reviewer of record:** Independent determiner; OpenAI Codex",
+                      "createdAt": "2026-12-15T19:22:12Z"
+                    }
+                  ]
+                }
+              },
+              "i402": {
+                "number": 402,
+                "title": "Finding: DIV-112-2.22 omits second deeming edge",
+                "body": "",
+                "state": "CLOSED",
+                "url": "https://github.com/richardsondx/lean-canadian-law/issues/402",
+                "author": { "login": "IntoTheDerk" },
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": { "login": "IntoTheDerk" },
+                      "body": "**Determination: Already known**\\nMatches Pattern 15.",
+                      "createdAt": "2026-12-15T05:47:22Z"
+                    }
+                  ]
+                }
+              },
+              "i1179": {
+                "number": 1179,
+                "title": "Claim: fix-oaspay-8-2-bilingual",
+                "body": "",
+                "state": "CLOSED",
+                "url": "https://github.com/richardsondx/lean-canadian-law/issues/1179",
+                "author": { "login": "IntoTheDerk" },
+                "comments": { "nodes": [] }
+              },
+              "i1180": {}
+            }
+          }
+        }
+        """
+        let data = try XCTUnwrap(payload.data(using: .utf8))
+        let parsed = SiteFindingItem.parseClosedConfirmedFindingsGraphQL(data)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed.first?.issueNumber, 210)
+        XCTAssertEqual(parsed.first?.status, "confirmed")
+        XCTAssertEqual(parsed.first?.reporterFamily, "Google Gemini")
+
+        let draftPR216 = GitHubPRInfo(
+            number: 216,
+            title: "Fix BIA-85-3 partner application precondition and discretion",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/bia-85-3",
+            isDraft: true,
+            referencedIssueNumbers: [210],
+            primaryLinkedIssueNumbers: [210]
+        )
+        let draftPR260 = GitHubPRInfo(
+            number: 260,
+            title: "Fix ITA-125-4 wording",
+            authorLogin: "IntoTheDerk",
+            headRefName: "fix/ita-125-4",
+            isDraft: true,
+            referencedIssueNumbers: [252],
+            primaryLinkedIssueNumbers: [252]
+        )
+
+        var cfg = AppConfig.default()
+        cfg.enabledWorkModes = [.prFeedbackAndClaims, .findingDetermination]
+
+        // Closed Confirmed #210 promotes Draft PR #216 instead of triggering Step 5 orphan cleanup.
+        let pickPromote = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR216],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: parsed,
+            openIssueNumbers: [999],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(pickPromote?.kind, .findingFix)
+        XCTAssertEqual(pickPromote?.prNumber, 216)
+
+        let summaryPromote = BlockSelector.summarizeCloseOutItems(
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR216],
+            githubUser: "IntoTheDerk",
+            openFindings: parsed,
+            openIssueNumbers: [999],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(summaryPromote.orphanedDraftPRs, 0)
+        XCTAssertEqual(summaryPromote.promotableDraftPRs, 1)
+
+        // Contrast: closed unconfirmed #252 on Draft PR #260 still triggers Step 5 cleanup.
+        let pickOrphan = BlockSelector.selectNextAssignment(
+            for: .codex,
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR260],
+            githubUser: "IntoTheDerk",
+            reservedBlockIDs: [],
+            openFindings: parsed,
+            openIssueNumbers: [999],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(pickOrphan?.kind, .prFeedback)
+        XCTAssertEqual(pickOrphan?.prNumber, 260)
+        XCTAssertTrue(pickOrphan?.reason.contains("close Draft PR #260") == true)
+
+        let summaryOrphan = BlockSelector.summarizeCloseOutItems(
+            config: cfg,
+            blocks: [],
+            openClaims: [],
+            openPRs: [draftPR260],
+            githubUser: "IntoTheDerk",
+            openFindings: parsed,
+            openIssueNumbers: [999],
+            openIssuesComplete: true
+        )
+        XCTAssertEqual(summaryOrphan.orphanedDraftPRs, 1)
+    }
 }
