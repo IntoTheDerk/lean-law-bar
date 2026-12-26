@@ -112,10 +112,6 @@ enum BrandTheme {
         return .system(size: size, weight: .bold, design: .serif)
     }
 
-    static func sectionTitleFont(size: CGFloat = 12) -> Font {
-        .system(size: size, weight: .semibold)
-    }
-
     static func typeScale(_ size: DynamicTypeSize) -> CGFloat {
         switch size {
         case .xSmall: return 0.94
