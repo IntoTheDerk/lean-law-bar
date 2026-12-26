@@ -672,7 +672,8 @@ final class UsageTelemetryTests: XCTestCase {
         let anchor = UsageTelemetry.parseISO8601("2026-12-06T04:06:44Z")! // Sun 04:06Z -> Sat 21:06 MST (UTC-7)
         let now = UsageTelemetry.parseISO8601("2026-12-16T10:00:00Z")! // 10 days later
         let rolled = UsageTelemetry.rollForwardReset(anchor, windowSeconds: PaceEngine.weekSeconds, now: now)
-        XCTAssertEqual(rolled, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        let expectedReset = UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!
+        XCTAssertEqual(rolled, expectedReset)
 
         let edmonton = TimeZone(identifier: "America/Edmonton")!
         let schedule = UsageTelemetry.detectedResetSchedule(from: rolled, timeZone: edmonton)
@@ -712,7 +713,7 @@ final class UsageTelemetryTests: XCTestCase {
         )
         XCTAssertEqual(zeroSnap.source, .liveServerQuota)
         XCTAssertEqual(zeroSnap.burnPct, 0.0, accuracy: 0.01)
-        XCTAssertEqual(zeroSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertEqual(zeroSnap.resetsAt, expectedReset)
         XCTAssertGreaterThan(zeroSnap.elapsedPct, 40.0)
 
         // Now add post-reset token activity (Dec 14, inside the current rolled window Dec 13..Dec 20)
@@ -729,7 +730,7 @@ final class UsageTelemetryTests: XCTestCase {
             bridgeURL: oldBridgeURL
         )
         XCTAssertEqual(postTokSnap.burnPct, 10.0, accuracy: 0.05)
-        XCTAssertEqual(postTokSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertEqual(postTokSnap.resetsAt, expectedReset)
         XCTAssertGreaterThan(postTokSnap.elapsedPct, 40.0)
 
         // 3. Codex expired >7d plan reset_at rolls forward into future window with non-zero elapsedPct
@@ -750,7 +751,7 @@ final class UsageTelemetryTests: XCTestCase {
             now: now
         )
         XCTAssertEqual(codexSnap.burnPct, 0.0, accuracy: 0.01)
-        XCTAssertEqual(codexSnap.resetsAt, UsageTelemetry.parseISO8601("2026-12-20T04:06:44Z")!)
+        XCTAssertEqual(codexSnap.resetsAt, expectedReset)
         XCTAssertGreaterThan(codexSnap.elapsedPct, 40.0)
     }
 
